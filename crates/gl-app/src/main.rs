@@ -69,7 +69,12 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("gl".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some("gl".into()),
+                // Custom app bar on Windows/macOS (see gl_ui::menu::CUSTOM_CHROME).
+                appears_transparent: gl_ui::menu::CUSTOM_CHROME,
+                traffic_light_position: Some(gpui::point(px(14.0), px(14.0))),
+            }),
             ..Default::default()
         };
         cx.open_window(opts, move |window, cx| {
