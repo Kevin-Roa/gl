@@ -7,6 +7,7 @@ pub mod demo;
 pub mod edit;
 pub mod focus;
 pub mod input;
+pub mod onboarding;
 pub mod pad;
 pub mod pages;
 pub mod palette;

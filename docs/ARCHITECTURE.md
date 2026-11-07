@@ -37,6 +37,10 @@ gl-launch: Source + settings layers -> gl-platform spawn -> session -> PlaySessi
 5. The UI turns art into a `LevelGrid` (levels 0..=4) with a 4-colour palette; one renderer produces RGBA, which is pre-scaled nearest-neighbour and painted 1:1 by GPUI (see SPIKE-GPUI.md).
 6. Launching goes through `gl-launch`, which uses `gl-platform` for the process tree. Stop sends a graceful close, then kills after a grace period.
 
+## First-run onboarding
+
+`gl-ui/src/onboarding.rs` is the pure wizard (steps, name/PIN validation, transitions, the settings the library step writes); `pages/onboarding.rs` renders it over the profile-picker route and calls `Backend::create_profile_full` (name, hue, optional PIN; returns the one-time recovery key), then `unlock_profile`, settings and `sync`. Library choices are held in the wizard and written after unlock because settings live in the profile database. `RealBackend::sync` coalesces a request made during a running sync into one follow-up run so those settings are picked up.
+
 ## Settings
 
 Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives the control, its live preview, the command palette entry and the search entry.

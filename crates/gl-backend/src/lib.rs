@@ -129,6 +129,8 @@ pub(crate) struct Inner {
     pub ctx: RwLock<Option<Arc<Ctx>>>,
     pub status: Mutex<Option<String>>,
     pub syncing: AtomicBool,
+    /// A sync was requested while one was running: run once more when it ends.
+    pub resync: AtomicBool,
     pub sync_notes: Mutex<Vec<String>>,
     pub warning: Mutex<Option<String>>,
     pub active: Mutex<Option<play::Active>>,
@@ -206,6 +208,7 @@ impl RealBackend {
             ctx: RwLock::new(None),
             status: Mutex::new(None),
             syncing: AtomicBool::new(false),
+            resync: AtomicBool::new(false),
             sync_notes: Mutex::new(Vec::new()),
             warning: Mutex::new(None),
             active: Mutex::new(None),
@@ -394,12 +397,19 @@ impl Backend for RealBackend {
     fn sync(&self) {
         let Some(ctx) = self.inner.ctx() else { return };
         if self.inner.syncing.swap(true, Ordering::SeqCst) {
+            // Settings may have changed since the running sync read them (first-run setup).
+            self.inner.resync.store(true, Ordering::SeqCst);
             return;
         }
         self.inner.set_status(Some("Syncing...".into()));
         let inner = self.inner.clone();
         let spawned = std::thread::Builder::new().name("gl-sync".into()).spawn(move || {
-            inner.run_sync(&ctx);
+            loop {
+                inner.run_sync(&ctx);
+                if !inner.resync.swap(false, Ordering::SeqCst) || ctx.closed.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
             inner.syncing.store(false, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -598,6 +608,17 @@ impl Backend for RealBackend {
         let c = self.inner.mgr.create(name, hue, None).map_err(se)?;
         self.inner.bump();
         Ok(c.profile)
+    }
+
+    fn create_profile_full(&self, name: &str, hue: f32, pin: Option<&str>) -> Result<(Profile, Option<String>)> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Other("Enter a profile name".into()));
+        }
+        let pin = pin.filter(|p| !p.is_empty());
+        let c = self.inner.mgr.create(name, hue, pin).map_err(se)?;
+        self.inner.bump();
+        Ok((c.profile, c.recovery_key))
     }
 
     fn delete_profile(&self, id: &ProfileId) -> Result<()> {

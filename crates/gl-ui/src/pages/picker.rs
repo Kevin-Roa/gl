@@ -15,7 +15,12 @@ use crate::{
 
 impl AppRoot {
     pub fn picker_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.profiles.len();
+        if self.onboard.is_some() {
+            self.onboard_nav(nav, window, cx);
+            return;
+        }
+        // One extra slot past the profiles: the "Add profile" tile.
+        let n = self.profiles.len() + 1;
         match nav {
             Nav::Left => self.picker.sel = self.picker.sel.saturating_sub(1),
             Nav::Right => self.picker.sel = (self.picker.sel + 1).min(n.saturating_sub(1)),
@@ -36,6 +41,12 @@ impl AppRoot {
 
     fn choose_profile(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.unlocking.is_some() {
+            return;
+        }
+        if ix >= self.profiles.len() {
+            self.picker.sel = self.profiles.len();
+            self.picker.error = None;
+            self.start_onboarding(false, window, cx);
             return;
         }
         let Some(p) = self.profiles.get(ix).cloned() else { return };
@@ -101,6 +112,9 @@ impl AppRoot {
 
     pub fn render_picker(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
+        if self.onboard.is_some() {
+            return self.render_onboarding(&t, window, cx);
+        }
         self.profiles = self.backend.list_profiles();
         let unlocking = self.unlocking.is_some();
         let motion = cx.global::<crate::style::Prefs>().d.motion;
@@ -131,6 +145,37 @@ impl AppRoot {
                     .into_any_element()
             })
             .collect();
+        let add_sel = self.picker.sel >= self.profiles.len();
+        let add_tile = div()
+            .id("profile-add")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(t.s(10.0))
+            .p(t.s(8.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if add_sel { t.accent } else { crate::style::transparent() })
+            .shadow(if add_sel { t.glow(0.9) } else { vec![] })
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let n = this.profiles.len();
+                this.choose_profile(n, window, cx)
+            }))
+            .child(
+                div()
+                    .w(t.s(140.0))
+                    .h(t.s(140.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .text_size(t.s(40.0))
+                    .text_color(if add_sel { t.accent_hi } else { t.dim })
+                    .child("+"),
+            )
+            .child(div().text_size(t.s(16.0)).text_color(if add_sel { t.text } else { t.dim }).child("Add profile"))
+            .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child("Guided setup"));
         let pin_for = self.picker.pin_for.clone();
         let pin_name = pin_for.as_ref().and_then(|id| self.profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
         let focused = self.picker.pin.focus.is_focused(window);
@@ -188,7 +233,7 @@ impl AppRoot {
             .justify_center()
             .gap(t.s(24.0))
             .child(div().flex().flex_col().items_center().gap(t.s(6.0)).child(eyebrow("gl_", &t)).child(div().text_size(t.s(30.0)).child("Who's playing?")))
-            .child(div().flex().gap(t.s(18.0)).children(tiles))
+            .child(div().flex().gap(t.s(18.0)).children(tiles).child(add_tile))
             .children(pin_dialog)
             .children((pin_for.is_none() && unlocking).then(|| {
                 div().flex().items_center().gap(t.s(8.0)).child(dither_bar(&t, 10, phase)).child(div().text_color(t.dim).child("Unlocking profile")).into_any_element()

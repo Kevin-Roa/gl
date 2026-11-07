@@ -205,6 +205,13 @@ pub trait Backend: Send + Sync {
     fn unlock_profile(&self, id: &ProfileId, pin: Option<&str>) -> Result<()>;
     fn lock_profile(&self);
     fn create_profile(&self, name: &str, hue: f32) -> Result<Profile>;
+    /// Create a profile with an optional PIN. A PIN encrypts the profile and also yields a
+    /// one-time recovery key (shown once by the first-run wizard). The default ignores the PIN
+    /// support question and delegates to [`create_profile`](Self::create_profile).
+    fn create_profile_full(&self, name: &str, hue: f32, pin: Option<&str>) -> Result<(Profile, Option<String>)> {
+        let _ = pin;
+        self.create_profile(name, hue).map(|p| (p, None))
+    }
     fn delete_profile(&self, id: &ProfileId) -> Result<()>;
     fn stats(&self) -> ProfileStats;
 

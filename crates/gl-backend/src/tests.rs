@@ -570,3 +570,35 @@ fn offline_mode_still_serves_cached_art() {
     assert_eq!(r.meta.fetches.load(Ordering::SeqCst), fetched);
 }
 
+
+#[test]
+fn wizard_create_with_pin_returns_a_recovery_key_that_unlocks() {
+    let r = rig_with(false);
+    // No PIN: no recovery key, unlocks without one.
+    let (open, none) = r.be.create_profile_full("  Open  ", 40.0, None).unwrap();
+    assert_eq!(open.name, "Open");
+    assert!(none.is_none() && !open.has_pin);
+    assert!(r.be.create_profile_full("   ", 0.0, Some("1234")).is_err());
+
+    // PIN: a key comes back once, the PIN unlocks, and the key unlocks and can reset the PIN.
+    let (p, key) = r.be.create_profile_full("Kev", 200.0, Some("2468")).unwrap();
+    let key = key.expect("recovery key");
+    assert!(p.has_pin && r.be.list_profiles().iter().any(|x| x.id == p.id && x.has_pin));
+    assert!(r.be.unlock_profile(&p.id, None).is_err());
+    r.be.unlock_profile(&p.id, Some("2468")).unwrap();
+    r.be.lock_profile();
+    assert!(r.be.inner.mgr.unlock_with_recovery(&p.id, &key).is_ok());
+    assert!(r.be.inner.mgr.unlock_with_recovery(&p.id, "AAAA-BBBB").is_err());
+    let fresh = r.be.inner.mgr.reset_pin_with_recovery(&p.id, &key, "1357").unwrap();
+    assert_ne!(fresh, key);
+    r.be.unlock_profile(&p.id, Some("1357")).unwrap();
+}
+
+#[test]
+fn sync_requested_during_a_sync_runs_again() {
+    let r = unlocked(false);
+    r.be.sync();
+    r.be.setting_set("library.folders", json!([])).unwrap();
+    r.be.sync(); // coalesced into a follow-up run, never dropped
+    assert!(r.be.wait_idle(Duration::from_secs(10)));
+}

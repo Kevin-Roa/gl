@@ -338,7 +338,7 @@ fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &
         window.with_content_mask(Some(mask), |window| {
             if display.is_empty() && !placeholder.is_empty() {
                 let pr = [mk_run(placeholder.len(), t.faint, None)];
-                let ph = window.text_system().shape_line(placeholder.clone(), font_size, &pr, None);
+                let ph = window.text_system().shape_line(placeholder.clone(), t.s(13.0), &pr, None);
                 let _ = ph.paint(point(bounds.left(), origin.y), lh, TextAlign::Left, None, window, cx);
             }
             if focused && sh.ed.has_selection() {

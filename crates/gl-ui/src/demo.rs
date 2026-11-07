@@ -401,6 +401,14 @@ impl Backend for DemoBackend {
         Ok(p)
     }
 
+    fn create_profile_full(&self, name: &str, hue: f32, pin: Option<&str>) -> Result<(Profile, Option<String>)> {
+        let mut st = self.st.lock().unwrap();
+        let has_pin = pin.is_some_and(|p| !p.is_empty());
+        let p = Profile { id: ProfileId::new(format!("p{}", st.profiles.len() + 1)), name: name.trim().to_string(), hue, has_pin };
+        st.profiles.push(p.clone());
+        Ok((p, has_pin.then(|| "DEMO-KEY0-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF".to_string())))
+    }
+
     fn delete_profile(&self, id: &ProfileId) -> Result<()> {
         let mut st = self.st.lock().unwrap();
         if st.profiles.len() <= 1 {

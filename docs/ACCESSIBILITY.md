@@ -49,6 +49,10 @@ Focus is always visible in Handheld and TV. On Desktop the ring appears after th
 - Ctrl-K palette (every setting is also a palette command, including Offline mode), Ctrl-1..4 pages, Ctrl-F or `/` search, F11 fullscreen
 - PIN entry: type digits, Enter submits, Esc cancels, or use the on-screen keypad with the arrows and Enter
 
+## First-run wizard
+
+`pages/onboarding.rs` (rules in `onboarding.rs`, unit tested) is built from the same focus-node components, so arrows, Tab, Enter/Space and Esc work as elsewhere. The name field takes focus when its step opens (Enter continues, Esc goes back), with name suggestions for people without a keyboard; colour swatches preview as they gain focus; PIN entry has the on-screen keypad (it fills the highlighted PIN or Confirm box); the recovery key can be copied with a button and must be acknowledged with a checkbox. Back is disabled once the profile exists (Recovery step) so the key cannot be skipped. The page scrolls to the focused control, which matters in TV mode on short windows. Reduced motion only affects the shared art layer and the progress bar.
+
 ## Keyboard audit (what was verified)
 
 Every button, chip, toggle, segmented option and list row comes from `components` and registers a spatial-focus node, so the arrows reach it and Enter/Space synthesise a click on it. Sliders take Left/Right, text fields take Enter to start typing (then Esc or Tab to leave), library cells and Home cards are indexed nodes, the profile picker uses Left/Right plus Enter, and the PIN keypad is reachable with the arrows.

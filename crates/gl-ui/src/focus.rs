@@ -303,7 +303,8 @@ impl AppRoot {
             Route::Library => vec![lib_key(self.lib.sel), "lib-search".into()],
             Route::Game(_) => vec!["g-play".into(), "g-stop".into(), "g-install".into(), "g-back".into()],
             Route::Settings => vec![section_key(self.settings.section)],
-            Route::Profile | Route::Profiles => vec![],
+            Route::Profiles => self.ob_default_keys(),
+            Route::Profile => vec![],
         }
     }
 
@@ -336,6 +337,12 @@ impl AppRoot {
                 self.settings.hover_key = None;
             }
             _ => {}
+        }
+        // Onboarding color swatches preview as they gain focus.
+        if let Some(i) = n.key.strip_prefix("ob-hue-").and_then(|s| s.parse::<usize>().ok())
+            && let (Some(h), Some(ob)) = (crate::onboarding::HUES.get(i), self.onboard.as_mut())
+        {
+            ob.wiz.set_hue(*h);
         }
         if let Some(k) = n.pref.or_else(|| pref_for_key(&n.key)) {
             self.settings.hover_key = Some(k);

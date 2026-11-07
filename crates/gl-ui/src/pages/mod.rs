@@ -3,11 +3,14 @@
 mod game;
 mod home;
 mod library;
+mod onboarding;
 mod picker;
 mod profile;
 mod settings;
 
 use gl_art::Mask;
+pub use onboarding::Onboard;
+
 use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 use std::sync::Arc;

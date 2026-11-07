@@ -50,6 +50,12 @@ No toolchain? Build plain, unencrypted SQLite for development with `cargo build 
 
 "Check now" in Updates settings queries GitHub Releases for the repo in the `updates.repo` setting (default: Cargo `repository`), honors the `stable`/`beta` channel, and verifies staged downloads against the release's `.sha256`. gl never replaces its running exe. The `general.offline` setting turns off all network use (metadata, owned-games APIs, update checks, uncached art).
 
+### First run
+
+With no profiles, gl opens a guided setup instead of an empty picker: welcome, profile name, color (live preview of the tinted art), optional PIN, recovery key (only if you set a PIN), library setup, done. It works with keyboard, mouse and controller in every display mode, and Esc / B goes back. Choosing a PIN encrypts the profile with a key derived from it; gl shows a one-time recovery key (copy button, and an "I saved my recovery key" box you must tick) because a forgotten PIN can only be recovered with that key. The library step lets you switch stores off and add games folders (written to `library.folders`; accounts and API keys stay in Settings > Stores). Finishing unlocks the new profile, starts the first sync and lands on Home. The same wizard, minus the welcome step, opens from "Add profile" on the profile picker.
+
+For screenshots: `gl-app --page onboarding` (also `onboarding-name`, `-color`, `-pin`, `-pin-mismatch`, `-recovery`, `-library`, `-done`, `-add`, with optional `-tv`, `-handheld`, `-light`). Use an empty `GL_DATA_DIR` to see the real first run.
+
 ### Metadata proxy
 
 `services/gl-proxy` is a Cloudflare Worker. See its [README](services/gl-proxy/README.md). `npm install && npm test` in that folder runs the tests.

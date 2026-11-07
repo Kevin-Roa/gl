@@ -232,6 +232,8 @@ pub struct AppRoot {
     pub lib: LibState,
     pub settings: SettingsState,
     pub picker: PickerState,
+    /// First-run / add-profile wizard; replaces the picker while set.
+    pub onboard: Option<crate::pages::Onboard>,
     pub game: GameState,
     pub palette: Option<PaletteState>,
     pub pal_index: Option<((u64, bool, u64), PaletteIndex)>,
@@ -381,6 +383,7 @@ impl AppRoot {
                 scroll: gpui::ScrollHandle::new(),
             },
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
+            onboard: None,
             game: GameState { args: mk(cx), scroll: gpui::ScrollHandle::new() },
             palette: None,
             toast: None,
@@ -391,6 +394,8 @@ impl AppRoot {
         };
         if single {
             this.begin_unlock(&profiles[0].id.clone(), None, window, cx);
+        } else if profiles.is_empty() {
+            this.start_onboarding(true, window, cx);
         }
         this.start_ticker(window, cx);
         this.start_pad_task(window, cx);
@@ -526,6 +531,7 @@ impl AppRoot {
                 self.picker.pin.clear();
                 self.picker.pin_for = None;
                 self.picker.error = None;
+                let onboarding = self.onboard.take();
                 self.recent = d.recent;
                 if self.selected.is_none() {
                     self.selected = self.default_row();
@@ -545,10 +551,13 @@ impl AppRoot {
                 if let Some(page) = self.pending_page.take() {
                     self.apply_debug_page(&page, window, cx);
                 }
-                if self.prefs(cx).bool("stores.auto_sync") {
+                if let Some(ob) = onboarding {
+                    self.ob_complete(ob, cx);
+                } else if self.prefs(cx).bool("stores.auto_sync") {
                     self.start_sync(cx);
                 }
             }
+            Err(e) if self.ob_unlock_failed(e.clone()) => {}
             Err(e) => {
                 self.picker.error = Some(e);
                 self.picker.pin.clear();
@@ -895,7 +904,12 @@ impl AppRoot {
             window.toggle_fullscreen();
         }
         // Handheld and TV are focus-first: always keep something focused with a visible ring.
-        if d.display.focus_first() && ((self.profile.is_some() && self.palette.is_none()) || self.picker.pin_for.is_some()) {
+        if self.onboard.is_some() {
+            if d.display.focus_first() {
+                self.fx.borrow_mut().visible = true;
+            }
+            self.fx_ensure(cx);
+        } else if d.display.focus_first() && ((self.profile.is_some() && self.palette.is_none()) || self.picker.pin_for.is_some()) {
             self.fx.borrow_mut().visible = true;
             self.fx_ensure(cx);
         }
@@ -955,7 +969,10 @@ impl AppRoot {
         self.last_tick = now;
         let motion = cx.global::<Prefs>().d.motion;
         let (th, ts) = match (&self.route, &self.selected, &self.profile) {
-            (Route::Profiles, _, _) => (self.profiles.get(self.picker.sel).map(|p| p.hue).unwrap_or(self.tint_hue), 0.5),
+            (Route::Profiles, _, _) => match &self.onboard {
+                Some(ob) => (ob.wiz.hue, 0.5),
+                None => (self.profiles.get(self.picker.sel).map(|p| p.hue).unwrap_or(self.tint_hue), 0.5),
+            },
             (_, Some(r), _) => self.tint_of(r),
             _ => (190.0, 0.5),
         };
@@ -993,7 +1010,9 @@ impl AppRoot {
         }
         match nav {
             Nav::Menu => {
-                self.open_palette(window, cx);
+                if !matches!(self.route, Route::Profiles) {
+                    self.open_palette(window, cx);
+                }
                 return;
             }
             Nav::PagePrev | Nav::PageNext => {
@@ -1009,7 +1028,10 @@ impl AppRoot {
         }
         // Spatial focus handles directions, Accept and Alt on whatever is focused; pages keep
         // their own handling for Back and as a fallback (e.g. Accept before anything is focused).
-        if (!matches!(self.route, Route::Profiles) || self.picker.pin_for.is_some())
+        if self.onboard.is_some() && nav != Nav::Accept {
+            self.ob_blur_text(window, cx);
+        }
+        if (!matches!(self.route, Route::Profiles) || self.picker.pin_for.is_some() || self.onboard.is_some())
             && nav != Nav::Back && self.fx_nav(nav, window, cx) {
                 return;
             }
@@ -1064,6 +1086,7 @@ impl AppRoot {
         [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args, &self.picker.pin]
             .iter()
             .any(|i| i.focus.is_focused(window))
+            || self.ob_text_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.focus.is_focused(window))
     }
 
@@ -1071,6 +1094,7 @@ impl AppRoot {
         match self.route {
             Route::Library => window.focus(&self.lib.query.focus, cx),
             Route::Settings => window.focus(&self.settings.search.focus, cx),
+            Route::Profiles => {}
             _ => self.open_palette(window, cx),
         }
     }
@@ -1092,6 +1116,7 @@ impl AppRoot {
         if self.picker.pin.take_external() {
             self.picker.error = None;
         }
+        self.ob_poll_inputs();
         for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args] {
             i.take_external();
         }
@@ -1474,6 +1499,10 @@ impl AppRoot {
     /// Jump straight to a page (used by `--page` for screenshots and demos).
     pub fn debug_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         if page == "picker" {
+            return;
+        }
+        if page.starts_with("onboarding") {
+            self.debug_onboarding(page, window, cx);
             return;
         }
         if self.profile.is_none() {
