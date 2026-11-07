@@ -960,6 +960,7 @@ mod tests {
         ));
         let bytes = std::fs::read(tmp.path().join(DB_FILE)).unwrap();
         assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(ProfileDb::is_encrypted());
     }
 
     #[test]

@@ -154,7 +154,7 @@ impl AppRoot {
     }
 
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        let p = self.settings.new_folder.text.trim().to_string();
+        let p = self.settings.new_folder.text().trim().to_string();
         if p.is_empty() {
             return;
         }
@@ -208,7 +208,7 @@ impl AppRoot {
         let vw = f32::from(window.viewport_size().width);
         let section = self.settings.section;
         add_scroller(&self.settings.scroll);
-        let query = self.settings.search.text.trim().to_string();
+        let query = self.settings.search.text().trim().to_string();
         let focused = self.settings.search.focus.is_focused(window);
 
         let nav = div()
@@ -471,7 +471,7 @@ impl AppRoot {
     }
 
     fn add_profile(&mut self, cx: &mut Context<Self>) {
-        let name = self.settings.new_profile.text.trim().to_string();
+        let name = self.settings.new_profile.text().trim().to_string();
         if name.is_empty() {
             return;
         }

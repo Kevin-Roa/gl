@@ -33,6 +33,7 @@ impl SortKey {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "last_played" => SortKey::LastPlayed,

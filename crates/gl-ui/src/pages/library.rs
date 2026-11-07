@@ -64,7 +64,7 @@ impl AppRoot {
         }
     }
 
-    fn lib_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn lib_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_library();
         if let Some(r) = self.lib.rows.get(self.lib.sel).cloned() {
             self.select_game(&r);
@@ -116,7 +116,7 @@ impl AppRoot {
                             |this, ev: &KeyDownEvent, window, cx| {
                                 match AppRoot::input_key(ev, &mut this.lib.query, cx) {
                                     InputOutcome::Changed => {
-                                        this.lib.filter.query = this.lib.query.text.clone();
+                                        this.lib.filter.query = this.lib.query.text();
                                         this.lib.sel = 0;
                                         this.lib_changed(cx);
                                     }
@@ -260,23 +260,30 @@ impl AppRoot {
                 this.lib.filter.include_hidden = !this.lib.filter.include_hidden;
                 this.lib_changed(cx);
             })))
-            .child(div().flex_1())
-            .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child("SORT"))
-            .child(segmented("fs", &["Title", "Recent", "Hours", "Rating", "Year"], sort_ix, &t, move |i, _, cx| {
-                h2.update(cx, |this, cx| {
-                    this.lib.filter.sort = SortKey::ALL[i];
-                    this.lib_changed(cx);
-                })
-            }))
             .child(
-                button("f-dir", if f.descending { "Reversed" } else { "Natural" }, BtnKind::Ghost, &t)
-                    .h(t.s(28.0))
-                    .on_click(move |_, _, cx| {
-                        h3.update(cx, |this, cx| {
-                            this.lib.filter.descending = !this.lib.filter.descending;
+                // One unit so the label never wraps away from its controls.
+                div()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(t.s(8.0))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child("SORT"))
+                    .child(segmented("fs", &["Title", "Recent", "Hours", "Rating", "Year"], sort_ix, &t, move |i, _, cx| {
+                        h2.update(cx, |this, cx| {
+                            this.lib.filter.sort = SortKey::ALL[i];
                             this.lib_changed(cx);
                         })
-                    }),
+                    }))
+                    .child(
+                        button("f-dir", if f.descending { "Reversed" } else { "Natural" }, BtnKind::Ghost, &t)
+                            .h(t.s(28.0))
+                            .on_click(move |_, _, cx| {
+                                h3.update(cx, |this, cx| {
+                                    this.lib.filter.descending = !this.lib.filter.descending;
+                                    this.lib_changed(cx);
+                                })
+                            }),
+                    ),
             )
             .into_any_element()
     }

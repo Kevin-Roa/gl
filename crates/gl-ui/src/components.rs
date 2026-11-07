@@ -2,7 +2,7 @@
 //! toggles, sliders, segmented controls, text input and the focus ring.
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Window, div, px, relative,
 };
 use gpui_base::{
@@ -227,145 +227,7 @@ pub fn slider(state: &gpui::Entity<SliderState>, t: &Theme, width: f32, cx: &App
         .into_any_element()
 }
 
-// ---------------------------------------------------------------------------
-// Text input
-// ---------------------------------------------------------------------------
-
-/// Minimal single-line text field state. ASCII/UTF-8 typing, cursor movement and delete;
-/// no IME or selection (a full editor can replace it behind the same call sites).
-pub struct InputState {
-    pub text: String,
-    /// Cursor as a char index.
-    pub cursor: usize,
-    pub focus: FocusHandle,
-    pub masked: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InputOutcome {
-    Ignored,
-    Changed,
-    Moved,
-    Submit,
-    Cancel,
-}
-
-impl InputState {
-    pub fn new(focus: FocusHandle) -> Self {
-        Self { text: String::new(), cursor: 0, focus, masked: false }
-    }
-
-    pub fn set(&mut self, s: &str) {
-        self.text = s.to_string();
-        self.cursor = self.text.chars().count();
-    }
-
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.cursor = 0;
-    }
-
-    fn byte_at(&self, ci: usize) -> usize {
-        self.text.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(self.text.len())
-    }
-
-    pub fn handle_key(&mut self, ev: &KeyDownEvent) -> InputOutcome {
-        let ks = &ev.keystroke;
-        let m = &ks.modifiers;
-        let n = self.text.chars().count();
-        match ks.key.as_str() {
-            "backspace" => {
-                if self.cursor > 0 {
-                    let b = self.byte_at(self.cursor - 1);
-                    self.text.remove(b);
-                    self.cursor -= 1;
-                    return InputOutcome::Changed;
-                }
-                return InputOutcome::Moved;
-            }
-            "delete" => {
-                if self.cursor < n {
-                    let b = self.byte_at(self.cursor);
-                    self.text.remove(b);
-                    return InputOutcome::Changed;
-                }
-                return InputOutcome::Moved;
-            }
-            "left" => {
-                self.cursor = self.cursor.saturating_sub(1);
-                return InputOutcome::Moved;
-            }
-            "right" => {
-                self.cursor = (self.cursor + 1).min(n);
-                return InputOutcome::Moved;
-            }
-            "home" => {
-                self.cursor = 0;
-                return InputOutcome::Moved;
-            }
-            "end" => {
-                self.cursor = n;
-                return InputOutcome::Moved;
-            }
-            "enter" => return InputOutcome::Submit,
-            "escape" => return InputOutcome::Cancel,
-            _ => {}
-        }
-        if m.control || m.platform || m.alt {
-            return InputOutcome::Ignored;
-        }
-        if let Some(s) = ks.key_char.as_ref() {
-            if !s.is_empty() && !s.chars().any(|c| c.is_control()) {
-                let b = self.byte_at(self.cursor);
-                self.text.insert_str(b, s);
-                self.cursor += s.chars().count();
-                return InputOutcome::Changed;
-            }
-        }
-        InputOutcome::Ignored
-    }
-}
-
-/// Render a text field. Wire key events with `.on_key_down(...)` on the returned element.
-pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, focused: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let t = *t;
-    let id: ElementId = id.into();
-    let node = tracker(&id.to_string(), NodeKind::Input, None, Some(st.focus.clone()));
-    let shown: String = if st.masked { "\u{2022}".repeat(st.text.chars().count()) } else { st.text.clone() };
-    let split = shown.char_indices().nth(st.cursor).map(|(i, _)| i).unwrap_or(shown.len());
-    let (a, b) = (shown[..split].to_string(), shown[split..].to_string());
-    let empty = shown.is_empty();
-    let caret = || div().w(px(1.0)).h(t.s(16.0)).bg(t.accent_hi);
-    let mut d = div()
-        .id(id)
-        .track_focus(&st.focus)
-        .relative()
-        .h(t.target(32.0))
-        .px(t.s(10.0))
-        .flex()
-        .items_center()
-        .border_1()
-        .border_color(if focused { t.accent } else { t.border_strong })
-        .bg(t.surface_hsla())
-        .font_family(FONT_UI)
-        .text_size(t.s(13.0))
-        .text_color(t.text)
-        .overflow_hidden()
-        .child(node);
-    if empty {
-        if focused {
-            d = d.child(caret());
-        }
-        d = d.child(div().text_color(t.faint).whitespace_nowrap().child(SharedString::from(placeholder.to_string())));
-    } else {
-        d = d.child(div().whitespace_nowrap().child(SharedString::from(a)));
-        if focused {
-            d = d.child(caret());
-        }
-        d = d.child(div().whitespace_nowrap().child(SharedString::from(b)));
-    }
-    d
-}
+pub use crate::input::{InputOutcome, InputState, input_box};
 
 /// Section heading in small mono caps.
 pub fn eyebrow(label: &str, t: &Theme) -> AnyElement {

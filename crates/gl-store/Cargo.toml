@@ -6,8 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = []
-# Encrypt the DB with SQLCipher (vendored OpenSSL). Needs Strawberry-style perl + nasm + MSVC on Windows.
+default = ["sqlcipher"]
+# Encrypt the DB with SQLCipher (vendored OpenSSL). Needs perl + nasm + MSVC on Windows (scripts/build-env.ps1).
+# Contributors without that toolchain can build plain (unencrypted) SQLite with `--no-default-features`.
 sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]

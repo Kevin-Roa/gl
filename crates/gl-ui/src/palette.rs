@@ -143,10 +143,9 @@ pub fn to_do(a: &Action) -> Option<Do> {
             other => {
                 if let Some(name) = other.strip_prefix("section:") {
                     Do::Section(Section::ALL.into_iter().find(|s| format!("{s:?}") == name)?)
-                } else if let Some(name) = other.strip_prefix("sort:") {
-                    Do::SortBy(SortKey::ALL.into_iter().find(|k| format!("{k:?}") == name)?)
                 } else {
-                    return None;
+                    let name = other.strip_prefix("sort:")?;
+                    Do::SortBy(SortKey::ALL.into_iter().find(|k| format!("{k:?}") == name)?)
                 }
             }
         },
@@ -247,7 +246,7 @@ pub fn search(idx: &mut PaletteIndex, q: &str, ctx: &CommandContext, limit: usiz
         });
     }
     // Stable: commands first on ties.
-    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(limit);
     hits
 }
@@ -298,7 +297,7 @@ impl AppRoot {
 
     pub fn update_palette(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else { return };
-        let q = p.input.text.clone();
+        let q = p.input.text();
         let ctx = self.command_context();
         if self.pal_index.is_none() {
             self.rebuild_palette_index(cx);

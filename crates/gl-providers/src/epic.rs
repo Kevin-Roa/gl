@@ -50,8 +50,10 @@ impl LegendaryRunner for ProcessRunner {
             cmd.creation_flags(0x0800_0000);
         }
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Error::Unsupported("legendary binary not found".into()),
-            _ => Error::Io(format!("failed to start legendary: {e}")),
+            std::io::ErrorKind::NotFound => {
+                Error::Unsupported(format!("{} not found", program.display()))
+            }
+            _ => Error::Io(format!("failed to start {}: {e}", program.display())),
         })?;
         fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
             std::thread::spawn(move || {
@@ -71,7 +73,7 @@ impl LegendaryRunner for ProcessRunner {
                 None if start.elapsed() >= timeout => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Error::Other("legendary timed out".into()));
+                    return Err(Error::Other(format!("{} timed out", program.display())));
                 }
                 None => std::thread::sleep(Duration::from_millis(25)),
             }

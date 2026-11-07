@@ -52,6 +52,23 @@ impl Inner {
             if !enabled {
                 continue;
             }
+            // Emulator profiles live in settings (`stores.emu.profiles`, JSON array or JSON string).
+            let p: std::sync::Arc<dyn gl_core::Provider> = if pid.as_str() == gl_providers::EMU_ID {
+                let json = match ctx.setting("stores.emu.profiles") {
+                    Some(serde_json::Value::String(t)) => t,
+                    Some(v @ serde_json::Value::Array(_)) => v.to_string(),
+                    _ => "[]".to_string(),
+                };
+                match gl_providers::EmulatorProvider::from_json(&json) {
+                    Ok(e) => std::sync::Arc::new(e),
+                    Err(e) => {
+                        notes.push(format!("{}: {e}", p.name()));
+                        p
+                    }
+                }
+            } else {
+                p
+            };
             self.set_status(Some(format!("Syncing {}...", p.name())));
             let opts = ScanOptions {
                 extra_dirs: ctx.setting(&format!("stores.{pid}.folders")).map(|v| as_paths(&v)).unwrap_or_default(),

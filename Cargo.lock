@@ -2006,6 +2006,9 @@ name = "gl-providers"
 version = "0.1.0"
 dependencies = [
  "gl-core",
+ "roxmltree 0.21.2",
+ "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "ureq 3.5.1",
@@ -2045,6 +2048,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "unicode-segmentation",
 ]
 
 [[package]]

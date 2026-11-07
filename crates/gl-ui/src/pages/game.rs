@@ -260,7 +260,7 @@ impl AppRoot {
                 input_box("g-args", &self.game.args, "Launch arguments", focused, &t).on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     match AppRoot::input_key(ev, &mut this.game.args, cx) {
                         InputOutcome::Submit | InputOutcome::Cancel => {
-                            let _ = this.backend.set_launch_options(&gid3, LaunchOptions { args: this.game.args.text.clone(), ..opts.clone() });
+                            let _ = this.backend.set_launch_options(&gid3, LaunchOptions { args: this.game.args.text(), ..opts.clone() });
                             window.focus(&this.focus, cx);
                         }
                         _ => {}

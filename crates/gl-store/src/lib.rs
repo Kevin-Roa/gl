@@ -23,12 +23,12 @@
 //!
 //! # SQLCipher
 //!
-//! The `sqlcipher` cargo feature (off by default) switches rusqlite to
-//! `bundled-sqlcipher-vendored-openssl` and keys the DB file with `PRAGMA key`; without it the
-//! library DB is plain SQLite (the blob store and the key handling are always encrypted).
-//! It builds on this Windows 11 / MSVC machine, but only with Strawberry Perl and NASM ahead of
-//! MSYS/Git perl on `PATH` (e.g. `C:\Strawberry\perl\bin;C:\Strawberry\c\bin`), and the first
-//! OpenSSL build takes several minutes. Check [`ProfileDb::is_encrypted`] at runtime.
+//! The `sqlcipher` cargo feature (**on by default**) switches rusqlite to
+//! `bundled-sqlcipher-vendored-openssl` and keys the DB file with `PRAGMA key`. Building with
+//! `--no-default-features` gives plain SQLite for contributors without the toolchain (the blob
+//! store and the key handling are always encrypted). On Windows the OpenSSL build needs Strawberry
+//! Perl and NASM ahead of MSYS/Git perl on `PATH` (`scripts/build-env.ps1`); the first build takes
+//! several minutes. Check [`ProfileDb::is_encrypted`] at runtime.
 //!
 //! # Data model notes
 //!

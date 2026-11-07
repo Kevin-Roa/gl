@@ -5,10 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["sqlcipher"]
+# Encrypted profile databases (SQLCipher). Disable with `--no-default-features` for plain SQLite.
+sqlcipher = ["gl-store/sqlcipher"]
+
 [dependencies]
 gl-core = { path = "../gl-core" }
 gl-art = { path = "../gl-art" }
-gl-store = { path = "../gl-store" }
+gl-store = { path = "../gl-store", default-features = false }
 gl-providers = { path = "../gl-providers" }
 gl-platform = { path = "../gl-platform" }
 gl-launch = { path = "../gl-launch" }

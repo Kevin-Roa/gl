@@ -60,7 +60,7 @@ impl AppRoot {
         let sel = self.home_selected();
         let running = self.backend.running();
         let recent = self.recent.clone();
-        let hero_h = 400.0 * t.scale.max(1.0).min(1.15);
+        let hero_h = 400.0 * t.scale.clamp(1.0, 1.15);
         add_scroller(&self.home_scroll);
         add_scroller(&self.home_recent_scroll);
         add_scroller(&self.home_ready_scroll);

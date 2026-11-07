@@ -31,15 +31,18 @@ cargo run --release -p gl-art --example bench
 Linux needs GPUI's system libraries, for example on Debian/Ubuntu:
 `build-essential clang cmake pkg-config libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libssl-dev libzstd-dev libdbus-1-dev libudev-dev`.
 
-### Optional: SQLCipher
+### Encryption (SQLCipher, on by default)
 
-Databases are plain SQLite by default. Enable encryption with the `sqlcipher` feature of `gl-store` (vendored OpenSSL):
+Profile databases are encrypted with SQLCipher using a vendored OpenSSL, so the first build compiles OpenSSL (about 7 minutes) and needs Perl and (on Windows) NASM:
 
-```sh
-cargo test -p gl-store --features sqlcipher
-```
+- **Windows:** Strawberry Perl and NASM must come before Git's perl on `PATH`. `winget install StrawberryPerl.StrawberryPerl NASM.NASM`, then in each shell:
+  ```powershell
+  . .\scripts\build-env.ps1     # prepends C:\Strawberry\perl\bin and C:\Strawberry\c\bin, or tells you what is missing
+  cargo build --release -p gl-app
+  ```
+- **Linux:** `perl make` (plus the packages above). **macOS:** the system perl and make are enough.
 
-On Windows this needs Strawberry Perl and NASM on `PATH` (plus MSVC). Without them the OpenSSL build fails.
+No toolchain? Build plain, unencrypted SQLite for development with `cargo build -p gl-app --no-default-features` (also `cargo test -p gl-store --no-default-features`). The backend reports which one you have as the read-only setting `profile.encrypted`.
 
 ### Metadata proxy
 

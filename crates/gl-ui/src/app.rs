@@ -98,6 +98,7 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "list" => Self::List,
@@ -363,7 +364,7 @@ impl AppRoot {
                 update_msg: None,
                 scroll: gpui::ScrollHandle::new(),
             },
-            picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.masked = true; i }, pin_for: None, error: None },
+            picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
             game: GameState { args: mk(cx), scroll: gpui::ScrollHandle::new() },
             palette: None,
             toast: None,
@@ -559,11 +560,10 @@ impl AppRoot {
 
     pub fn refresh_all(&mut self, _cx: &mut Context<Self>) {
         self.recent = self.backend.recent(10);
-        if self.selected.is_none() {
-            if let Some(r) = self.default_row() {
+        if self.selected.is_none()
+            && let Some(r) = self.default_row() {
                 self.selected = Some(r);
             }
-        }
         self.refresh_library();
     }
 
@@ -822,12 +822,11 @@ impl AppRoot {
             self.window_active = active;
             cx.notify();
         }
-        if let Some((_, at)) = &self.toast {
-            if at.elapsed() > Duration::from_millis(2600) {
+        if let Some((_, at)) = &self.toast
+            && at.elapsed() > Duration::from_millis(2600) {
                 self.toast = None;
                 cx.notify();
             }
-        }
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
             self.last_poll = Instant::now();
             self.poll_backend(cx);
@@ -843,10 +842,7 @@ impl AppRoot {
             window.toggle_fullscreen();
         }
         // Handheld and TV are focus-first: always keep something focused with a visible ring.
-        if d.display.focus_first() && self.profile.is_some() && self.palette.is_none() {
-            self.fx.borrow_mut().visible = true;
-            self.fx_ensure(cx);
-        } else if d.display.focus_first() && self.picker.pin_for.is_some() {
+        if d.display.focus_first() && ((self.profile.is_some() && self.palette.is_none()) || self.picker.pin_for.is_some()) {
             self.fx.borrow_mut().visible = true;
             self.fx_ensure(cx);
         }
@@ -960,11 +956,10 @@ impl AppRoot {
         }
         // Spatial focus handles directions, Accept and Alt on whatever is focused; pages keep
         // their own handling for Back and as a fallback (e.g. Accept before anything is focused).
-        if !matches!(self.route, Route::Profiles) || self.picker.pin_for.is_some() {
-            if nav != Nav::Back && self.fx_nav(nav, window, cx) {
+        if (!matches!(self.route, Route::Profiles) || self.picker.pin_for.is_some())
+            && nav != Nav::Back && self.fx_nav(nav, window, cx) {
                 return;
             }
-        }
         match self.route.clone() {
             Route::Profiles => self.picker_nav(nav, window, cx),
             Route::Home => self.home_nav(nav, window, cx),
@@ -999,6 +994,10 @@ impl AppRoot {
         if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
             return;
         }
+        // Typing in a field: letters belong to it, not to shortcuts like P or /.
+        if InputState::is_text_key(ev) && self.text_input_focused(window) {
+            return;
+        }
         let nav = match ks.key.as_str() {
             "up" => Nav::Up,
             "down" => Nav::Down,
@@ -1019,11 +1018,40 @@ impl AppRoot {
         cx.stop_propagation();
     }
 
+    fn text_input_focused(&self, window: &Window) -> bool {
+        [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args, &self.picker.pin]
+            .iter()
+            .any(|i| i.focus.is_focused(window))
+            || self.palette.as_ref().is_some_and(|p| p.input.focus.is_focused(window))
+    }
+
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.route {
             Route::Library => window.focus(&self.lib.query.focus, cx),
             Route::Settings => window.focus(&self.settings.search.focus, cx),
             _ => self.open_palette(window, cx),
+        }
+    }
+
+    /// Apply the side effects of text typed through the platform input handler (typing,
+    /// IME), which bypasses the per-field key listeners.
+    fn poll_text_inputs(&mut self, cx: &mut Context<Self>) {
+        if self.lib.query.take_external() {
+            self.lib.filter.query = self.lib.query.text();
+            self.lib.sel = 0;
+            self.lib_changed(cx);
+        }
+        if let Some(p) = &mut self.palette
+            && p.input.take_external()
+        {
+            p.sel = 0;
+            self.update_palette(cx);
+        }
+        if self.picker.pin.take_external() {
+            self.picker.error = None;
+        }
+        for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args] {
+            i.take_external();
         }
     }
 
@@ -1033,7 +1061,8 @@ impl AppRoot {
         if std::env::var("GL_KEYLOG").is_ok() {
             eprintln!("input key {:?}", ev.keystroke);
         }
-        let o = input.handle_key(ev);
+        let o = input.handle_key(ev, cx);
+        // Printable keys must stay unhandled so Windows still delivers WM_CHAR to the input handler.
         if o != InputOutcome::Ignored {
             cx.stop_propagation();
         }
@@ -1059,6 +1088,7 @@ impl Render for AppRoot {
             self.prefs_gen = pg;
             self.covers.borrow_mut().clear();
         }
+        self.poll_text_inputs(cx);
         self.covers.borrow_mut().flush_dead(window);
         self.rumble_enabled = cx.global::<Prefs>().bool("controller.rumble");
         let busy = self.animate(cx);
@@ -1345,13 +1375,13 @@ impl AppRoot {
             .children(tabs.into_iter().enumerate().map(|(i, (label, route))| {
                 let sel = self.route.same_page(&route);
                 let r = route.clone();
-                let b = button(SharedString::from(format!("tab-{i}")), label, BtnKind::Subtle, &t)
+                
+                button(SharedString::from(format!("tab-{i}")), label, BtnKind::Subtle, &t)
                     .h(t.s(28.0))
                     .text_color(if sel { t.text } else { t.dim })
                     .border_b_1()
                     .border_color(if sel { t.accent } else { transparent() })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(r.clone(), cx)));
-                b
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(r.clone(), cx)))
             }))
             .child(div().flex_1())
             .children(activity.map(|msg| {
@@ -1406,11 +1436,10 @@ impl AppRoot {
         if self.profile.is_none() {
             // Unlocking is asynchronous: remember the page and apply it when the profile is in.
             self.pending_page = Some(page.to_string());
-            if self.unlocking.is_none() {
-                if let Some(id) = self.profiles.first().map(|p| p.id.clone()) {
+            if self.unlocking.is_none()
+                && let Some(id) = self.profiles.first().map(|p| p.id.clone()) {
                     self.begin_unlock(&id, None, window, cx);
                 }
-            }
             return;
         }
         self.apply_debug_page(page, window, cx);

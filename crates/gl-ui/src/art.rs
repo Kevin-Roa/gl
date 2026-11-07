@@ -91,9 +91,9 @@ pub fn upscale_bgra(rgba: &[u8], gw: usize, cell: usize, pw: usize, ph: usize, o
         }
         let src = &rgba[(y / cell) * gw * 4..(y / cell + 1) * gw * 4];
         let dst = &mut out[y * row_bytes..(y + 1) * row_bytes];
-        for (d, s) in dst.chunks_mut(cell * 4).zip(src.chunks_exact(4)) {
+        for (d, s) in dst.chunks_mut(cell * 4).zip(src.as_chunks::<4>().0) {
             let px = [s[2], s[1], s[0], s[3]];
-            for q in d.chunks_exact_mut(4) {
+            for q in d.as_chunks_mut::<4>().0 {
                 q.copy_from_slice(&px);
             }
         }

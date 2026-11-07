@@ -100,6 +100,7 @@ pub struct Def {
     pub keywords: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn d(
     key: &'static str,
     section: Section,

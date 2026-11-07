@@ -55,7 +55,7 @@ impl AppRoot {
     /// Submit the typed PIN (background unlock; wrong PIN shows error text).
     fn submit_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.picker.pin_for.clone() {
-            let pin = self.picker.pin.text.clone();
+            let pin = self.picker.pin.text();
             self.begin_unlock(&id, Some(pin), window, cx);
         }
     }
@@ -68,14 +68,14 @@ impl AppRoot {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     match label {
                         "Del" => {
-                            let mut s = this.picker.pin.text.clone();
+                            let mut s = this.picker.pin.text();
                             s.pop();
                             this.picker.pin.set(&s);
                         }
                         "OK" => this.submit_pin(window, cx),
                         d => {
-                            if this.picker.pin.text.chars().count() < 12 {
-                                let s = format!("{}{d}", this.picker.pin.text);
+                            if this.picker.pin.char_count() < 12 {
+                                let s = format!("{}{d}", this.picker.pin.text());
                                 this.picker.pin.set(&s);
                             }
                         }
@@ -134,7 +134,7 @@ impl AppRoot {
         let pin_for = self.picker.pin_for.clone();
         let pin_name = pin_for.as_ref().and_then(|id| self.profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
         let focused = self.picker.pin.focus.is_focused(window);
-        let dots = self.picker.pin.text.chars().count();
+        let dots = self.picker.pin.char_count();
         let hints = self.hint_bar(
             &[(UiAction::Left, "Choose"), (UiAction::Confirm, if pin_name.is_some() { "Press key" } else { "Open" }), (UiAction::Back, "Cancel")],
             &t,

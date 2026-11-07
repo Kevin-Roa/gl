@@ -1,15 +1,24 @@
 //! Provider implementations for the game launcher.
 
+pub mod emulator;
 pub mod epic;
+pub mod gog;
+pub mod itch;
 pub mod registry;
 pub mod scanner;
+pub(crate) mod sqlite;
 pub mod steam;
 pub mod vdf;
+pub mod xbox;
 
+pub use emulator::{EMU_ID, EmulatorProfile, EmulatorProvider};
 pub use epic::{EpicProvider, LegendaryRunner, ProcessRunner, RunOutput};
+pub use gog::{GOG_ID, GogProvider};
+pub use itch::{ITCH_ID, ItchProvider};
 pub use registry::{ManualProvider, ProviderRegistry, default_registry};
 pub use scanner::scan_for_executables;
 pub use steam::{RunningAppReader, SteamProvider};
+pub use xbox::{XBOX_ID, XboxProvider};
 
 /// Strip control characters and bound length for strings that came from untrusted sources.
 pub(crate) fn sanitize_text(s: &str, max_chars: usize) -> String {

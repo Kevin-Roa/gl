@@ -31,6 +31,7 @@ struct Seed {
     chapter: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn s(
     id: &'static str,
     title: &'static str,
@@ -132,8 +133,8 @@ impl DemoBackend {
                 GENRES[(h % 8) as usize],
                 PROVS[((h >> 8) % 4) as usize],
                 (h % 900) as f32 / 10.0,
-                if h % 3 == 0 { 0 } else { ((h >> 16) % 300) as i64 * D },
-                h % 5 != 0,
+                if h.is_multiple_of(3) { 0 } else { ((h >> 16) % 300) as i64 * D },
+                !h.is_multiple_of(5),
                 (h % 360) as f32,
                 0.35 + (h % 40) as f32 / 100.0,
                 &[],
@@ -339,12 +340,11 @@ impl Backend for DemoBackend {
             if &rid == id {
                 // Demo sessions are accelerated: one real second counts as 10 minutes.
                 let secs = since.elapsed().as_secs().max(1) * 600;
-                if let Some(g) = st.games.iter_mut().find(|(g, _, _)| g.id == rid) {
-                    if let Some(s) = g.1.iter_mut().find(|s| s.installed) {
+                if let Some(g) = st.games.iter_mut().find(|(g, _, _)| g.id == rid)
+                    && let Some(s) = g.1.iter_mut().find(|s| s.installed) {
                         s.playtime_secs += secs;
                         s.last_played = Some(now_unix());
                     }
-                }
             } else {
                 st.running = Some((rid, since));
             }

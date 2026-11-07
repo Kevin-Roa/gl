@@ -58,7 +58,7 @@ const SKIP_DIRS: &[&str] = &[
     "node_modules",
 ];
 
-fn is_skipped_exe(name: &str) -> bool {
+pub(crate) fn is_skipped_exe(name: &str) -> bool {
     let lower = name.to_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     SKIP_NAME_PREFIXES.iter().any(|p| stem.starts_with(p))
@@ -69,7 +69,7 @@ fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.iter().any(|d| lower == *d)
 }
 
-fn find_best_exe(root: &Path, max_depth: usize) -> Option<(PathBuf, u64)> {
+pub(crate) fn find_best_exe(root: &Path, max_depth: usize) -> Option<(PathBuf, u64)> {
     let mut best: Option<(PathBuf, u64)> = None;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;

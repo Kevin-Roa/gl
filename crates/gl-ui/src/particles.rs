@@ -156,7 +156,7 @@ impl Particles {
                 p.x = (p.x + 37.0).rem_euclid(wf.max(1.0));
             }
         }
-        self.ps.retain(|p| p.life < 0.0 || p.life > 0.0);
+        self.ps.retain(|p| p.life != 0.0);
     }
 
     pub fn draw(&self, rgba: &mut [u8], w: usize, h: usize, pal: &Palette, accent: Rgb, t: f32) {

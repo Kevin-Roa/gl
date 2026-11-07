@@ -10,7 +10,7 @@ Only `gl-ui` and `gl-app` depend on GPUI; everything else is plain Rust.
 | `gl-art` | Dither engine: Bayer quantizer, `Palette`, `Mask`, generated landscapes, real-art quantizing, dissolve. No UI dependency. |
 | `gl-store` | SQLite/SQLCipher database per profile, migrations, blob store, profile registry, key handling (Argon2id PIN, OS keychain). |
 | `gl-platform` | OS integration: paths, process spawn and supervision (Job Object / process group), power state, autostart, display mode detection. |
-| `gl-providers` | `Provider` implementations (Steam, Epic, manual), VDF parser, `ProviderRegistry`. |
+| `gl-providers` | `Provider` implementations (Steam, Epic, GOG, itch.io, Xbox, emulators, manual), VDF parser, `ProviderRegistry`. |
 | `gl-metadata` | Metadata client: proxy mode or direct IGDB/SteamGridDB with user keys, plus a cache layer. |
 | `gl-merge` | Duplicate detection and canonical game resolution (ids, normalized titles, fuzzy suggestions). |
 | `gl-launch` | Launch pipeline: resolve source, apply settings layers, spawn, supervise sessions, playtime, limits. |
@@ -43,4 +43,4 @@ Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives t
 
 ## Storage and encryption
 
-One database per profile. With the `sqlcipher` feature the file is encrypted with a 256-bit data key: Argon2id from a PIN, or a random key in the OS keychain. Without the feature the database is plain SQLite (development default).
+One database per profile. The file is encrypted with SQLCipher (default feature `sqlcipher`) using a 256-bit data key: Argon2id from a PIN, or a random key in the OS keychain. Contributors can opt out with `--no-default-features`, which gives plain SQLite. `RealBackend` reports the result as the read-only setting `profile.encrypted`.

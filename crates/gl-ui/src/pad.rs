@@ -137,12 +137,11 @@ impl PadState {
             applied_gen: 0,
             rumble_note: None,
         };
-        if let Some(p) = &s.poller {
-            if p.is_connected() {
+        if let Some(p) = &s.poller
+            && p.is_connected() {
                 s.detected = p.glyphs();
                 s.name = Some("Controller".into());
             }
-        }
         s
     }
 

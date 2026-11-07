@@ -315,6 +315,10 @@ fn provider_note(id: &str) -> &'static str {
     match id {
         "steam" => "Local scan is always on. Owned games need a SteamID and Web API key.",
         "epic" => "Uses the legendary sidecar for sign-in and library.",
+        "gog" => "Installed games come from the registry; the owned list reads the GOG Galaxy database.",
+        "itch" => "Installed games come from the itch app. Add an itch.io API key for owned games.",
+        "xbox" => "Scans XboxGames folders for installed Game Pass and Store games (Windows).",
+        "emu" => "Configure emulator profiles with ROM folders; ROMs become games.",
         _ => "",
     }
 }
@@ -422,10 +426,18 @@ impl Backend for RealBackend {
         if is_secret_key(key) {
             return None;
         }
+        // Read-only, derived from the build: whether the profile database is SQLCipher-encrypted.
+        if key == "profile.encrypted" {
+            self.inner.ctx()?;
+            return Some(Value::Bool(gl_store::ProfileDb::is_encrypted()));
+        }
         self.inner.ctx()?.setting(key)
     }
 
     fn setting_set(&self, key: &str, value: Value) -> Result<()> {
+        if key == "profile.encrypted" {
+            return Ok(()); // derived, read-only
+        }
         if is_secret_key(key) {
             let s = match &value {
                 Value::String(s) => s.clone(),

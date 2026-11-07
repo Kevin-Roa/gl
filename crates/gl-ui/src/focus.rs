@@ -143,8 +143,8 @@ pub fn tracker(key: &str, kind: NodeKind, pref: Option<&'static str>, handle: Op
             let rect = rect_of(bounds);
             let mut f = fr.borrow_mut();
             f.record(Painted { id, key: key_s.clone(), rect, kind: kind.clone(), group, rev, pref, handle: handle.clone() });
-            if f.visible && f.focused == Some(id) {
-                if let Some(c) = f.ring {
+            if f.visible && f.focused == Some(id)
+                && let Some(c) = f.ring {
                     window.paint_quad(PaintQuad {
                         bounds,
                         corner_radii: Default::default(),
@@ -154,10 +154,11 @@ pub fn tracker(key: &str, kind: NodeKind, pref: Option<&'static str>, handle: Op
                         border_style: BorderStyle::Solid,
                     });
                 }
-            }
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
@@ -296,7 +297,7 @@ impl AppRoot {
 
     pub fn fx_default_keys(&self) -> Vec<String> {
         match &self.route {
-            Route::Home => vec![home_key(self.home_sel), "home-play".into(), "home-stop".into(), "home-install".into()],
+            Route::Home => vec!["home-play".into(), "home-stop".into(), "home-install".into(), home_key(self.home_sel)],
             Route::Library => vec![lib_key(self.lib.sel), "lib-search".into()],
             Route::Game(_) => vec!["g-play".into(), "g-stop".into(), "g-install".into(), "g-back".into()],
             Route::Settings => vec![section_key(self.settings.section)],
@@ -416,8 +417,8 @@ impl AppRoot {
             }
         }
         // Slider: left/right change the value.
-        if let Some(NodeKind::Slider { key, min, max, step }) = cur_kind.clone() {
-            if matches!(dir, Direction::Left | Direction::Right) {
+        if let Some(NodeKind::Slider { key, min, max, step }) = cur_kind.clone()
+            && matches!(dir, Direction::Left | Direction::Right) {
                 let v = self.prefs(cx).num(key);
                 let nv = (v + if dir == Direction::Right { step } else { -step }).clamp(min, max);
                 if (nv - v).abs() > f64::EPSILON {
@@ -426,7 +427,6 @@ impl AppRoot {
                 }
                 return true;
             }
-        }
         match step(&nodes, cur, dir) {
             Some(id) if Some(id) != cur => {
                 self.fx_focus(id, cx);

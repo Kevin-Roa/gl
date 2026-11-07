@@ -30,6 +30,7 @@ pub enum DisplayMode {
 }
 
 impl DisplayMode {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "handheld" => Self::Handheld,
@@ -280,7 +281,7 @@ impl Theme {
     pub fn new(d: &Derived, hue: f32, sat: f32) -> Self {
         let light = d.light;
         let (bg, surface, surface2, text, dim, faint): (Rgb, Rgb, Rgb, Rgb, Rgb, Rgb) = if light {
-            ([244, 242, 238], [250, 249, 246], [233, 231, 225], [24, 26, 32], [86, 92, 104], [130, 134, 144])
+            ([244, 242, 238], [250, 249, 246], [233, 231, 225], [24, 26, 32], [86, 92, 104], [106, 111, 123])
         } else {
             ([11, 12, 15], [18, 20, 25], [27, 30, 37], [226, 230, 238], [152, 160, 174], [98, 106, 120])
         };
