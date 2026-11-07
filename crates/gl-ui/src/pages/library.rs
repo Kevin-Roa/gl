@@ -17,7 +17,7 @@ use crate::{
     backend::{GameRow, InstalledFilter, SortKey, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, scrollbar, scrollbar_list, segmented},
     pages::provider_code,
-    style::{FONT_MONO, Theme, rgb_hsla, transparent},
+    style::{FONT_MONO, Theme, transparent},
 };
 
 const GRID_GAP: f32 = 18.0;
@@ -34,7 +34,24 @@ fn grid_cols(vw: f32, side: f32, cell_w: f32, gap: f32) -> usize {
     (((avail + gap) / (cell_w + gap)).floor() as usize).max(1)
 }
 
+/// Arrow for a sort direction: up is ascending. Title is naturally ascending and the other keys
+/// naturally descending (best/most recent first); `descending` flips that.
+fn sort_arrow(sort: SortKey, descending: bool) -> &'static str {
+    if (sort == SortKey::Title) != descending { "\u{25B2}" } else { "\u{25BC}" }
+}
+
 impl AppRoot {
+    /// Header click: sort by `key`, or flip the direction when it is already the sort.
+    fn sort_by_column(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        if self.lib.filter.sort == key {
+            self.lib.filter.descending = !self.lib.filter.descending;
+        } else {
+            self.lib.filter.sort = key;
+            self.lib.filter.descending = false;
+        }
+        self.lib_changed(cx);
+    }
+
     pub fn lib_select(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.lib.rows.is_empty() {
             return;
@@ -205,7 +222,7 @@ impl AppRoot {
             .flex_col()
             .child(header)
             .child(filters)
-            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).bg(rgb_hsla(t.bg, 0.94)).child(body))
+            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body))
             .into_any_element();
         self.pin_hints(hints);
         page
@@ -235,10 +252,6 @@ impl AppRoot {
             .flex_wrap()
             .items_center()
             .gap(t.s(8.0))
-            .bg(rgb_hsla(t.bg, 0.94))
-            .border_t_1()
-            .border_b_1()
-            .border_color(t.border)
             .children(providers.iter().map(|(id, name)| {
                 let active = f.providers.contains(id);
                 let pid = id.clone();
@@ -286,8 +299,20 @@ impl AppRoot {
                         })
                     }))
                     .child(
-                        button("f-dir", if f.descending { "Reversed" } else { "Natural" }, BtnKind::Ghost, &t)
+                        div()
+                            .id("f-dir")
+                            .w(t.target(28.0))
                             .h(t.target(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(t.s(11.0))
+                            .text_color(t.accent_hi)
+                            .hover(move |s| s.border_color(t.border_strong))
+                            .child(sort_arrow(f.sort, f.descending))
                             .on_click(move |_, _, cx| {
                                 h3.update(cx, |this, cx| {
                                     this.lib.filter.descending = !this.lib.filter.descending;
@@ -345,7 +370,7 @@ impl AppRoot {
     fn list_view(&mut self, t: &Theme, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let n = self.lib.rows.len();
         let row_h = t.scale * if compact { 38.0 } else { 40.0 };
-        let _ = t;
+        let t = *t;
         let list = uniform_list(
             "lib-list",
             n,
@@ -387,7 +412,50 @@ impl AppRoot {
         )
         .track_scroll(&self.lib.list_scroll)
         .size_full();
-        div().relative().size_full().child(list).child(scrollbar_list("sb-lib-list", &self.lib.list_scroll, &t)).into_any_element()
+        // Sticky header: lives outside the scrolling list.
+        let (cur, desc) = (self.lib.filter.sort, self.lib.filter.descending);
+        let col = |id: &'static str, label: &'static str, key: Option<SortKey>, w: Option<f32>, cx: &mut Context<Self>| {
+            let active = key == Some(cur);
+            let text = if active { format!("{label} {}", sort_arrow(cur, desc)) } else { label.to_string() };
+            let mut el = div()
+                .id(id)
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(FONT_MONO)
+                .text_size(t.s(10.5))
+                .text_color(if active { t.accent_hi } else { t.faint })
+                .child(SharedString::from(text.to_uppercase()));
+            el = match w {
+                Some(w) => el.w(t.s(w)),
+                None => el.flex_1().min_w_0(),
+            };
+            if let Some(k) = key {
+                el = el.cursor_pointer().hover(move |s| s.text_color(t.text)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.sort_by_column(k, cx)));
+            }
+            el
+        };
+        let mut head = div()
+            .w_full()
+            .flex_none()
+            .h(t.s(28.0))
+            .px(t.s(PAD / 2.0 + 13.0))
+            .flex()
+            .items_center()
+            .gap(t.s(10.0))
+            .border_b_1()
+            .border_color(t.border)
+            .child(div().w(px(6.0)).flex_none())
+            .child(col("lh-title", "Title", Some(SortKey::Title), None, cx));
+        if !compact {
+            head = head
+                .child(col("lh-stores", "Stores", None, Some(110.0), cx))
+                .child(col("lh-genre", "Genre", None, Some(120.0), cx))
+                .child(col("lh-time", "Playtime", Some(SortKey::Playtime), Some(80.0), cx))
+                .child(col("lh-last", "Last played", Some(SortKey::LastPlayed), Some(110.0), cx));
+        }
+        let body = div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar_list("sb-lib-list", &self.lib.list_scroll, &t));
+        div().size_full().flex().flex_col().child(head).child(body).into_any_element()
     }
 
     fn detail_panel(&mut self, sel: Option<GameRow>, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
