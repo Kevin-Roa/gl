@@ -371,7 +371,9 @@ impl AppRoot {
                         let rid = row.id.clone();
                         let rrow = row.clone();
                         let selected = i == this.lib.sel;
-                        let mut el = crate::components::list_row(SharedString::from(format!("row-{}", row.id)), selected, &t)
+                        let group = format!("row-{}", row.id);
+                        let mut el = crate::components::list_row(SharedString::from(group.clone()), selected, &t)
+                            .group(group.clone())
                             .h(px(row_h))
                             .focusable(false)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -397,6 +399,7 @@ impl AppRoot {
                                 .child(div().w(t.s(80.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.5)).child(SharedString::from(fmt_hours(row.playtime_secs))))
                                 .child(div().w(t.s(110.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(fmt_ago(row.last_played, now))));
                         }
+                        el = el.child(this.gear_button_row(&row.id, &group, selected, &t, cx));
                         div().w_full().px(t.s(PAD / 2.0)).child(el)
                     })
                     .collect::<Vec<_>>()
@@ -462,6 +465,7 @@ impl AppRoot {
         let running = self.backend.running();
         let id = row.id.clone();
         let id2 = row.id.clone();
+        let id3 = row.id.clone();
         let this_running = running.as_ref() == Some(&row.id);
         let launching = self.launching.as_ref() == Some(&row.id);
         let primary: AnyElement = if this_running {
@@ -492,7 +496,7 @@ impl AppRoot {
                     .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("library.title", &row.title)))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(detail.chapter.clone().unwrap_or_default())))
                     .child(div().flex().gap(t.s(6.0)).children(self.provider_tags(&row, &t)))
-                    .child(div().flex().gap(t.s(10.0)).child(primary).child(button("dp-open", "Open page", BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx)))))
+                    .child(div().flex().gap(t.s(10.0)).child(primary).child(button("dp-open", "Open page", BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx)))).child(button("dp-settings", "Settings", BtnKind::Subtle, &t).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_game_modal(&id3, crate::pages::GmTab::Launch, window, cx)))))
                     .child(div().text_color(t.dim).line_height(t.s(20.0)).child(SharedString::from(detail.game.summary.clone().unwrap_or_default())))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(format!(
                         "{}  /  last played {}  /  rating {}",

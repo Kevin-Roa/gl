@@ -210,13 +210,10 @@ pub fn filter_from_settings(settings: &BTreeMap<String, Value>, mut base: GameFi
     (base, ViewMode::from_str(&p.string("library.view")))
 }
 
-/// Which parts of the game page's options menu are open.
+/// The game page's options dropdown. Its settings panels live in the app-level game modal.
 #[derive(Default, Clone, Copy)]
 pub struct GameOpts {
     pub menu: bool,
-    pub launch: bool,
-    pub organise: bool,
-    pub art: bool,
 }
 
 pub struct GameState {
@@ -232,11 +229,6 @@ pub struct GameState {
     pub edit_pubs: InputState,
     pub edit_genres: InputState,
     pub edit_year: InputState,
-    /// The metadata editor is open.
-    pub editing: bool,
-    /// Fetched art options per kind and the one currently applied (index into the list).
-    pub cands: HashMap<ArtKind, (Vec<crate::backend::ArtCandidate>, Option<usize>)>,
-    pub cands_loading: Option<ArtKind>,
     /// Game ids whose details were already refreshed this session (avoid refetch loops).
     pub refreshed: std::collections::HashSet<GameId>,
     pub refreshing: bool,
@@ -257,9 +249,6 @@ impl GameState {
             edit_pubs: mk(),
             edit_genres: mk(),
             edit_year: mk(),
-            editing: false,
-            cands: HashMap::new(),
-            cands_loading: None,
             refreshed: Default::default(),
             refreshing: false,
         }
@@ -313,6 +302,10 @@ pub struct AppRoot {
     pub game: GameState,
     pub org: crate::pages::OrgState,
     pub palette: Option<PaletteState>,
+    /// Per-game settings dialog (launch, tags, artwork, details); opens over any page.
+    pub gm: Option<crate::pages::GameModal>,
+    /// The dialog just closed: hand keyboard focus back to the root on the next tick.
+    pub gm_refocus: bool,
     /// Profile dropdown in the top bar.
     pub menu: Option<crate::menu::MenuState>,
     pub pal_index: Option<((u64, bool, u64), PaletteIndex)>,
@@ -501,6 +494,8 @@ impl AppRoot {
             game: GameState::new(&mut || mk(cx)),
             org: crate::pages::OrgState::new(&mut || mk(cx)),
             palette: None,
+            gm: None,
+            gm_refocus: false,
             menu: None,
             toast: None,
             session_started: None,
@@ -693,6 +688,7 @@ impl AppRoot {
         self.flush_writes();
         self.backend.lock_profile();
         self.pal_index = None;
+        self.gm = None;
         self.fx.borrow_mut().focused = None;
         self.profile = None;
         self.history.clear();
@@ -739,6 +735,7 @@ impl AppRoot {
             return;
         }
         self.menu = None;
+        self.gm = None;
         crate::decrypt::new_page();
         let motion = cx.global::<Prefs>().d.motion;
         {
@@ -781,6 +778,10 @@ impl AppRoot {
     }
 
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.gm.is_some() {
+            self.gm_back(cx);
+            return;
+        }
         if let Some(prev) = self.history.pop() {
             // Avoid re-pushing the page we are leaving.
             let cur = self.route.clone();
@@ -1039,6 +1040,9 @@ impl AppRoot {
         if let Route::Game(id) = self.route.clone() {
             self.detail = self.backend.game_detail(&id);
         }
+        if let Some(m) = self.gm.as_mut() {
+            m.detail = self.backend.game_detail(&m.id);
+        }
         cx.notify();
     }
 
@@ -1105,6 +1109,9 @@ impl AppRoot {
                 self.toast = None;
                 cx.notify();
             }
+        if std::mem::take(&mut self.gm_refocus) {
+            window.focus(&self.focus, cx);
+        }
         self.poll_art(cx);
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
             self.last_poll = Instant::now();
@@ -1247,6 +1254,10 @@ impl AppRoot {
             }
             return;
         }
+        if self.gm.is_some() {
+            self.gm_nav(nav, window, cx);
+            return;
+        }
         match nav {
             Nav::Menu => {
                 if !matches!(self.route, Route::Profiles) {
@@ -1314,6 +1325,10 @@ impl AppRoot {
         }
         if ks.key == "/" {
             self.focus_search(window, cx);
+            return;
+        }
+        if ks.key == "g" && self.gm.is_none() && self.menu.is_none() && self.palette.is_none() && self.open_selected_game_settings(window, cx) {
+            cx.stop_propagation();
             return;
         }
         let Some(nav) = nav_for_key(ks.key.as_str()) else { return };
@@ -1640,6 +1655,9 @@ impl AppRoot {
 
         if self.palette.is_some() {
             root = root.child(self.render_palette(&t, window, cx));
+        }
+        if let Some(m) = self.render_game_modal(&t, window, cx) {
+            root = root.child(m);
         }
         if let Some((msg, at)) = &self.toast {
             let age = at.elapsed().as_secs_f32();

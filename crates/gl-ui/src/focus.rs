@@ -322,6 +322,10 @@ impl AppRoot {
         if self.org.editor.is_some() {
             nodes.retain(|n| n.key.starts_with("re-"));
         }
+        // The game settings dialog traps focus too: only `gm-` (or `gml-` in the lightbox) nodes count.
+        if let Some(p) = self.gm_focus_prefix() {
+            nodes.retain(|n| n.key.starts_with(p));
+        }
         nodes
     }
 
@@ -340,6 +344,9 @@ impl AppRoot {
         if self.org.editor.is_some() {
             return vec!["re-add-root".into(), "re-name".into()];
         }
+        if let Some(k) = self.gm_default_keys() {
+            return k;
+        }
         match &self.route {
             Route::Home => vec!["home-play".into(), "home-stop".into(), "home-install".into(), home_key(self.home_sel)],
             Route::Library => vec![lib_key(self.lib.sel), "lib-search".into()],
@@ -357,7 +364,9 @@ impl AppRoot {
             let mut f = self.fx.borrow_mut();
             f.focused = Some(id);
         }
-        self.fx_restore.insert(page_id(&self.route), id);
+        if self.gm.is_none() {
+            self.fx_restore.insert(page_id(&self.route), id);
+        }
         let Some(n) = node else {
             cx.notify();
             return;
@@ -397,7 +406,9 @@ impl AppRoot {
     pub fn fx_focus_key(&mut self, key: &str, cx: &mut gpui::Context<Self>) {
         let id = node_id(key);
         self.fx.borrow_mut().focused = Some(id);
-        self.fx_restore.insert(page_id(&self.route), id);
+        if self.gm.is_none() {
+            self.fx_restore.insert(page_id(&self.route), id);
+        }
         cx.notify();
     }
 

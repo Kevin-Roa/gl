@@ -625,6 +625,16 @@ impl Backend for RealBackend {
         }
     }
 
+    fn art_preview(&self, url: &str, kind: ArtKind) -> Option<Arc<ArtImage>> {
+        let ctx = self.inner.ctx()?;
+        art::preview(&self.inner, &ctx, url, kind).map(Arc::new)
+    }
+
+    fn art_choice_url(&self, id: &GameId, kind: ArtKind) -> Option<String> {
+        let ctx = self.inner.ctx()?;
+        art::choice_url(&ctx, id, kind)
+    }
+
     fn set_art(&self, id: &GameId, kind: ArtKind, choice: gl_ui::backend::ArtChoice) -> Result<()> {
         let ctx = self.require_ctx()?;
         art::set_art(&self.inner, &ctx, id, kind, choice)
