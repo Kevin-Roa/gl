@@ -23,10 +23,17 @@ impl Inner {
 
     pub(crate) fn run_sync(self: &Arc<Self>, ctx: &Arc<Ctx>) {
         let mut notes: Vec<String> = Vec::new();
+        let started = std::time::Instant::now();
+        let _span = tracing::info_span!("sync", profile = %ctx.profile.id).entered();
+        tracing::info!("sync started");
         self.scan_and_merge(ctx, &mut notes);
         if !ctx.closed.load(Ordering::Relaxed) {
             self.enrich(ctx, &mut notes);
         }
+        for n in &notes {
+            tracing::warn!(note = %n, "sync note");
+        }
+        tracing::info!(notes = notes.len(), elapsed_ms = started.elapsed().as_millis() as u64, "sync finished");
         *self.sync_notes.lock().unwrap() = notes;
         ctx.art.request_preload();
         self.set_status(None);
@@ -90,15 +97,18 @@ impl Inner {
                 extra_dirs: ctx.setting(&format!("stores.{pid}.folders")).map(|v| as_paths(&v)).unwrap_or_default(),
                 max_depth: Some(depth),
             };
+            let t0 = std::time::Instant::now();
             let mut items = if !local_ok {
                 Vec::new()
             } else {
                 match p.scan_installed(&opts) {
                     Ok(v) => {
+                        tracing::info!(provider = %pid, found = v.len(), elapsed_ms = t0.elapsed().as_millis() as u64, "provider scan");
                         scanned_ok.insert(pid.clone());
                         v
                     }
                     Err(e) => {
+                        tracing::error!(provider = %pid, error = %e, elapsed_ms = t0.elapsed().as_millis() as u64, "provider scan failed");
                         notes.push(format!("{}: {e}", p.name()));
                         Vec::new()
                     }
@@ -106,16 +116,27 @@ impl Inner {
             };
             let cfg = if offline { None } else { self.provider_config(ctx, &pid) };
             if let Some(cfg) = cfg {
+                let t1 = std::time::Instant::now();
                 match p.list_owned(&cfg) {
-                    Ok(owned) => items = combine(items, owned),
+                    Ok(owned) => {
+                        tracing::info!(provider = %pid, owned = owned.len(), elapsed_ms = t1.elapsed().as_millis() as u64, "provider owned-games list");
+                        items = combine(items, owned)
+                    }
                     Err(gl_core::Error::Unsupported(_)) => {}
-                    Err(e) => notes.push(format!("{} library: {e}", p.name())),
+                    Err(e) => {
+                        tracing::error!(provider = %pid, error = %e, "provider owned-games list failed");
+                        notes.push(format!("{} library: {e}", p.name()))
+                    }
                 }
             }
             // Linked accounts: owned games per account. A game already known from the local scan (or the
             // legacy key) only enriches that entry, so one install never shows up as two copies.
             if !offline {
                 for (acct_id, res) in self.fetch_linked_owned(ctx, pid.as_str()) {
+                    match &res {
+                        Ok(v) => tracing::info!(provider = %pid, account = %acct_id, owned = v.len(), "linked account sync"),
+                        Err(e) => tracing::error!(provider = %pid, account = %acct_id, error = %e, "linked account sync failed"),
+                    }
                     self.record_account_sync(ctx, pid.as_str(), &acct_id, &res.as_ref().map(Vec::len).map_err(clone_err));
                     match res {
                         Ok(owned) => {
@@ -247,6 +268,10 @@ impl Inner {
                 Ok(())
             })
         };
+        match &applied {
+            Ok(_) => tracing::info!(new_games = new_games.len(), upserted_sources = upserts.len(), removed_sources = deletes.len(), "library merged"),
+            Err(e) => tracing::error!(error = %e, "could not save the library"),
+        }
         if let Err(e) = applied {
             notes.push(format!("Could not save the library: {e}"));
             return;
@@ -356,10 +381,12 @@ impl Inner {
                 Ok(r) if r.len() == chunk.len() => r,
                 Ok(_) => continue,
                 Err(e) => {
+                    tracing::error!(error = %e, "metadata lookup failed");
                     notes.push(format!("Metadata: {e}"));
                     return;
                 }
             };
+            tracing::debug!(games = chunk.len(), hits = results.iter().flatten().count(), "metadata lookup batch");
             let mut changed = false;
             let mut extras = Vec::new();
             {

@@ -108,6 +108,17 @@ impl UreqTransport {
         Self { agent }
     }
 
+    /// Log method, host/path (no query string), status and duration; never headers or bodies.
+    fn logged(method: &str, url: &str, t0: std::time::Instant, r: Result<HttpResponse>) -> Result<HttpResponse> {
+        let shown = url.split(['?', '#']).next().unwrap_or("");
+        let ms = t0.elapsed().as_millis() as u64;
+        match &r {
+            Ok(h) => tracing::debug!(method, url = shown, status = h.status, elapsed_ms = ms, "http request"),
+            Err(e) => tracing::warn!(method, url = shown, error = %e, elapsed_ms = ms, "http request failed"),
+        }
+        r
+    }
+
     fn finish(res: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<HttpResponse> {
         let mut resp = res.map_err(|e| Error::Io(format!("network request failed: {e}")))?;
         let status = resp.status().as_u16();
@@ -127,7 +138,8 @@ impl Transport for UreqTransport {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        Self::finish(req.call())
+        let t0 = std::time::Instant::now();
+        Self::logged("GET", url, t0, Self::finish(req.call()))
     }
 
     fn post_form(&self, url: &str, form: &[(&str, &str)], headers: &[(&str, &str)]) -> Result<HttpResponse> {
@@ -135,7 +147,8 @@ impl Transport for UreqTransport {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        Self::finish(req.send(query_string(form)))
+        let t0 = std::time::Instant::now();
+        Self::logged("POST", url, t0, Self::finish(req.send(query_string(form))))
     }
 }
 

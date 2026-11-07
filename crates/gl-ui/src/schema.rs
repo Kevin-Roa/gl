@@ -14,6 +14,7 @@ pub enum Section {
     Theme,
     Cache,
     Updates,
+    Diagnostics,
 }
 
 impl Section {
@@ -29,6 +30,7 @@ impl Section {
         Section::Theme,
         Section::Cache,
         Section::Updates,
+        Section::Diagnostics,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Section {
             Section::Theme => "Theme",
             Section::Cache => "Cache",
             Section::Updates => "Updates",
+            Section::Diagnostics => "Diagnostics",
         }
     }
 
@@ -60,6 +63,7 @@ impl Section {
             Section::Theme => "Dark or light, art scale, particles, motion.",
             Section::Cache => "Local art, metadata and image caches. Safe to clear: everything is rebuilt on demand.",
             Section::Updates => "Update channel and checks. gl never sends telemetry.",
+            Section::Diagnostics => "Logs stay on this device. Secrets such as keys and tokens are scrubbed before anything is written.",
         }
     }
 }
@@ -198,6 +202,7 @@ pub static DEFS: &[Def] = &[
     d("cache.max_age", Sec::Cache, "Discard cached files older than", "Cached art and grids not rewritten for this long are removed. They are rebuilt when needed.", Choice(&[("0", "Never"), ("30", "30 days"), ("90", "90 days"), ("180", "180 days")]), S("0"), P::None, "cache age days expire old").when("cache.auto_prune", B(true)),
     d("updates.channel", Sec::Updates, "Channel", "", Choice(&[("stable", "Stable"), ("beta", "Beta")]), S("stable"), P::None, "release"),
     d("updates.auto_check", Sec::Updates, "Check automatically", "", Toggle, B(true), P::None, "auto"),
+    d("diagnostics.log_level", Sec::Diagnostics, "Log level", "How much gl writes to its log files. Use Debug when chasing a sync, account or art problem. GL_LOG or RUST_LOG overrides this.", Choice(gl_log::LEVELS), S("info"), P::None, "logs logging debug trace verbose diagnostics troubleshoot"),
 ];
 
 pub fn find_def(key: &str) -> Option<&'static Def> {

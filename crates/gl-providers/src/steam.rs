@@ -408,6 +408,7 @@ impl Provider for SteamProvider {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
+        let t0 = std::time::Instant::now();
         let mut resp = agent
             .get(&url)
             .query("key", key)
@@ -416,6 +417,10 @@ impl Provider for SteamProvider {
             .query("include_played_free_games", "1")
             .query("format", "json")
             .call()
+            .map_err(|e| {
+                tracing::warn!(url = %url, error = %e, elapsed_ms = t0.elapsed().as_millis() as u64, "steam GetOwnedGames failed");
+                e
+            })
             .map_err(|e| match e {
                 ureq::Error::StatusCode(401 | 403) => {
                     Error::Auth("steam api rejected the key".into())
@@ -423,6 +428,7 @@ impl Provider for SteamProvider {
                 ureq::Error::StatusCode(c) => Error::Other(format!("steam api status {c}")),
                 _ => Error::Other("steam api request failed".into()),
             })?;
+        tracing::debug!(url = %url, status = resp.status().as_u16(), elapsed_ms = t0.elapsed().as_millis() as u64, "steam GetOwnedGames");
         let body = resp
             .body_mut()
             .with_config()

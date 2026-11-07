@@ -8,6 +8,7 @@ mod game_modal;
 mod home;
 mod library;
 mod library_sidebar;
+mod logs;
 mod onboarding;
 pub mod org;
 mod picker;

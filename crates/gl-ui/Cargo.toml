@@ -9,6 +9,7 @@ license.workspace = true
 gl-art = { path = "../gl-art" }
 gl-core = { path = "../gl-core" }
 gl-input = { path = "../gl-input" }
+gl-log = { path = "../gl-log" }
 gl-platform = { path = "../gl-platform" }
 gl-providers = { path = "../gl-providers" }
 gpui-kit = { version = "0.9.0", default-features = false }
