@@ -703,9 +703,11 @@ impl AppRoot {
                     .child(div().text_size(t.s(14.0)).child(enc_label)),
             )
             .child(div().pl(t.s(18.0)).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(pin_line)));
+        let editor = self.profile_editor(&t, window, cx);
         div()
             .flex()
             .flex_col()
+            .child(div().py(t.s(14.0)).px(t.s(14.0)).border_b_1().border_color(t.border).child(editor))
             .child(status)
             .children(list)
             .child(
