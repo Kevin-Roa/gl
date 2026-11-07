@@ -9,6 +9,7 @@ use crate::{
     app::AppRoot,
     backend::FAVORITE_TAG,
     components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box},
+    pages::org::MenuAdd,
     style::{Theme, rgb_hsla},
 };
 
@@ -55,32 +56,44 @@ impl AppRoot {
             .collect();
 
         let (g1, g2, g3) = (id.clone(), id.clone(), id.clone());
-        let coll_focus = self.org.menu_coll.focus.is_focused(window);
-        let tag_focus = self.org.menu_tag.focus.is_focused(window);
-        let coll_input = input_box("gm-coll-in", &self.org.menu_coll, "New collection (Enter)", coll_focus, &t).on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            match AppRoot::input_key(ev, &mut this.org.menu_coll, cx) {
-                InputOutcome::Submit => this.menu_new_collection(&g1, cx),
-                InputOutcome::Cancel => {
-                    this.org.menu = None;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
+        // The text fields stay hidden behind a "+" chip until asked for.
+        let adding = self.org.menu_add;
+        let coll_plus = chip("gm-coll-plus", if adding == Some(MenuAdd::Collection) { "\u{2212}" } else { "+" }, adding == Some(MenuAdd::Collection), &t)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.menu_toggle_add(MenuAdd::Collection, window, cx)))
+            .into_any_element();
+        let tag_plus = chip("gm-tag-plus", if adding == Some(MenuAdd::Tag) { "\u{2212}" } else { "+" }, adding == Some(MenuAdd::Tag), &t)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.menu_toggle_add(MenuAdd::Tag, window, cx)))
+            .into_any_element();
+        let coll_input = (adding == Some(MenuAdd::Collection)).then(|| {
+            let focused = self.org.menu_coll.focus.is_focused(window);
+            input_box("gm-coll-in", &self.org.menu_coll, "New collection (Enter)", focused, &t).on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                match AppRoot::input_key(ev, &mut this.org.menu_coll, cx) {
+                    InputOutcome::Submit => this.menu_new_collection(&g1, cx),
+                    InputOutcome::Cancel => {
+                        this.org.menu_add = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
+                    InputOutcome::Ignored => {}
                 }
-                InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
-                InputOutcome::Ignored => {}
-            }
-        }));
-        let tag_input = input_box("gm-tag-in", &self.org.menu_tag, "New tag (Enter)", tag_focus, &t).on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            match AppRoot::input_key(ev, &mut this.org.menu_tag, cx) {
-                InputOutcome::Submit => this.menu_add_tag(&g2, cx),
-                InputOutcome::Cancel => {
-                    this.org.menu = None;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
+            }))
+        });
+        let tag_input = (adding == Some(MenuAdd::Tag)).then(|| {
+            let focused = self.org.menu_tag.focus.is_focused(window);
+            input_box("gm-tag-in", &self.org.menu_tag, "New tag (Enter)", focused, &t).on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                match AppRoot::input_key(ev, &mut this.org.menu_tag, cx) {
+                    InputOutcome::Submit => this.menu_add_tag(&g2, cx),
+                    InputOutcome::Cancel => {
+                        this.org.menu_add = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
+                    InputOutcome::Ignored => {}
                 }
-                InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
-                InputOutcome::Ignored => {}
-            }
-        }));
+            }))
+        });
 
         let max_h = f32::from(window.viewport_size().height) * 0.8;
         let panel = div()
@@ -100,11 +113,11 @@ impl AppRoot {
             .child(div().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
             .child(fav)
             .child(eyebrow("Collections", &t))
-            .child(div().flex().flex_wrap().gap(t.s(6.0)).children(coll_chips))
-            .child(coll_input)
+            .child(div().flex().flex_wrap().gap(t.s(6.0)).children(coll_chips).child(coll_plus))
+            .children(coll_input)
             .child(eyebrow("Tags", &t))
-            .child(div().flex().flex_wrap().gap(t.s(6.0)).children(tag_chips))
-            .child(tag_input)
+            .child(div().flex().flex_wrap().gap(t.s(6.0)).children(tag_chips).child(tag_plus))
+            .children(tag_input)
             .child(
                 div()
                     .flex()
@@ -123,19 +136,31 @@ impl AppRoot {
             this.org.menu = None;
             cx.notify();
         };
+        // A window-sized layer under the panel so a click anywhere else closes the menu. It is
+        // anchored at the window origin; a plain absolute child would size to its empty parent.
+        let vp = window.viewport_size();
         Some(
             div()
-                .child(deferred(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .on_mouse_down(MouseButton::Left, cx.listener(close))
-                        .on_mouse_down(MouseButton::Right, cx.listener(close)),
-                ))
+                .child(deferred(anchored().position(gpui::point(px(0.0), px(0.0))).child(
+                    div().id("game-menu-scrim").occlude().w(vp.width).h(vp.height).on_mouse_down(MouseButton::Left, cx.listener(close)).on_mouse_down(MouseButton::Right, cx.listener(close)),
+                )))
                 .child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.0)).child(panel)))
                 .into_any_element(),
         )
+    }
+
+    /// "+" in the game menu: reveal and focus the matching text field, or hide it again.
+    fn menu_toggle_add(&mut self, which: MenuAdd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org.menu_add == Some(which) {
+            self.org.menu_add = None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.org.menu_add = Some(which);
+            let input = if which == MenuAdd::Collection { &mut self.org.menu_coll } else { &mut self.org.menu_tag };
+            input.clear();
+            let focus = input.focus.clone();
+            window.focus(&focus, cx);
+        }
+        cx.notify();
     }
 }
