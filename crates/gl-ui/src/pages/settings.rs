@@ -40,6 +40,7 @@ impl AppRoot {
         match nav {
             Nav::Up => self.settings.section = Section::ALL[ix.saturating_sub(1)],
             Nav::Down => self.settings.section = Section::ALL[(ix + 1).min(Section::ALL.len() - 1)],
+            Nav::Back if self.settings.cache.confirm.is_some() => self.settings.cache.confirm = None,
             Nav::Back => self.back(cx),
             _ => return,
         }
@@ -399,10 +400,18 @@ impl AppRoot {
         if query.is_empty() {
             title = section.title().to_string();
             blurb = section.blurb().to_string();
+            if section != Section::Cache {
+                // Re-measure and drop any pending confirmation next time the pane opens.
+                self.settings.cache.fresh = false;
+                self.settings.cache.confirm = None;
+            }
             for def in defs_in(section) {
-                rows.push(self.setting_row(def, &t, window, cx));
+                if self.prefs(cx).visible(def) {
+                    rows.push(self.setting_row(def, &t, window, cx));
+                }
             }
             match section {
+                Section::Cache => rows.push(self.cache_pane(&t, cx)),
                 Section::Stores => rows.push(self.stores_pane(&t, window, cx)),
                 Section::Emulators => rows.push(self.emulators_pane(&t, window, cx)),
                 Section::Controller => rows.push(self.controller_pane(&t, cx)),
@@ -429,7 +438,7 @@ impl AppRoot {
             blurb = String::new();
             let hits: Vec<&'static Def> = DEFS
                 .iter()
-                .filter(|d| Self::def_matches(d, &query))
+                .filter(|d| Self::def_matches(d, &query) && self.prefs(cx).visible(d))
                 .collect();
             if hits.is_empty() {
                 rows.push(
@@ -512,6 +521,7 @@ impl AppRoot {
             .filter(|p| *p != Preview::None)
             .unwrap_or(match section {
                 Section::Theme
+                | Section::Cache
                 | Section::General
                 | Section::Updates
                 | Section::Stores
@@ -1178,6 +1188,164 @@ impl AppRoot {
             }
             Err(e) => self.toast(e.to_string(), cx),
         }
+    }
+
+    /// Cache section: sizes, limit usage, location and clear actions (with inline confirmation).
+    fn cache_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::{
+            backend::CacheKind,
+            cache_ui::{format_bytes, policy_from, used_fraction},
+        };
+        let t = *t;
+        if !self.settings.cache.fresh {
+            self.measure_cache(cx);
+        }
+        let (usage, working, confirm) = {
+            let c = &self.settings.cache;
+            (c.usage.clone(), c.working, c.confirm)
+        };
+        let policy = policy_from(self.prefs(cx));
+        let size_text = |n: Option<u64>| -> String {
+            match (&usage, n) {
+                (Some(_), Some(0)) => "Empty".to_string(),
+                (Some(_), Some(n)) => format_bytes(n),
+                _ => "Measuring...".to_string(),
+            }
+        };
+
+        // Summary: total and a bar against the limit.
+        let total = usage.as_ref().map(|u| u.total());
+        let frac = usage.as_ref().and_then(|u| used_fraction(u, policy));
+        let summary = div()
+            .py(t.s(14.0))
+            .px(t.s(14.0))
+            .flex()
+            .flex_col()
+            .gap(t.s(8.0))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .child(eyebrow("Local cache, this profile", &t))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(t.s(12.0))
+                            .text_color(t.dim)
+                            .child(SharedString::from(match (total, policy.max_bytes) {
+                                (Some(n), 0) => format!("{} used, no limit", format_bytes(n)),
+                                (Some(n), m) => format!("{} of {} limit", format_bytes(n), format_bytes(m)),
+                                _ => "Measuring...".to_string(),
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(t.s(6.0))
+                    .bg(t.border)
+                    .child(div().h_full().w(gpui::relative(frac.unwrap_or(0.0))).bg(
+                        if frac.is_some_and(|f| f >= 0.95) { t.danger } else { t.accent },
+                    )),
+            );
+
+        let row = |this: &mut Self, kind: CacheKind, label: &'static str, help: &'static str, bytes: Option<u64>| -> AnyElement {
+            let empty = usage.is_some() && bytes == Some(0);
+            let confirming = confirm == Some(kind);
+            let action: AnyElement = if confirming {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.s(8.0))
+                    .child(
+                        button(SharedString::from(format!("cache-yes-{kind:?}")), format!("Clear {}", size_text(bytes)), BtnKind::Danger, &t)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.clear_cache(kind, cx))),
+                    )
+                    .child(
+                        button(SharedString::from(format!("cache-no-{kind:?}")), "Cancel", BtnKind::Ghost, &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.settings.cache.confirm = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                let mut b = button(SharedString::from(format!("cache-clear-{kind:?}")), "Clear", BtnKind::Ghost, &t);
+                if empty || working {
+                    b = b.opacity(0.5);
+                } else {
+                    b = b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.cache.confirm = Some(kind);
+                        cx.notify();
+                    }));
+                }
+                b.into_any_element()
+            };
+            let _ = this;
+            div()
+                .py(t.s(12.0))
+                .px(t.s(14.0))
+                .flex()
+                .items_center()
+                .gap(t.s(16.0))
+                .border_b_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(t.s(3.0))
+                        .child(div().text_size(t.s(14.0)).child(label))
+                        .child(div().text_size(t.s(12.0)).text_color(t.faint).child(help)),
+                )
+                .child(
+                    div()
+                        .w(t.s(88.0))
+                        .text_right()
+                        .font_family(FONT_MONO)
+                        .text_size(t.s(12.0))
+                        .text_color(t.dim)
+                        .child(SharedString::from(size_text(bytes))),
+                )
+                .child(action)
+                .into_any_element()
+        };
+
+        let u = usage.clone().unwrap_or_default();
+        let known = usage.is_some();
+        let pick = |n: u64| known.then_some(n);
+        let mut out = div().flex().flex_col().child(summary);
+        out = out
+            .child(row(self, CacheKind::Art, "Art cache", "Decoded cover and hero images. Reloaded from the library or store when needed.", pick(u.art)))
+            .child(row(self, CacheKind::Grids, "Processed art", "Dithered grids built from the art. Rebuilt in the background.", pick(u.grids)))
+            .child(row(self, CacheKind::Metadata, "Metadata cache", "Store and metadata responses. Fetched again on the next sync (not in offline mode).", pick(u.metadata)))
+            .child(row(self, CacheKind::Blobs, "Downloaded images", "Fetched covers and screenshots. Art you picked yourself is kept.", pick(u.blobs)))
+            .child(row(self, CacheKind::All, "Everything", "Clears all four caches. Library, settings and playtime are not affected.", pick(u.total())));
+        if let Some(loc) = u.location {
+            out = out.child(
+                div()
+                    .py(t.s(12.0))
+                    .px(t.s(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(t.s(3.0))
+                    .child(div().text_size(t.s(14.0)).child("Location"))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(t.s(11.5))
+                            .text_color(t.dim)
+                            .child(SharedString::from(loc.display().to_string())),
+                    ),
+            );
+        }
+        out.into_any_element()
     }
 
     fn updates_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {

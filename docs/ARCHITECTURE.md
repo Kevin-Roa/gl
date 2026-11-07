@@ -69,6 +69,10 @@ The profile button toggles `AppRoot::menu` (`menu.rs`): view profile, switch pro
 
 Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives the control, its live preview, the command palette entry and the search entry.
 
+A `Def` can depend on another setting (`.when(key, value)`); `Prefs::visible` hides its row, in the section and in search, while the dependency does not match (for example Art scale needs Dithering, which needs Palette quantization). Dependencies are not chained.
+
+The Cache section (`pages/settings.rs::cache_pane`, state in `cache_ui.rs`) shows per-cache sizes from `Backend::cache_usage`, clears with an inline confirmation (`cache_clear`), and `cache_prune` applies the `cache.*` size/age limits on unlock and when they change. `gl-backend/src/cachectl.rs` does the work: art and grid files plus blob store prefixes (`mc/` metadata; user-picked `art-override/` images are never cleared).
+
 ## Storage and encryption
 
 One database per profile. The file is encrypted with SQLCipher (default feature `sqlcipher`) using a 256-bit data key: Argon2id from a PIN, or a random key in the OS keychain. Contributors can opt out with `--no-default-features`, which gives plain SQLite. `RealBackend` reports the result as the read-only setting `profile.encrypted`.

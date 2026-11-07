@@ -159,6 +159,19 @@ impl ArtState {
         }
     }
 
+    /// Forget every decoded image held in memory (after the disk cache was cleared).
+    pub fn forget_all(&self) {
+        if let Ok(mut l) = self.lru.lock() {
+            *l = Lru::new(LRU_BUDGET_BYTES);
+        }
+        if let Ok(mut f) = self.failed.lock() {
+            f.clear();
+        }
+        if let Ok(mut p) = self.pending.lock() {
+            p.clear();
+        }
+    }
+
     pub fn close(&self) {
         if let Ok(mut q) = self.shared.q.lock() {
             q.closed = true;
@@ -506,7 +519,7 @@ pub(crate) fn spawn_worker(inner: Arc<Inner>, ctx: Weak<Ctx>, shared: Arc<Shared
     });
 }
 
-fn cache_dir(inner: &Inner, ctx: &Ctx) -> PathBuf {
+pub(crate) fn cache_dir(inner: &Inner, ctx: &Ctx) -> PathBuf {
     inner.data_dir.join("cache").join("art").join(ctx.profile.id.to_string())
 }
 
