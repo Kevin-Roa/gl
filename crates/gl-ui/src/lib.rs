@@ -14,4 +14,5 @@ pub mod particles;
 pub mod schema;
 pub mod stores;
 pub mod style;
+pub mod update_ui;
 pub use gpui_kit;

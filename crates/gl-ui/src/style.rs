@@ -261,6 +261,8 @@ pub struct Theme {
     pub danger: Hsla,
     pub ok: Hsla,
     pub scrim: Hsla,
+    /// Backing drawn behind text that sits over hero art (page blurbs, synopsis, hero text).
+    pub art_scrim: Hsla,
     pub glow_on: bool,
     pub scale: f32,
     pub compact: bool,
@@ -273,6 +275,9 @@ pub struct Theme {
     pub hue: f32,
     pub sat: f32,
 }
+
+/// Opacity of [`Theme::art_scrim`]; the contrast test proves text stays AA over the worst art level.
+pub const ART_SCRIM_ALPHA: f32 = 0.93;
 
 pub const FONT_UI: &str = if cfg!(target_os = "windows") {
     "Segoe UI"
@@ -323,6 +328,7 @@ impl Theme {
             danger: rgb_hsla(ensure_contrast(if light { [176, 48, 48] } else { [240, 110, 110] }, &grounds, 4.5, text), 1.0),
             ok: rgb_hsla(ensure_contrast(if light { [28, 108, 62] } else { [120, 220, 150] }, &grounds, 4.5, text), 1.0),
             scrim: if light { hsla(0.0, 0.0, 1.0, 0.7) } else { hsla(0.0, 0.0, 0.0, 0.62) },
+            art_scrim: rgb_hsla(bg, ART_SCRIM_ALPHA),
             glow_on: d.glow,
             scale: d.display.ui_scale() * if d.compact { 0.9 } else { 1.0 },
             compact: d.compact,
@@ -514,6 +520,35 @@ mod tests {
 
     /// WCAG AA over every colour token, both themes, across many art hues.
     /// Body text needs 4.5:1; borders and other UI graphics need 3:1.
+    #[test]
+    fn text_over_art_meets_wcag_aa() {
+        let mut fails = vec![];
+        for light in [false, true] {
+            for hue in (0..360).step_by(10) {
+                for sat in [0.2f32, 0.5, 0.9, 1.0] {
+                    let mut d = prefs(&[]).d;
+                    d.light = light;
+                    let t = Theme::new(&d, hue as f32, sat);
+                    // Every palette level can sit under the text; the worst one decides.
+                    for (lv, art) in Palette::for_theme(hue as f32, sat.max(0.2), light).0.iter().enumerate() {
+                        let ground = flatten(t.art_scrim, *art);
+                        for (tn, tok) in [("text", t.text), ("dim", t.dim), ("faint", t.faint), ("ok", t.ok)] {
+                            let c = contrast(flatten(tok, ground), ground);
+                            if c < 4.5 {
+                                fails.push(format!("{} {tn} over art level {lv} hue {hue} sat {sat}: {c:.2}", if light { "light" } else { "dark" }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fails.sort();
+        fails.dedup_by(|a, b| a.split(" hue").next() == b.split(" hue").next());
+        assert!(fails.is_empty(), "text-over-art failures:
+{}", fails.join("
+"));
+    }
+
     #[test]
     fn theme_tokens_meet_wcag_aa() {
         let mut fails = vec![];

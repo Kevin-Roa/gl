@@ -85,10 +85,10 @@ fn main() {
                     cx.spawn_in(window, async move |this, cx| {
                         loop {
                             cx.background_executor().timer(Duration::from_secs(2)).await;
-                            if let Some(msg) = real.take_warning() {
-                                if this.update(cx, |a, cx| a.toast(msg, cx)).is_err() {
-                                    break;
-                                }
+                            if let Some(msg) = real.take_warning()
+                                && this.update(cx, |a, cx| a.toast(msg, cx)).is_err()
+                            {
+                                break;
                             }
                         }
                     })

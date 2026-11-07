@@ -132,6 +132,8 @@ pub(crate) struct Inner {
     pub sync_notes: Mutex<Vec<String>>,
     pub warning: Mutex<Option<String>>,
     pub active: Mutex<Option<play::Active>>,
+    /// Version string of the newest update the last check found.
+    pub found_update: Mutex<Option<String>>,
 }
 
 impl Inner {
@@ -154,8 +156,14 @@ impl Inner {
         let check = updater.check()?;
         let msg = check.message();
         Ok(match check {
-            UpdateCheck::Available(info) => (msg, Some((updater, info))),
-            UpdateCheck::UpToDate { .. } => (msg, None),
+            UpdateCheck::Available(info) => {
+                *self.found_update.lock().unwrap() = Some(info.version.to_string());
+                (msg, Some((updater, info)))
+            }
+            UpdateCheck::UpToDate { .. } => {
+                *self.found_update.lock().unwrap() = None;
+                (msg, None)
+            }
         })
     }
 
@@ -201,6 +209,7 @@ impl RealBackend {
             sync_notes: Mutex::new(Vec::new()),
             warning: Mutex::new(None),
             active: Mutex::new(None),
+            found_update: Mutex::new(None),
         };
         Ok(Self { inner: Arc::new(inner) })
     }
@@ -751,6 +760,14 @@ impl Backend for RealBackend {
 
     fn check_updates(&self) -> Result<String> {
         self.inner.check_updates().map(|(m, _)| m)
+    }
+
+    fn stage_update(&self) -> Result<String> {
+        RealBackend::stage_update(self)
+    }
+
+    fn update_available(&self) -> Option<String> {
+        self.inner.found_update.lock().unwrap().clone()
     }
 }
 

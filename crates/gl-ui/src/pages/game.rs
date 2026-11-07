@@ -66,6 +66,9 @@ impl AppRoot {
             .flex()
             .flex_col()
             .gap(t.s(10.0))
+            .p(t.s(14.0))
+            .rounded(t.s(10.0))
+            .bg(t.art_scrim)
             .child(
                 div()
                     .flex()
@@ -135,6 +138,9 @@ impl AppRoot {
                     .flex()
                     .flex_col()
                     .gap(t.s(8.0))
+                    .p(t.s(12.0))
+                    .rounded(t.s(10.0))
+                    .bg(t.art_scrim)
                     .child(eyebrow("About", &t))
                     .child(div().text_color(t.dim).line_height(t.s(21.0)).child(SharedString::from(g.summary.clone().unwrap_or_default())))
                     .child(div().flex().flex_wrap().gap(t.s(6.0)).children(g.tags.iter().map(|x| tag(SharedString::from(x.clone()), &t)))),

@@ -130,7 +130,7 @@ pub struct SettingsState {
     pub hover_key: Option<&'static str>,
     pub new_folder: InputState,
     pub new_profile: InputState,
-    pub update_msg: Option<String>,
+    pub update: crate::update_ui::UpdateUi,
     pub scroll: gpui::ScrollHandle,
 }
 
@@ -268,6 +268,22 @@ pub struct AppRoot {
     pub window_active: bool,
 }
 
+/// Root-level key to navigation mapping (Enter and Space both activate).
+pub fn nav_for_key(key: &str) -> Option<Nav> {
+    Some(match key {
+        "up" => Nav::Up,
+        "down" => Nav::Down,
+        "left" => Nav::Left,
+        "right" => Nav::Right,
+        "enter" | "space" => Nav::Accept,
+        "escape" => Nav::Back,
+        "pageup" => Nav::PagePrev,
+        "pagedown" => Nav::PageNext,
+        "p" => Nav::Alt,
+        _ => return None,
+    })
+}
+
 pub fn hero_target(route: &Route, content_h: f32) -> (f32, Mask) {
     match route {
         Route::Home => (400.0, Mask::Left),
@@ -361,7 +377,7 @@ impl AppRoot {
                 hover_key: None,
                 new_folder: mk(cx),
                 new_profile: mk(cx),
-                update_msg: None,
+                update: Default::default(),
                 scroll: gpui::ScrollHandle::new(),
             },
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
@@ -723,13 +739,50 @@ impl AppRoot {
     }
 
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let offline = self.prefs(cx).bool("general.offline");
+        if !self.settings.update.begin_check(offline) {
+            if let Some(m) = self.settings.update.msg.clone() {
+                self.toast(m, cx);
+            }
+            cx.notify();
+            return;
+        }
+        cx.notify();
         self.run_bg_nowin(
             cx,
-            |b| b.check_updates().map_err(|e| e.to_string()),
+            |b| {
+                let r = b.check_updates().map_err(|e| e.to_string());
+                (r, b.update_available())
+            },
+            |this, (res, avail), cx| {
+                this.settings.update.finish_check(res, avail);
+                if let Some(m) = this.settings.update.msg.clone() {
+                    this.toast(m, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        let offline = self.prefs(cx).bool("general.offline");
+        if !self.settings.update.begin_download(offline) {
+            if let Some(m) = self.settings.update.msg.clone() {
+                self.toast(m, cx);
+            }
+            cx.notify();
+            return;
+        }
+        cx.notify();
+        self.run_bg_nowin(
+            cx,
+            |b| b.stage_update().map_err(|e| e.to_string()),
             |this, res, cx| {
-                let msg = res.unwrap_or_else(|e| e);
-                this.settings.update_msg = Some(msg.clone());
-                this.toast(msg, cx);
+                this.settings.update.finish_download(res);
+                if let Some(m) = this.settings.update.msg.clone() {
+                    this.toast(m, cx);
+                }
+                cx.notify();
             },
         );
     }
@@ -998,22 +1051,11 @@ impl AppRoot {
         if InputState::is_text_key(ev) && self.text_input_focused(window) {
             return;
         }
-        let nav = match ks.key.as_str() {
-            "up" => Nav::Up,
-            "down" => Nav::Down,
-            "left" => Nav::Left,
-            "right" => Nav::Right,
-            "enter" => Nav::Accept,
-            "escape" => Nav::Back,
-            "pageup" => Nav::PagePrev,
-            "pagedown" => Nav::PageNext,
-            "p" => Nav::Alt,
-            "/" => {
-                self.focus_search(window, cx);
-                return;
-            }
-            _ => return,
-        };
+        if ks.key == "/" {
+            self.focus_search(window, cx);
+            return;
+        }
+        let Some(nav) = nav_for_key(ks.key.as_str()) else { return };
         self.dispatch_nav(nav, window, cx);
         cx.stop_propagation();
     }
@@ -1471,7 +1513,7 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
+            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-profiles" => Section::Profiles,
@@ -1480,6 +1522,7 @@ impl AppRoot {
                     "settings-stores" => Section::Stores,
                     "settings-power" => Section::Power,
                     "settings-library" => Section::Library,
+                    "settings-updates" => Section::Updates,
                     _ => Section::Theme,
                 };
                 self.go(Route::Settings, cx);
@@ -1526,4 +1569,17 @@ impl AppRoot {
 
 fn mix_hue(t: &Theme, hue: f32) -> gl_art::Rgb {
     gl_art::Palette::for_theme(hue, 0.55, t.light).0[2]
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn enter_and_space_both_activate() {
+        assert_eq!(nav_for_key("enter"), Some(Nav::Accept));
+        assert_eq!(nav_for_key("space"), Some(Nav::Accept));
+        assert_eq!(nav_for_key("escape"), Some(Nav::Back));
+        assert_eq!(nav_for_key("x"), None);
+    }
 }

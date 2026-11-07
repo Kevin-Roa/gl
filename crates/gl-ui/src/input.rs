@@ -289,7 +289,9 @@ pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, f
 
 #[allow(clippy::too_many_arguments)]
 fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &SharedString, t: &Theme, bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
-    let font_size = t.s(13.0);
+    // PIN bullets are small at body size, so masked fields draw them larger.
+    let masked = shared.borrow().ed.masked();
+    let font_size = if masked { t.s(13.0 * 1.7) } else { t.s(13.0) };
     let lh = t.s(18.0);
     let focused = focus.is_focused(window);
     let base = font(FONT_UI);

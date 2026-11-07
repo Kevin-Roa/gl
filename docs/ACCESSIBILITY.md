@@ -27,7 +27,7 @@ What this means in practice:
 - on_accent on accent and accent hover: at least 4.5:1
 - text and dim on the tinted selection colour: at least 4.5:1
 
-Art-derived accents that fall short are pushed toward the text colour (`style::ensure_contrast`), so the accent may look a little greyer for pale or very dark art. Not covered by the test: text drawn over hero art (page titles and blurbs), which depends on the picture. The hero fades to the page background under body text, but a pathological image can still reduce contrast there.
+Art-derived accents that fall short are pushed toward the text colour (`style::ensure_contrast`), so the accent may look a little greyer for pale or very dark art. Text drawn over hero art (home hero block, game hero block and synopsis, settings page title and blurb) sits on `Theme::art_scrim`, the page background at 93% opacity (`style::ART_SCRIM_ALPHA`). `style::tests::text_over_art_meets_wcag_aa` checks text, dim, faint and ok on that backing over every one of the four palette levels (the worst case for each theme: the darkest level in Light, the brightest in Dark), across hues and saturations, at 4.5:1. It covers generated art; a real cover image is quantised to the same palette, so the same bound applies.
 
 Borders: `border_strong` is a decorative separator (about 1.8:1). Controls that rely on a border alone (text input, toggle track) do not reach the 3:1 non-text guideline in the default look; the focus state (accent ring, 4.5:1) does.
 
@@ -45,6 +45,12 @@ Focus is always visible in Handheld and TV. On Desktop the ring appears after th
 
 - Tab / Shift-Tab: traverse (also works with every control, via the base root)
 - Arrow keys: spatial focus; Left/Right adjust sliders; in the library they move the selection
-- Enter / Space: activate; Esc or Alt-Left: back or close
+- Enter / Space: activate the focused control (both map to Accept at the root; Space is ignored while a text field has focus because it types a space); Esc or Alt-Left: back or close
 - Ctrl-K palette (every setting is also a palette command, including Offline mode), Ctrl-1..4 pages, Ctrl-F or `/` search, F11 fullscreen
 - PIN entry: type digits, Enter submits, Esc cancels, or use the on-screen keypad with the arrows and Enter
+
+## Keyboard audit (what was verified)
+
+Every button, chip, toggle, segmented option and list row comes from `components` and registers a spatial-focus node, so the arrows reach it and Enter/Space synthesise a click on it. Sliders take Left/Right, text fields take Enter to start typing (then Esc or Tab to leave), library cells and Home cards are indexed nodes, the profile picker uses Left/Right plus Enter, and the PIN keypad is reachable with the arrows.
+
+Verified by scripted runs of the debug build (`--demo`, SendKeys): Down moves focus through the settings section list and switches the section, and the focus ring follows. Verified by unit test: `nav_for_key` maps Enter and Space to Accept (Space was missing before this audit although this document claimed it). Not exercised end to end: Space on every individual control, and Tab order inside the game page. The disabled Check/Download buttons on Settings > Updates still take focus but do nothing.

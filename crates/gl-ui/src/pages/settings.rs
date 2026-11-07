@@ -313,8 +313,16 @@ impl AppRoot {
                     .flex_col()
                     .justify_end()
                     .pb(t.s(14.0))
-                    .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(title)))
-                    .child(div().text_color(t.dim).child(SharedString::from(blurb))),
+                    .child(
+                        div()
+                            .self_start()
+                            .px(t.s(12.0))
+                            .py(t.s(6.0))
+                            .rounded(t.s(8.0))
+                            .bg(t.art_scrim)
+                            .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(title)))
+                            .child(div().text_color(t.dim).child(SharedString::from(blurb))),
+                    ),
             )
             .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows))
             .child(div().pt(t.s(12.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Left, "Adjust"), (UiAction::Confirm, "Toggle / select"), (UiAction::PageLeft, "Page"), (UiAction::Back, "Back")], &t, cx)));
@@ -522,14 +530,39 @@ impl AppRoot {
 
     fn updates_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
+        let offline = self.prefs(cx).bool("general.offline");
+        let u = &self.settings.update;
+        let (can_check, can_dl) = (u.can_check(offline), u.can_download(offline));
+        let mut msg = u.msg.clone();
+        if offline && msg.is_none() {
+            msg = Some("Offline mode is on: update checks and downloads are paused.".into());
+        }
+        let mut check = button("check-updates", if u.phase == crate::update_ui::Phase::Checking { "Checking..." } else { "Check now" }, BtnKind::Ghost, &t);
+        if can_check {
+            check = check.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_updates(cx)));
+        } else {
+            check = check.opacity(0.5);
+        }
+        let dl = u.version.clone().map(|v| {
+            let label = if u.phase == crate::update_ui::Phase::Downloading { "Downloading...".to_string() } else { format!("Download update {v}") };
+            let mut b = button("download-update", label, BtnKind::Primary, &t);
+            if can_dl {
+                b = b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.download_update(cx)));
+            } else {
+                b = b.opacity(0.5);
+            }
+            b
+        });
         div()
             .py(t.s(14.0))
             .px(t.s(14.0))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(t.s(14.0))
-            .child(button("check-updates", "Check now", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_updates(cx))))
-            .children(self.settings.update_msg.clone().map(|m| div().text_color(t.dim).child(SharedString::from(m))))
+            .child(check)
+            .children(dl)
+            .children(msg.map(|m| div().text_color(t.dim).child(SharedString::from(m))))
             .into_any_element()
     }
 

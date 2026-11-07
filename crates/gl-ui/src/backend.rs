@@ -212,6 +212,14 @@ pub trait Backend: Send + Sync {
     fn accounts(&self) -> Vec<AccountInfo>;
     fn set_account_connected(&self, provider: &str, connected: bool) -> Result<()>;
     fn check_updates(&self) -> Result<String>;
+    /// Download and stage the update found by the last check. Blocking; call off the UI thread.
+    fn stage_update(&self) -> Result<String> {
+        Ok("Updates are not available in this build.".into())
+    }
+    /// Version of the update the last `check_updates` found, if any.
+    fn update_available(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Format seconds as "38.2 h" / "42 min" / "-".

@@ -26,10 +26,10 @@ impl Render for Spike {
                 if s.interval_ms > 0.0 { 1000.0 / s.interval_ms } else { 0.0 }, s.particles, window.scale_factor()
             );
         }
-        if let Some(l) = self.limit {
-            if self.started.elapsed().as_secs_f32() > l {
-                std::process::exit(0);
-            }
+        if let Some(l) = self.limit
+            && self.started.elapsed().as_secs_f32() > l
+        {
+            std::process::exit(0);
         }
         div()
             .size_full()

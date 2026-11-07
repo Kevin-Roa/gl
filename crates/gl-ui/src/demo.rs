@@ -104,6 +104,7 @@ struct State {
 
 pub struct DemoBackend {
     st: Mutex<State>,
+    update_found: std::sync::atomic::AtomicBool,
 }
 
 impl Default for DemoBackend {
@@ -203,6 +204,7 @@ impl DemoBackend {
             .collect();
         Self {
             st: Mutex::new(State { games, settings: BTreeMap::new(), profiles, active: None, running: None, launch_opts: BTreeMap::new(), connected }),
+            update_found: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -485,6 +487,16 @@ impl Backend for DemoBackend {
     }
 
     fn check_updates(&self) -> Result<String> {
-        Ok("You are on the latest build (demo).".into())
+        self.update_found.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok("Version 9.9.9 is available (demo).".into())
+    }
+
+    fn stage_update(&self) -> Result<String> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        Ok("Demo: update 9.9.9 staged. Nothing was downloaded.".into())
+    }
+
+    fn update_available(&self) -> Option<String> {
+        self.update_found.load(std::sync::atomic::Ordering::SeqCst).then(|| "9.9.9".to_string())
     }
 }

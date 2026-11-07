@@ -45,7 +45,7 @@ The settings page's "Check now" calls `RealBackend::check_updates`:
 - The message includes the release notes URL and the download URL of the asset for this OS (Windows: a `.zip` whose name contains `windows`, preferring `x86_64`).
 - `general.offline = true` skips the request.
 
-`RealBackend::stage_update()` additionally downloads that archive to `<data dir>/updates/<version>/`, verifies it against the release's `<asset>.sha256` file (a mismatch deletes the download and fails; with no checksum asset it says it is unverified) and tells the user to close gl and extract or run it. gl never replaces its own running exe. The `Backend` trait only has `check_updates`, so a UI button for staging needs a `gl-ui` change.
+`RealBackend::stage_update()` additionally downloads that archive to `<data dir>/updates/<version>/`, verifies it against the release's `<asset>.sha256` file (a mismatch deletes the download and fails; with no checksum asset it says it is unverified) and tells the user to close gl and extract or run it. gl never replaces its own running exe. Settings > Updates has "Check now" and, once a check finds a newer version, "Download update" (`Backend::stage_update`, run off the UI thread; both are disabled in offline mode). `Backend::update_available` reports the version the last check found.
 
 To keep updates working, always attach the zip with its `.sha256` and keep the `gl-v<version>-windows-x86_64.zip` naming.
 
