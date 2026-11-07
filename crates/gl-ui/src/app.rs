@@ -371,11 +371,14 @@ pub fn home_hero_height(content_h: f32, scale: f32) -> f32 {
     (content_h - home_recent_height(scale)).max(220.0)
 }
 
+/// Library hero: the 150px header plus art that runs on behind the filter bar and list, fading out.
+pub const LIBRARY_HERO_H: f32 = 290.0;
+
 pub fn hero_target(route: &Route, content_h: f32, scale: f32) -> (f32, Mask) {
     match route {
         Route::Home => (home_hero_height(content_h, scale), Mask::Left),
         Route::Game(_) => (420.0, Mask::Left),
-        Route::Library => (150.0, Mask::Dim),
+        Route::Library => (LIBRARY_HERO_H, Mask::Dim),
         Route::Profile => (170.0, Mask::Dim),
         Route::Settings => (96.0, Mask::Dim),
         Route::Profiles => (content_h, Mask::Tv),
@@ -691,7 +694,20 @@ impl AppRoot {
 
     pub fn refresh_library(&mut self) {
         self.lib_rev += 1;
-        self.lib.rows = self.backend.list_games(&self.lib.filter);
+        let mut rows = self.backend.list_games(&self.lib.filter);
+        // Hide games that only come from stores the user has not connected. Local sources
+        // (manual, emulators, ROMs) have no account and always show.
+        let off: Vec<String> = self
+            .backend
+            .accounts()
+            .into_iter()
+            .filter(|a| !a.connected && !matches!(a.provider.as_str(), "manual" | "emu" | "emulator" | "emulators" | "rom" | "roms" | "local"))
+            .map(|a| a.provider)
+            .collect();
+        if !off.is_empty() {
+            rows.retain(|r| r.providers.is_empty() || r.providers.iter().any(|p| !off.contains(p)));
+        }
+        self.lib.rows = rows;
         if self.lib.sel >= self.lib.rows.len() {
             self.lib.sel = self.lib.rows.len().saturating_sub(1);
         }
