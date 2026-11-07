@@ -9,6 +9,7 @@ Only `gl-ui` and `gl-app` depend on GPUI; everything else is plain Rust.
 | `gl-core` | Shared types and contracts: `Game`, `Source`, ids, the `Provider` trait, `Error`, `stable_hash`. |
 | `gl-art` | Dither engine: Bayer quantizer, `Palette`, `Mask`, generated landscapes, real-art quantizing, dissolve. No UI dependency. |
 | `gl-store` | SQLite/SQLCipher database per profile, migrations, blob store, profile registry, key handling (Argon2id PIN, OS keychain). |
+| `gl-log` | Logging: rotating redacted log files, level control, panic hook, recent-log reader. Plain Rust. |
 | `gl-platform` | OS integration: paths, process spawn and supervision (Job Object / process group), power state, autostart, display mode detection. |
 | `gl-providers` | `Provider` implementations (Steam, Epic, GOG, itch.io, Xbox, emulators, manual), VDF parser, `ProviderRegistry`. |
 | `gl-metadata` | Metadata client: proxy mode or direct IGDB/SteamGridDB with user keys, plus a cache layer. |
@@ -84,3 +85,14 @@ One database per profile. The file is encrypted with SQLCipher (default feature 
 ## Library organisation
 
 The library has a left sidebar (`pages/library_sidebar.rs`): All games, built-in and saved smart collections, manual collections and tags. `pages/org.rs` holds the state (`OrgState`, the selected `Scope`) and `refresh_library` narrows rows to the scope via `org_apply`. Manual collections and tags are rows in the profile database; smart collections are JSON in the `library.smart` profile setting (`Backend::smart_collections`). The rules engine is the pure `gl-ui/src/rules.rs` (rules and nested groups, match-all/any; incomplete rules are ignored). `pages/rule_editor.rs` is the builder modal with a live match count; "Save filters as smart collection" seeds it with `rules::from_filter`. Right-click a game for `pages/game_menu.rs` (favorite, collections, tags). `ViewMode::Shelf` (`pages/shelf.rs`) shows horizontal shelves per collection.
+
+## Logging and diagnostics
+
+`gl-log` owns the `tracing` subscriber; every other crate just uses the `tracing` macros (`info!`, `warn!`, `debug!`, spans) and never installs a subscriber. `gl-app` calls `gl_log::init(&dirs.logs())` first thing in `main`, before the real backend or any window exists.
+
+- **Files**: `<data>/logs/gl.YYYY-MM-DD.log`, rotated daily, at most 7 files and 40 MB in total (older files are pruned at start). Debug builds also write to stderr.
+- **Filter**: `GL_LOG`, then `RUST_LOG`, accept any `EnvFilter` spec (for example `GL_LOG=gl_backend=trace,warn`) and win over the setting. Otherwise the Settings > Diagnostics `diagnostics.log_level` (error, warn, info, debug, trace; default info) applies to the gl crates with everything else at warn. Changing it reloads the filter live and is mirrored to `<data>/logs/level` so it applies from the next start, before any profile is unlocked.
+- **Redaction**: `gl_log::redact` is applied to every byte written to any sink, so a stray `{url}` or `{:?}` cannot leak. It masks `key=`/`token`/`secret`/`password`/`pin`/`recovery_key` style pairs (query strings, JSON, headers), Bearer/Basic credentials, `Cookie:` lines, URL userinfo, one-time `code`/`state` query params and bare 32-hex strings (Steam Web API keys). Still prefer not to log secrets at all: link flows log field names only, and HTTP logs show host and path without the query string.
+- **Panics**: a panic hook logs message, thread, location and a forced backtrace at `error` (target `panic`), then runs the default hook.
+- **What is instrumented**: sync (`sync` span with profile; per-provider scan and owned-list counts and timings, linked-account results, merge totals, notes), HTTP requests (method, host/path, status, duration; metadata, link transport, Steam, itch), account link/unlink/browser sign-in, art fetches (game, kind, url, bytes, duration, failures), profile unlock/lock, and database migrations. Routine per-request events are `debug`; results and failures are `info`/`warn`/`error`.
+- **UI**: `gl-ui/src/pages/logs.rs` renders the Diagnostics section (level setting from the schema, Open logs folder, Copy recent log, Refresh, a level filter and the last 200 lines newest first, colour-coded). Viewer state is UI-thread local rather than in `SettingsState`. It reads files through `gl_log::recent_lines`, so it works the same for the demo backend.

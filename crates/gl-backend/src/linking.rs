@@ -123,7 +123,10 @@ impl Inner {
             return Err(Error::Unsupported("Offline mode is on; turn it off to link an account".into()));
         }
         let linker = self.linkers().get(provider).ok_or_else(|| Error::NotFound(format!("no account linking for {provider}")))?;
-        let acct = linker.link(&fields)?;
+        // Field values are secrets; only the field names are logged.
+        tracing::info!(provider, fields = ?fields.keys().collect::<Vec<_>>(), "linking account");
+        let acct = linker.link(&fields).inspect_err(|e| tracing::warn!(provider, error = %e, "account link failed"))?;
+        tracing::info!(provider, account = %acct.id, "account linked");
         let pid = ProviderId::new(provider);
         let existing = self.linked_rows(ctx).into_iter().find(|r| r.provider == pid && r.name == acct.id);
         self.store_secrets(ctx, &acct)?;
@@ -154,12 +157,16 @@ impl Inner {
         }
         let linker = self.linkers().get(provider).ok_or_else(|| Error::NotFound(format!("no account linking for {provider}")))?;
         let open = self.opener();
-        let fields = linker.browser_sign_in(&*open, std::time::Duration::from_secs(180))?;
+        tracing::info!(provider, "browser sign-in started");
+        let fields = linker
+            .browser_sign_in(&*open, std::time::Duration::from_secs(180))
+            .inspect_err(|e| tracing::warn!(provider, error = %e, "browser sign-in failed"))?;
         self.link_account(ctx, provider, fields)
     }
 
     pub(crate) fn unlink_account(&self, ctx: &Ctx, provider: &str, id: &str) -> Result<()> {
         let pid = ProviderId::new(provider);
+        tracing::info!(provider, account = id, "unlinking account");
         let row = self
             .linked_rows(ctx)
             .into_iter()

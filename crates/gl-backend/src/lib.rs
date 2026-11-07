@@ -456,6 +456,7 @@ impl Backend for RealBackend {
         }
         self.inner.set_status(Some("Syncing...".into()));
         let inner = self.inner.clone();
+        tracing::debug!("sync requested");
         let spawned = std::thread::Builder::new().name("gl-sync".into()).spawn(move || {
             loop {
                 inner.run_sync(&ctx);
@@ -465,6 +466,9 @@ impl Backend for RealBackend {
             }
             inner.syncing.store(false, Ordering::SeqCst);
         });
+        if let Err(e) = &spawned {
+            tracing::error!(error = %e, "could not start the sync thread");
+        }
         if spawned.is_err() {
             self.inner.syncing.store(false, Ordering::SeqCst);
             self.inner.set_status(None);
@@ -724,7 +728,11 @@ impl Backend for RealBackend {
     }
 
     fn unlock_profile(&self, id: &ProfileId, pin: Option<&str>) -> Result<()> {
-        let db = self.inner.mgr.unlock(id, pin).map_err(se)?;
+        let t0 = std::time::Instant::now();
+        let db = self.inner.mgr.unlock(id, pin).map_err(|e| {
+            tracing::warn!(profile = %id, pin_given = pin.is_some(), error = %e, "profile unlock failed");
+            se(e)
+        })?;
         let blobs = db.blob_store(BLOB_BUDGET).map_err(se)?;
         let profile = self
             .inner
@@ -759,6 +767,7 @@ impl Backend for RealBackend {
         ctx.art.request_preload();
         self.lock_profile();
         *self.inner.ctx.write().unwrap() = Some(ctx);
+        tracing::info!(profile = %id, elapsed_ms = t0.elapsed().as_millis() as u64, "profile opened");
         self.inner.bump();
         let auto = self.inner.cfg.auto_sync && self.setting_get("stores.auto_sync").and_then(|v| as_bool(&v)).unwrap_or(true);
         if auto {
@@ -770,6 +779,7 @@ impl Backend for RealBackend {
     fn lock_profile(&self) {
         let old = self.inner.ctx.write().unwrap().take();
         if let Some(c) = old {
+            tracing::info!(profile = %c.profile.id, "profile locked");
             *self.inner.released.lock().unwrap() = Some(Arc::downgrade(&c));
             c.closed.store(true, Ordering::Relaxed);
             c.art.close();

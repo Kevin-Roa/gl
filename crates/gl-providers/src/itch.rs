@@ -209,10 +209,13 @@ impl ItchHttp for UreqItchHttp {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
+        let t0 = std::time::Instant::now();
         let mut resp = agent
             .get(url)
             .header("Authorization", format!("Bearer {api_key}"))
             .call()
+            .inspect(|r| tracing::debug!(url, status = r.status().as_u16(), elapsed_ms = t0.elapsed().as_millis() as u64, "itch request"))
+            .inspect_err(|e| tracing::warn!(url, error = %e, elapsed_ms = t0.elapsed().as_millis() as u64, "itch request failed"))
             .map_err(|e| match e {
                 ureq::Error::StatusCode(401 | 403) => {
                     Error::Auth("itch api rejected the key".into())

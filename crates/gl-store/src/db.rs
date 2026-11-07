@@ -802,16 +802,25 @@ fn migrate(conn: &Connection) -> Result<()> {
     let current: usize =
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if current > MIGRATIONS.len() {
+        tracing::error!(found = current, supported = MIGRATIONS.len(), "database schema is newer than this build");
         return Err(Error::Other(format!(
             "database schema v{current} is newer than this build (v{})",
             MIGRATIONS.len()
         )));
     }
+    if current < MIGRATIONS.len() {
+        tracing::info!(from = current, to = MIGRATIONS.len(), "migrating database schema");
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let t0 = std::time::Instant::now();
         let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        let r = tx.execute_batch(sql).and_then(|_| tx.pragma_update(None, "user_version", i as i64 + 1));
+        if let Err(e) = r {
+            tracing::error!(version = i + 1, error = %e, "database migration failed");
+            return Err(e.into());
+        }
         tx.commit()?;
+        tracing::debug!(version = i + 1, elapsed_ms = t0.elapsed().as_millis() as u64, "migration applied");
     }
     Ok(())
 }

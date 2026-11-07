@@ -657,8 +657,19 @@ fn load(inner: &Inner, ctx: &Ctx, dir: &Path, id: &GameId, kind: ArtKind) -> Opt
     let n = urls.len().min(5);
     urls.extend(crate::emu::libretro_art_urls(&sources, &game.title, kind == ArtKind::Hero).into_iter().map(|(u, _)| u));
     urls.dedup();
+    if urls.is_empty() {
+        tracing::debug!(game = %id, kind = kind_name(kind), "no art sources for game");
+    }
     for url in urls.into_iter().take(n + 4) {
-        let Ok(bytes) = net.raw.fetch_image(&url) else { continue };
+        let t0 = std::time::Instant::now();
+        let bytes = match net.raw.fetch_image(&url) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::debug!(game = %id, kind = kind_name(kind), url = %url, error = %e, "art fetch failed");
+                continue;
+            }
+        };
+        tracing::debug!(game = %id, kind = kind_name(kind), url = %url, bytes = bytes.len(), elapsed_ms = t0.elapsed().as_millis() as u64, "art fetched");
         if let Some(img) = decode_cached(dir, &id.0, kind, &bytes) {
             if let Ok(mut b) = ctx.blobs.lock() {
                 let _ = b.put(&blob_key, &bytes);

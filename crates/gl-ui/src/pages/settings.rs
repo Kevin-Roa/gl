@@ -408,6 +408,7 @@ impl AppRoot {
                 Section::Controller => rows.push(self.controller_pane(&t, cx)),
                 Section::Profiles => rows.push(self.profiles_pane(&t, window, cx)),
                 Section::Updates => rows.push(self.updates_pane(&t, cx)),
+                Section::Diagnostics => rows.push(self.logs_pane(&t, cx)),
                 Section::General => rows.push(
                     div()
                         .py(t.s(14.0))
@@ -514,6 +515,7 @@ impl AppRoot {
                 Section::Theme
                 | Section::General
                 | Section::Updates
+                | Section::Diagnostics
                 | Section::Stores
                 | Section::Emulators
                 | Section::Profiles => Preview::Theme,

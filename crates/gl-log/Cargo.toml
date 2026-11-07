@@ -1,0 +1,15 @@
+[package]
+name = "gl-log"
+description = "Logging setup: rotating redacted log files, level control, panic hook and a recent-log reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+regex = "1"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

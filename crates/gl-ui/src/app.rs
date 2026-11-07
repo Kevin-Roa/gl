@@ -1860,7 +1860,7 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" => {
+            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" | "settings-diagnostics" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-profiles" => Section::Profiles,
@@ -1871,6 +1871,7 @@ impl AppRoot {
                     "settings-library" => Section::Library,
                     "settings-emulators" => Section::Emulators,
                     "settings-updates" => Section::Updates,
+                    "settings-diagnostics" => Section::Diagnostics,
                     _ => Section::Theme,
                 };
                 self.go(Route::Settings, cx);

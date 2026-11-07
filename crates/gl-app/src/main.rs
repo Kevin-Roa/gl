@@ -27,6 +27,9 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn main() {
+    // Logging comes first so every later step (and any panic) is recorded.
+    let log_dirs = app_dirs();
+    gl_log::init(&log_dirs.logs());
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--spike") {
         spike::run(&args);
@@ -43,6 +46,7 @@ fn main() {
     } else {
         let dirs = app_dirs();
         if let Err(e) = dirs.ensure() {
+            tracing::error!(dir = %dirs.data.display(), error = %e, "cannot create data directory");
             eprintln!("gl: cannot create data directory {}: {e}", dirs.data.display());
             std::process::exit(1);
         }
@@ -57,6 +61,7 @@ fn main() {
                 (b.clone() as Arc<dyn Backend>, Some(b))
             }
             Err(e) => {
+                tracing::error!(dir = %dirs.data.display(), error = %e, "cannot open profiles");
                 eprintln!("gl: cannot open profiles in {}: {e}", dirs.data.display());
                 std::process::exit(1);
             }

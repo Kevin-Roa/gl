@@ -32,6 +32,11 @@ impl AppDirs {
         self.data.join("profiles").join(profile)
     }
 
+    /// Rotating log files (see `gl-log`).
+    pub fn logs(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+
     pub fn ensure(&self) -> std::io::Result<()> {
         for d in [&self.data, &self.config, &self.cache] {
             std::fs::create_dir_all(d)?;

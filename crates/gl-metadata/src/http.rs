@@ -96,6 +96,21 @@ impl Default for UreqHttp {
 
 impl Http for UreqHttp {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse> {
+        let t0 = std::time::Instant::now();
+        let out = self.send_inner(req);
+        // Only scheme, host and path are logged: query strings and headers can hold secrets.
+        let shown = req.url.split(['?', '#']).next().unwrap_or("");
+        let ms = t0.elapsed().as_millis() as u64;
+        match &out {
+            Ok(r) => tracing::debug!(method = req.method, url = shown, status = r.status, bytes = r.body.len(), elapsed_ms = ms, "http request"),
+            Err(e) => tracing::warn!(method = req.method, url = shown, error = %e, elapsed_ms = ms, "http request failed"),
+        }
+        out
+    }
+}
+
+impl UreqHttp {
+    fn send_inner(&self, req: &HttpRequest) -> Result<HttpResponse> {
         let mut r = self.agent.request(req.method, &req.url);
         for (k, v) in &req.headers {
             r = r.set(k, v);

@@ -11,6 +11,7 @@ default = ["sqlcipher"]
 sqlcipher = ["gl-store/sqlcipher"]
 
 [dependencies]
+tracing = "0.1"
 gl-core = { path = "../gl-core" }
 gl-art = { path = "../gl-art" }
 gl-store = { path = "../gl-store", default-features = false }

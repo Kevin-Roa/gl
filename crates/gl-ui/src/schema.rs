@@ -13,10 +13,11 @@ pub enum Section {
     Power,
     Theme,
     Updates,
+    Diagnostics,
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::General,
         Section::Library,
         Section::Stores,
@@ -27,6 +28,7 @@ impl Section {
         Section::Power,
         Section::Theme,
         Section::Updates,
+        Section::Diagnostics,
     ];
 
     pub fn title(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Section {
             Section::Power => "Power",
             Section::Theme => "Theme",
             Section::Updates => "Updates",
+            Section::Diagnostics => "Diagnostics",
         }
     }
 
@@ -56,6 +59,7 @@ impl Section {
             Section::Power => "Battery saver lowers frame rate and turns off particles, drift and dissolves.",
             Section::Theme => "Dark or light, art scale, particles, motion.",
             Section::Updates => "Update channel and checks. gl never sends telemetry.",
+            Section::Diagnostics => "Logs stay on this device. Secrets such as keys and tokens are scrubbed before anything is written.",
         }
     }
 }
@@ -157,6 +161,7 @@ pub static DEFS: &[Def] = &[
     d("theme.reduced_motion", Sec::Theme, "Reduced motion", "No drift, parallax, dissolves or transitions.", Toggle, B(false), P::Motion, "animation accessibility"),
     d("updates.channel", Sec::Updates, "Channel", "", Choice(&[("stable", "Stable"), ("beta", "Beta")]), S("stable"), P::None, "release"),
     d("updates.auto_check", Sec::Updates, "Check automatically", "", Toggle, B(true), P::None, "auto"),
+    d("diagnostics.log_level", Sec::Diagnostics, "Log level", "How much gl writes to its log files. Use Debug when chasing a sync, account or art problem. GL_LOG or RUST_LOG overrides this.", Choice(gl_log::LEVELS), S("info"), P::None, "logs logging debug trace verbose diagnostics troubleshoot"),
 ];
 
 pub fn find_def(key: &str) -> Option<&'static Def> {
