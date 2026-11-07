@@ -11,9 +11,9 @@ mod image_src;
 mod mask;
 mod palette;
 
-pub use bayer::{BAYER, quantize};
+pub use bayer::{BAYER, quantize, quantize_opt};
 pub use generate::{GenParams, Generator};
 pub use grid::{LevelGrid, dissolve_rgba};
-pub use image_src::{dominant_hue, quantize_luma};
+pub use image_src::{dominant_hue, quantize_luma, quantize_luma_opt};
 pub use mask::Mask;
 pub use palette::{Palette, Rgb};

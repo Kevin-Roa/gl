@@ -205,7 +205,7 @@ impl AppRoot {
             .flex_col()
             .child(header)
             .child(filters)
-            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).bg(rgb_hsla(t.bg, 0.94)).child(body))
+            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).bg(rgb_hsla(t.bg, 0.8)).child(body))
             .into_any_element();
         self.pin_hints(hints);
         page
@@ -235,7 +235,7 @@ impl AppRoot {
             .flex_wrap()
             .items_center()
             .gap(t.s(8.0))
-            .bg(rgb_hsla(t.bg, 0.94))
+            .bg(rgb_hsla(t.bg, 0.8))
             .border_t_1()
             .border_b_1()
             .border_color(t.border)

@@ -7,7 +7,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
-use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, Rgb, dissolve_rgba, quantize_luma};
+use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, Rgb, dissolve_rgba, quantize_luma_opt};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, canvas};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -22,7 +22,7 @@ use crate::{
 /// toward the top) to the target aspect, then quantized with the mask. `shift` is the
 /// parallax offset as a fraction of the cropped width. `invert` flips luma for light themes
 /// so bright image areas land on the light page colour.
-pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, invert: bool) -> LevelGrid {
+pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, invert: bool, dither: bool) -> LevelGrid {
     if gw == 0 || gh == 0 || art.w == 0 || art.h == 0 || art.luma.len() != art.w * art.h {
         return LevelGrid::new(gw, gh);
     }
@@ -31,7 +31,7 @@ pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, i
     let (cw, ch) = if sw * gh > sh * gw { ((sh * gw / gh).max(1), sh) } else { (sw, (sw * gh / gw).max(1)) };
     let (x0, y0) = ((sw - cw) / 2, ((sh - ch) as f32 * 0.35) as usize);
     if cw == sw && ch == sh && !invert {
-        return quantize_luma(&art.luma, sw, sh, gw, gh, mask, shift);
+        return quantize_luma_opt(&art.luma, sw, sh, gw, gh, mask, shift, dither);
     }
     let mut crop = Vec::with_capacity(cw * ch);
     for y in y0..y0 + ch {
@@ -42,10 +42,10 @@ pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, i
             crop.extend_from_slice(row);
         }
     }
-    quantize_luma(&crop, cw, ch, gw, gh, mask, shift)
+    quantize_luma_opt(&crop, cw, ch, gw, gh, mask, shift, dither)
 }
 
-type RealKey = (usize, u32, u32, Mask, i32, bool);
+type RealKey = (usize, u32, u32, Mask, i32, bool, bool);
 
 /// Quantized real-art grids cached per (image, grid size, mask, parallax step, theme).
 #[derive(Default)]
@@ -54,12 +54,12 @@ pub struct RealGrids {
 }
 
 impl RealGrids {
-    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, mask: Mask, step: i32, invert: bool) -> &LevelGrid {
+    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, mask: Mask, step: i32, invert: bool, dither: bool) -> &LevelGrid {
         if self.map.len() > 40 {
             self.map.clear();
         }
-        let key = (Arc::as_ptr(art) as usize, gw as u32, gh as u32, mask, step, invert);
-        self.map.entry(key).or_insert_with(|| real_grid(art, gw, gh, mask, step as f32 / gw.max(1) as f32, invert))
+        let key = (Arc::as_ptr(art) as usize, gw as u32, gh as u32, mask, step, invert, dither);
+        self.map.entry(key).or_insert_with(|| real_grid(art, gw, gh, mask, step as f32 / gw.max(1) as f32, invert, dither))
     }
 
     pub fn len(&self) -> usize {
@@ -134,11 +134,13 @@ pub struct ArtStyle {
     pub particles: bool,
     pub density: f32,
     pub parallax: bool,
+    /// Ordered dithering; false renders flat banded levels.
+    pub dither: bool,
 }
 
 impl Default for ArtStyle {
     fn default() -> Self {
-        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true }
+        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true, dither: true }
     }
 }
 
@@ -362,11 +364,11 @@ impl HeroArt {
         // 1. Generate.
         let g0 = Instant::now();
         let pal = Palette::for_theme(self.cur.hue, self.cur.sat, st.light);
-        fill_grid(&mut self.generator, &mut self.real_grids, &self.cur, &mut self.grid, (gw, gh), self.t, st.mask, self.mu, st.light);
+        fill_grid(&mut self.generator, &mut self.real_grids, &self.cur, &mut self.grid, (gw, gh), self.t, st.mask, self.mu, st.light, st.dither);
         self.rgba.resize(gw * gh * 4, 0);
         if let (Some(kk), Some((pl, _))) = (k, self.prev.as_ref()) {
             let ppal = Palette::for_theme(pl.hue, pl.sat, st.light);
-            fill_grid(&mut self.generator, &mut self.real_grids, pl, &mut self.grid_prev, (gw, gh), self.t, st.mask, self.mu, st.light);
+            fill_grid(&mut self.generator, &mut self.real_grids, pl, &mut self.grid_prev, (gw, gh), self.t, st.mask, self.mu, st.light, st.dither);
             dissolve_rgba((&self.grid_prev, &ppal), (&self.grid, &pal), kk, st.bg, &mut self.rgba);
         } else {
             self.grid.to_rgba(&pal, st.bg, &mut self.rgba);
@@ -432,10 +434,12 @@ fn fill_grid(
     mask: Mask,
     mu: f32,
     light: bool,
+    dither: bool,
 ) {
+    gen_.no_dither = !dither;
     match &look.real {
         Some(img) => {
-            let g = cache.get(img, gw, gh, mask, parallax_step(mu, gw), light);
+            let g = cache.get(img, gw, gh, mask, parallax_step(mu, gw), light, dither);
             out.w = g.w;
             out.h = g.h;
             out.levels.clear();
@@ -473,6 +477,7 @@ pub struct StaticKey {
     pub hue10: u32,
     pub bg: [u8; 3],
     pub mask: Mask,
+    pub dither: bool,
     /// Pointer identity of the real art used (0 for generated).
     pub art: usize,
     /// Where the grid came from: 0 generated, 1 persisted real grid (image not loaded yet),
@@ -558,6 +563,7 @@ impl ImageCache {
         bg: Rgb,
         light: bool,
         real: Option<&Arc<ArtImage>>,
+        dither: bool,
     ) -> Arc<RenderImage> {
         let (pw, ph) = ((w * sf).round().max(1.0) as usize, (h * sf).round().max(1.0) as usize);
         let cell = cell_px(scale, sf);
@@ -567,14 +573,14 @@ impl ImageCache {
             self.clear();
         }
         let (gw, gh) = (pw.div_ceil(cell), ph.div_ceil(cell));
-        let gkey = GridKey { id: id.to_string(), variant, gw: gw as u32, gh: gh as u32, mask, light, real: true };
+        let gkey = GridKey { id: id.to_string(), variant, gw: gw as u32, gh: gh as u32, mask, light, real: true, dither };
         let (cached_grid, src) = match self.grids.lookup(&gkey, real) {
             Lookup::Ready(g) => (Some(g), if real.is_some() { 2 } else { 1 }),
             // Being prepared off-thread: flat placeholder now, the app repaints when done.
             Lookup::Pending => return self.blank(pw, ph, bg),
             Lookup::Absent => (None, 0),
         };
-        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, art: real.map_or(0, |a| Arc::as_ptr(a) as usize), src };
+        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, dither, art: real.map_or(0, |a| Arc::as_ptr(a) as usize), src };
         self.tick += 1;
         if let Some((img, used)) = self.map.get_mut(&key) {
             *used = self.tick;

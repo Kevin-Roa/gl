@@ -26,7 +26,7 @@ use crate::{art::real_grid, backend::ArtImage};
 const MEM_ENTRIES: usize = 6000;
 const PREFETCH_BYTES: usize = 48 * 1024 * 1024;
 const DISK_BUDGET: u64 = 256 * 1024 * 1024;
-const MAGIC: &[u8; 4] = b"GLG1";
+const MAGIC: &[u8; 4] = b"GLG2";
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct GridKey {
@@ -39,6 +39,8 @@ pub struct GridKey {
     pub light: bool,
     /// Real art (true) or the generated landscape (false).
     pub real: bool,
+    /// Ordered dithering on (true) or flat banded levels.
+    pub dither: bool,
 }
 
 fn mask_code(m: Mask) -> u8 {
@@ -80,12 +82,13 @@ pub fn art_sig(a: &ArtImage) -> u64 {
 pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> LevelGrid {
     let (gw, gh) = (key.gw as usize, key.gh as usize);
     match art {
-        Some(a) if key.real => real_grid(a, gw, gh, key.mask, 0.0, key.light),
+        Some(a) if key.real => real_grid(a, gw, gh, key.mask, 0.0, key.light, key.dither),
         _ => {
             let hash = gl_core::stable_hash(&key.id) ^ (key.variant as u64).wrapping_mul(0x9E37_79B9);
             let params = GenParams::from_hash(hash);
             let t = 4.0 + (hash % 400) as f32 / 10.0;
             let mut g = LevelGrid::default();
+            gen_.no_dither = !key.dither;
             gen_.levels(&mut g, gw, gh, &params, t, key.mask, None, 0.0);
             g
         }
@@ -93,7 +96,7 @@ pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> L
 }
 
 fn file_for(dir: &Path, key: &GridKey) -> PathBuf {
-    let name = format!("{}|{}|{}x{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real);
+    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither);
     dir.join(format!("{:016x}.lg", gl_core::stable_hash(&name)))
 }
 
@@ -105,7 +108,7 @@ fn encode(key: &GridKey, sig: u64, g: &LevelGrid) -> Vec<u8> {
     b.extend_from_slice(&key.gw.to_le_bytes());
     b.extend_from_slice(&key.gh.to_le_bytes());
     b.extend_from_slice(&key.variant.to_le_bytes());
-    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8]);
+    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8]);
     b.extend_from_slice(&(id.len() as u16).to_le_bytes());
     b.extend_from_slice(id);
     b.extend_from_slice(&g.levels);
@@ -114,22 +117,22 @@ fn encode(key: &GridKey, sig: u64, g: &LevelGrid) -> Vec<u8> {
 
 /// Parse a cache file into its key, signature and grid.
 fn decode(b: &[u8]) -> Option<(GridKey, u64, LevelGrid)> {
-    if b.len() < 28 || &b[..4] != MAGIC {
+    if b.len() < 30 || &b[..4] != MAGIC {
         return None;
     }
     let sig = u64::from_le_bytes(b[4..12].try_into().ok()?);
     let gw = u32::from_le_bytes(b[12..16].try_into().ok()?);
     let gh = u32::from_le_bytes(b[16..20].try_into().ok()?);
     let variant = u32::from_le_bytes(b[20..24].try_into().ok()?);
-    let (mask, light, real) = (mask_from(b[24])?, b[25] != 0, b[26] != 0);
-    let n = u16::from_le_bytes(b[27..29].try_into().ok()?) as usize;
-    let id = String::from_utf8(b.get(29..29 + n)?.to_vec()).ok()?;
-    let levels = b.get(29 + n..)?;
+    let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, b[27] != 0);
+    let n = u16::from_le_bytes(b[28..30].try_into().ok()?) as usize;
+    let id = String::from_utf8(b.get(30..30 + n)?.to_vec()).ok()?;
+    let levels = b.get(30 + n..)?;
     if gw == 0 || gh == 0 || levels.len() != gw as usize * gh as usize || levels.iter().any(|l| *l > 4) {
         return None;
     }
     let grid = LevelGrid { w: gw as usize, h: gh as usize, levels: levels.to_vec() };
-    Some((GridKey { id, variant, gw, gh, mask, light, real }, sig, grid))
+    Some((GridKey { id, variant, gw, gh, mask, light, real, dither }, sig, grid))
 }
 
 fn disk_read(dir: &Path, key: &GridKey) -> Option<(u64, LevelGrid)> {
@@ -432,7 +435,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(real: bool) -> GridKey {
-        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real }
+        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true }
     }
 
     fn art(v: u8) -> Arc<ArtImage> {

@@ -69,7 +69,7 @@ impl AppRoot {
         real: Option<&Arc<ArtImage>>,
     ) -> AnyElement {
         let d = cx.global::<crate::style::Prefs>().d;
-        let img = self.covers.borrow_mut().generated(id, variant, hue, sat.max(0.25), (w, h), window.scale_factor(), d.art_scale, mask, t.bg, d.light, real);
+        let img = self.covers.borrow_mut().generated(id, variant, hue, sat.max(0.25), (w, h), window.scale_factor(), d.art_scale, mask, t.bg, d.light, real, d.dither);
         div().relative().w(px(w)).h(px(h)).flex_none().overflow_hidden().border_1().border_color(t.border).child(static_image(img)).into_any_element()
     }
 

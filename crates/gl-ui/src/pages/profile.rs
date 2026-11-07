@@ -31,7 +31,7 @@ impl AppRoot {
             div()
                 .flex_1()
                 .p(t.s(16.0))
-                .bg(rgb_hsla(t.surface, 0.92))
+                .bg(rgb_hsla(t.surface, 0.78))
                 .border_1()
                 .border_color(t.border)
                 .flex()

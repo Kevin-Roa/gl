@@ -731,7 +731,7 @@ impl AppRoot {
             .flex_col()
             .gap(t.s(8.0))
             .p(t.s(12.0))
-            .bg(rgb_hsla(t.surface, 0.92))
+            .bg(rgb_hsla(t.surface, 0.78))
             .border_1()
             .border_color(t.border_strong)
             .child(eyebrow("Edit details", &t))
@@ -789,7 +789,7 @@ impl AppRoot {
             .collect();
         div()
             .p(t.s(16.0))
-            .bg(rgb_hsla(t.surface, 0.9))
+            .bg(rgb_hsla(t.surface, 0.76))
             .border_1()
             .border_color(t.border)
             .flex()

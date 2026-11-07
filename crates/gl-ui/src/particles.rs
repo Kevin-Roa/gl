@@ -3,7 +3,12 @@
 //! Particles are rasterized into the same RGBA grid as the art, so they get the same
 //! crisp integer scaling for free.
 
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
 use gl_art::{Palette, Rgb};
+use gpui::{Bounds, Pixels, Window, canvas, fill, point, px};
+
+use crate::style::rgb_hsla;
 
 #[derive(Clone, Copy)]
 struct P {
@@ -203,19 +208,25 @@ impl Particles {
         self.ps.retain(|p| p.life != 0.0);
     }
 
-    pub fn draw(&self, rgba: &mut [u8], w: usize, h: usize, pal: &Palette, accent: Rgb, t: f32) {
-        let colors = [pal.0[1], pal.0[2], pal.0[3], accent];
-        for p in &self.ps {
+    /// Visible particle squares as (x, y, size, colour, alpha) in grid cells.
+    pub fn sprites<'a>(&'a self, h: f32, t: f32, colors: &'a [Rgb; 4]) -> impl Iterator<Item = (f32, f32, u8, Rgb, f32)> + 'a {
+        self.ps.iter().map(move |p| {
             let mut a = 0.55 + 0.45 * (t * 2.2 + p.ph * 3.0).sin();
             if p.life >= 0.0 {
                 a = (p.life / p.max_life).clamp(0.0, 1.0);
             } else {
-                a *= rise_fade(p.y + p.oy, h as f32);
+                a *= rise_fade(p.y + p.oy, h);
             }
-            let c = colors[p.col as usize & 3];
-            let (px, py) = ((p.x + p.ox).floor() as isize, (p.y + p.oy).floor() as isize);
-            for dy in 0..p.size as isize {
-                for dx in 0..p.size as isize {
+            ((p.x + p.ox).floor(), (p.y + p.oy).floor(), p.size, colors[p.col as usize & 3], a)
+        })
+    }
+
+    pub fn draw(&self, rgba: &mut [u8], w: usize, h: usize, pal: &Palette, accent: Rgb, t: f32) {
+        let colors = [pal.0[1], pal.0[2], pal.0[3], accent];
+        for (fx, fy, size, c, a) in self.sprites(h as f32, t, &colors) {
+            let (px, py) = (fx as isize, fy as isize);
+            for dy in 0..size as isize {
+                for dx in 0..size as isize {
                     let (x, y) = (px + dx, py + dy);
                     if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
                         continue;
@@ -229,6 +240,109 @@ impl Particles {
             }
         }
     }
+}
+
+/// A window-sized particle layer, painted as quads behind all page content. Particles are
+/// born at the very bottom edge of the window and drift up through the whole screen.
+pub struct ParticleLayer {
+    ps: Particles,
+    last_tick: Instant,
+    t: f32,
+    pub running: bool,
+    pub motion: bool,
+    pub enabled: bool,
+    pub density: f32,
+    /// Logical size of one grid cell.
+    pub cell: f32,
+    /// Colours: three palette levels and the accent.
+    pub colors: [Rgb; 4],
+    /// Hero rect (top, height) in window px, used to place bursts given in hero fractions.
+    pub hero: (f32, f32),
+    pending: Vec<(f32, f32, usize)>,
+}
+
+impl ParticleLayer {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            ps: Particles::new(seed),
+            last_tick: Instant::now(),
+            t: 3.0,
+            running: true,
+            motion: true,
+            enabled: true,
+            density: 520.0,
+            cell: 2.0,
+            colors: [[255, 255, 255]; 4],
+            hero: (0.0, 0.0),
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn set_colors(&mut self, pal: &Palette, accent: Rgb) {
+        self.colors = [pal.0[1], pal.0[2], pal.0[3], accent];
+    }
+
+    /// Queue a burst at a position given as fractions of the hero rect.
+    pub fn burst_at(&mut self, ux: f32, uy: f32, n: usize) {
+        self.pending.push((ux, uy, n));
+    }
+
+    pub fn needs_frames(&self) -> bool {
+        self.enabled && (!self.pending.is_empty() || self.ps.has_bursts())
+    }
+
+    pub fn len(&self) -> usize {
+        self.ps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ps.is_empty()
+    }
+
+    /// Step and paint into `bounds` (normally the whole window).
+    pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let now = Instant::now();
+        let dt = (now - self.last_tick).as_secs_f32().min(0.1);
+        self.last_tick = now;
+        let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let cell = self.cell.max(1.0);
+        let (gw, gh) = ((bw / cell).ceil() as usize, (bh / cell).ceil() as usize);
+        if !self.enabled || !self.motion || gw == 0 || gh == 0 {
+            self.pending.clear();
+            self.ps.clear_ambient();
+            return;
+        }
+        if self.running {
+            self.t += dt;
+        }
+        self.ps.set_field(gw, gh, self.density);
+        for (ux, uy, n) in self.pending.drain(..) {
+            let (top, hh) = self.hero;
+            self.ps.burst(ux * bw / cell, (top + uy * hh) / cell, n);
+        }
+        let mp = window.mouse_position();
+        let cursor = bounds.contains(&mp).then(|| (f32::from(mp.x - bounds.origin.x) / cell, f32::from(mp.y - bounds.origin.y) / cell));
+        self.ps.step(if self.running { dt } else { 0.0 }, self.t, gw, gh, cursor, true);
+        let colors = self.colors;
+        for (x, y, size, col, a) in self.ps.sprites(gh as f32, self.t, &colors) {
+            if a <= 0.004 {
+                continue;
+            }
+            let o = bounds.origin;
+            let b = Bounds::new(point(o.x + px(x * cell), o.y + px(y * cell)), size_px(size as f32 * cell));
+            window.paint_quad(fill(b, rgb_hsla(col, a)));
+        }
+    }
+}
+
+fn size_px(v: f32) -> gpui::Size<Pixels> {
+    gpui::size(px(v), px(v))
+}
+
+/// Canvas element painting a shared [`ParticleLayer`] over its box (absolute, full size).
+pub fn particle_canvas(layer: Rc<RefCell<ParticleLayer>>) -> impl gpui::IntoElement {
+    use gpui::Styled;
+    canvas(|bounds, _, _| bounds, move |bounds, _, window, _| layer.borrow_mut().paint(bounds, window)).absolute().size_full()
 }
 
 #[cfg(test)]
