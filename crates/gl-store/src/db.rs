@@ -526,6 +526,15 @@ impl ProfileDb {
         Ok(())
     }
 
+    /// Every (collection, game) pair, for building membership maps in one query.
+    pub fn collection_memberships(&self) -> Result<Vec<(i64, GameId)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT collection_id, game_id FROM collection_games ORDER BY collection_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, GameId::new(r.get::<_, String>(1)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn collections_for_game(&self, game: &GameId) -> Result<Vec<i64>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT collection_id FROM collection_games WHERE game_id = ?1 ORDER BY collection_id",
@@ -1257,6 +1266,7 @@ mod tests {
         );
         assert_eq!(d.list_collections().unwrap()[0].game_count, 1);
         assert_eq!(d.collections_for_game(&GameId::new("b")).unwrap(), [col]);
+        assert_eq!(d.collection_memberships().unwrap(), [(col, GameId::new("b"))]);
         assert_eq!(d.all_tags().unwrap(), [("coop".to_string(), 1)]);
 
         d.remove_from_collection(col, &GameId::new("b")).unwrap();

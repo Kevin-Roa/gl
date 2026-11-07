@@ -771,6 +771,30 @@ fn user_data_survives_resync_and_edits_layer_over_fetched() {
 }
 
 #[test]
+fn smart_collections_and_memberships_persist() {
+    use gl_ui::rules::{Field, Mode, Node, Op, Rule, RuleSet, SmartCollection};
+    let r = unlocked(true);
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    let c = r.be.create_collection("Backlog").unwrap();
+    r.be.set_in_collection(&id, c, true).unwrap();
+    assert_eq!(r.be.collection_memberships().get(&id), Some(&vec![c]));
+
+    assert!(r.be.smart_collections().is_empty());
+    let mut rule = Rule::new(Field::Collection);
+    rule.op = Op::AnyOf;
+    rule.value = c.to_string();
+    let sc = SmartCollection { id: 1000, name: "Backlog games".into(), rules: RuleSet { mode: Mode::All, nodes: vec![Node::Rule(rule)] } };
+    r.be.set_smart_collections(std::slice::from_ref(&sc)).unwrap();
+    assert_eq!(r.be.smart_collections(), vec![sc]);
+
+    r.be.rename_collection(c, "Later").unwrap();
+    assert_eq!(r.be.collections()[0].name, "Later");
+    r.be.delete_collection(c).unwrap();
+    assert!(r.be.collections().is_empty() && r.be.collection_memberships().is_empty());
+}
+
+#[test]
 fn cover_and_hero_art_are_overridden_independently_and_survive_resync() {
     let r = unlocked(true);
     sync_now(&r);

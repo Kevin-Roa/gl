@@ -411,6 +411,29 @@ impl Backend for DemoBackend {
         Ok(())
     }
 
+    fn rename_collection(&self, id: i64, name: &str) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        if let Some(c) = st.collections.iter_mut().find(|c| c.id == id) {
+            c.name = name.trim().to_string();
+        }
+        Ok(())
+    }
+
+    fn delete_collection(&self, id: i64) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        st.collections.retain(|c| c.id != id);
+        st.memberships.retain(|(c, _)| *c != id);
+        Ok(())
+    }
+
+    fn collection_memberships(&self) -> BTreeMap<GameId, Vec<i64>> {
+        let mut out: BTreeMap<GameId, Vec<i64>> = BTreeMap::new();
+        for (c, g) in &self.st.lock().unwrap().memberships {
+            out.entry(g.clone()).or_default().push(*c);
+        }
+        out
+    }
+
     fn set_game_edit(&self, id: &GameId, edit: GameEdit) -> Result<()> {
         let mut st = self.st.lock().unwrap();
         if edit.is_empty() {

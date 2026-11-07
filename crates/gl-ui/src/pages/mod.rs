@@ -2,16 +2,22 @@
 
 pub mod emulators;
 mod game;
+mod game_menu;
 mod home;
 mod library;
+mod library_sidebar;
 mod onboarding;
+pub mod org;
 mod picker;
 mod profile;
 mod profile_edit;
+mod rule_editor;
 mod settings;
+mod shelf;
 
 use gl_art::Mask;
 pub use onboarding::Onboard;
+pub use org::OrgState;
 pub use profile_edit::ProfileEdit;
 
 use gpui::{AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};

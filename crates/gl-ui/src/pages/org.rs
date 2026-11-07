@@ -1,0 +1,476 @@
+//! Library organisation state: the sidebar scope (collections, smart collections, tags),
+//! the smart-collection rule editor and the per-game context menu. Rendering lives in
+//! `library_sidebar.rs`, `rule_editor.rs`, `game_menu.rs` and `shelf.rs`; the matching
+//! logic is the pure `rules` module.
+
+use std::collections::{BTreeMap, HashMap};
+
+use gpui::{Context, Pixels, Point, ScrollHandle};
+
+use gl_core::GameId;
+
+use crate::{
+    app::AppRoot,
+    backend::{CollectionInfo, FAVORITE_TAG, GameFilter, GameRow, InstalledFilter, now_unix},
+    input::InputState,
+    rules::{self, Field, Mode, Node, Rule, RuleSet, Scope, SmartCollection, Subject},
+};
+
+/// Which chooser is open under a rule row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Field,
+    Op,
+}
+
+/// Values the chip pickers offer for list fields.
+#[derive(Clone, Debug, Default)]
+pub struct RuleOptions {
+    pub tags: Vec<String>,
+    /// (provider id, display name)
+    pub stores: Vec<(String, String)>,
+    pub genres: Vec<String>,
+    pub collections: Vec<(i64, String)>,
+}
+
+pub struct RuleEditor {
+    /// `None` while creating a new smart collection.
+    pub id: Option<u64>,
+    pub rules: RuleSet,
+    pub open: Option<(Vec<usize>, Pick)>,
+    /// Text boxes per (rule path, slot 0|1); rebuilt from the rules when the structure changes.
+    pub inputs: HashMap<(Vec<usize>, u8), InputState>,
+    /// Games the live preview counts (visible games).
+    pub pool: Vec<GameRow>,
+    pub options: RuleOptions,
+}
+
+impl RuleEditor {
+    /// The rule set that contains children at `group` (empty path = the root).
+    pub fn group_mut(&mut self, group: &[usize]) -> Option<&mut RuleSet> {
+        if group.is_empty() {
+            return Some(&mut self.rules);
+        }
+        match self.rules.node_mut(group)? {
+            Node::Group(g) => Some(g),
+            Node::Rule(_) => None,
+        }
+    }
+
+    pub fn rule_mut(&mut self, path: &[usize]) -> Option<&mut Rule> {
+        match self.rules.node_mut(path)? {
+            Node::Rule(r) => Some(r),
+            Node::Group(_) => None,
+        }
+    }
+
+    pub fn set_value(&mut self, path: &[usize], slot: u8, text: String) {
+        if let Some(r) = self.rule_mut(path) {
+            if slot == 0 { r.value = text } else { r.value2 = text }
+        }
+    }
+
+    pub fn matching(&self, memberships: &BTreeMap<GameId, Vec<i64>>, now: i64) -> Vec<&GameRow> {
+        self.pool
+            .iter()
+            .filter(|r| self.rules.matches(&Subject { row: r, collections: memberships.get(&r.id).map(Vec::as_slice).unwrap_or(&[]), now }))
+            .collect()
+    }
+}
+
+pub struct GameMenu {
+    pub id: GameId,
+    pub pos: Point<Pixels>,
+}
+
+pub struct OrgState {
+    pub scope: Scope,
+    pub collections: Vec<CollectionInfo>,
+    /// The user's smart collections (built-ins are in `rules::builtin_smart`).
+    pub smart: Vec<SmartCollection>,
+    pub memberships: BTreeMap<GameId, Vec<i64>>,
+    pub tags: Vec<String>,
+    /// Visible games, for sidebar counts and the editor preview.
+    pub pool: Vec<GameRow>,
+    pub coll_counts: HashMap<i64, usize>,
+    pub smart_counts: HashMap<u64, usize>,
+    pub dirty: bool,
+    seen: u64,
+    pub editor: Option<RuleEditor>,
+    pub menu: Option<GameMenu>,
+    pub name: InputState,
+    pub new_coll: InputState,
+    /// The sidebar "new collection" box is open; `Some(id)` renames instead.
+    pub adding: bool,
+    pub renaming: Option<i64>,
+    pub menu_tag: InputState,
+    pub menu_coll: InputState,
+    pub side_scroll: ScrollHandle,
+    pub shelf_scroll: ScrollHandle,
+    pub editor_scroll: ScrollHandle,
+}
+
+impl OrgState {
+    pub fn new(mk: &mut dyn FnMut() -> InputState) -> Self {
+        Self {
+            scope: Scope::All,
+            collections: vec![],
+            smart: vec![],
+            memberships: BTreeMap::new(),
+            tags: vec![],
+            pool: vec![],
+            coll_counts: HashMap::new(),
+            smart_counts: HashMap::new(),
+            dirty: true,
+            seen: u64::MAX,
+            editor: None,
+            menu: None,
+            name: mk(),
+            new_coll: mk(),
+            adding: false,
+            renaming: None,
+            menu_tag: mk(),
+            menu_coll: mk(),
+            side_scroll: ScrollHandle::new(),
+            shelf_scroll: ScrollHandle::new(),
+            editor_scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn inputs(&self) -> [&InputState; 4] {
+        [&self.name, &self.new_coll, &self.menu_tag, &self.menu_coll]
+    }
+
+    /// Built-in smart collections followed by the user's.
+    pub fn all_smart(&self) -> Vec<SmartCollection> {
+        let mut v = rules::builtin_smart();
+        v.extend(self.smart.iter().cloned());
+        v
+    }
+
+    pub fn scope_title(&self) -> String {
+        match &self.scope {
+            Scope::All => "Library".into(),
+            Scope::Collection(c) => self.collections.iter().find(|x| x.id == *c).map(|x| x.name.clone()).unwrap_or_default(),
+            Scope::Smart(s) => self.all_smart().into_iter().find(|x| x.id == *s).map(|x| x.name).unwrap_or_default(),
+            Scope::Tag(t) => format!("#{t}"),
+        }
+    }
+
+    fn collections_of(&self, id: &GameId) -> &[i64] {
+        self.memberships.get(id).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+impl AppRoot {
+    /// Reload sidebar data when the backend changed or we invalidated it ourselves.
+    fn org_reload(&mut self) {
+        let counter = self.backend.change_counter();
+        if !self.org.dirty && counter == self.org.seen {
+            return;
+        }
+        self.org.dirty = false;
+        self.org.seen = counter;
+        self.org.collections = self.backend.collections();
+        self.org.smart = self.backend.smart_collections();
+        self.org.memberships = self.backend.collection_memberships();
+        self.org.tags = self.backend.all_tags();
+        self.org.pool = self.backend.list_games(&GameFilter::default());
+        let now = now_unix();
+        let mut cc: HashMap<i64, usize> = HashMap::new();
+        // Count only visible games.
+        for r in &self.org.pool {
+            for c in self.org.collections_of(&r.id) {
+                *cc.entry(*c).or_default() += 1;
+            }
+        }
+        self.org.coll_counts = cc;
+        let smart = self.org.all_smart();
+        self.org.smart_counts = smart
+            .iter()
+            .map(|s| {
+                let n = self.org.pool.iter().filter(|r| s.rules.matches(&Subject { row: r, collections: self.org.collections_of(&r.id), now })).count();
+                (s.id, n)
+            })
+            .collect();
+        if let Scope::Collection(c) = &self.org.scope
+            && !self.org.collections.iter().any(|x| x.id == *c)
+        {
+            self.org.scope = Scope::All;
+        }
+    }
+
+    /// Called from `refresh_library`: refresh sidebar data and narrow the rows to the scope.
+    pub(crate) fn org_apply(&mut self, rows: Vec<GameRow>) -> Vec<GameRow> {
+        self.org_reload();
+        let smart = self.org.all_smart();
+        rules::filter_scope(rows, &self.org.scope, &smart, &self.org.memberships, now_unix())
+    }
+
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.org.scope != scope {
+            self.org.scope = scope;
+            self.lib.sel = 0;
+        }
+        self.org.adding = false;
+        self.org.renaming = None;
+        self.lib_changed(cx);
+    }
+
+    /// Re-read organisation data and refresh the library after a change.
+    pub fn org_changed(&mut self, cx: &mut Context<Self>) {
+        self.org.dirty = true;
+        self.lib_changed(cx);
+    }
+
+    // ----- collections --------------------------------------------------------------------
+
+    pub fn org_submit_collection(&mut self, cx: &mut Context<Self>) {
+        let name = self.org.new_coll.text();
+        let res = match self.org.renaming {
+            Some(id) => self.backend.rename_collection(id, &name).map(|_| id),
+            None => self.backend.create_collection(&name),
+        };
+        match res {
+            Ok(id) => {
+                self.org.new_coll.clear();
+                self.org.adding = false;
+                self.org.renaming = None;
+                self.org.dirty = true;
+                self.set_scope(Scope::Collection(id), cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    pub fn org_delete_collection(&mut self, id: i64, cx: &mut Context<Self>) {
+        match self.backend.delete_collection(id) {
+            Ok(()) => {
+                if self.org.scope == Scope::Collection(id) {
+                    self.org.scope = Scope::All;
+                }
+                self.org_changed(cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    // ----- smart collection editor --------------------------------------------------------
+
+    fn editor_options(&self) -> RuleOptions {
+        let mut genres: Vec<String> = self.org.pool.iter().flat_map(|r| r.genres.iter().cloned()).collect();
+        genres.sort_by_key(|g| g.to_lowercase());
+        genres.dedup();
+        RuleOptions {
+            tags: self.org.tags.clone(),
+            stores: self.backend.providers().into_iter().map(|(id, name)| (id.clone(), crate::stores::store_info(&id).map(|s| s.name.to_string()).unwrap_or(name))).collect(),
+            genres,
+            collections: self.org.collections.iter().map(|c| (c.id, c.name.clone())).collect(),
+        }
+    }
+
+    pub fn open_rule_editor(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        self.org_reload();
+        let (name, rules) = match id.and_then(|i| self.org.smart.iter().find(|s| s.id == i)) {
+            Some(s) => (s.name.clone(), s.rules.clone()),
+            None => (String::new(), RuleSet::new(Mode::All)),
+        };
+        self.org.name.set(&name);
+        let mut rules = rules;
+        if id.is_none() && rules.nodes.is_empty() {
+            rules.nodes.push(Node::Rule(Rule::new(Field::Tag)));
+        }
+        self.org.editor = Some(RuleEditor { id, rules, open: None, inputs: HashMap::new(), pool: self.org.pool.clone(), options: self.editor_options() });
+        cx.notify();
+    }
+
+    /// "Save current filters as smart collection": opens the editor pre-filled from the filter bar.
+    pub fn save_filters_as_smart(&mut self, cx: &mut Context<Self>) {
+        self.open_rule_editor(None, cx);
+        let mut rules = rules::from_filter(&self.lib.filter);
+        if rules.nodes.is_empty() {
+            rules.nodes.push(Node::Rule(Rule::new(Field::Tag)));
+        }
+        if let Some(ed) = self.org.editor.as_mut() {
+            ed.rules = rules;
+        }
+        cx.notify();
+    }
+
+    /// True when the filter bar differs from the default, so "save as smart collection" is useful.
+    pub fn filters_active(&self) -> bool {
+        let f = &self.lib.filter;
+        !f.query.trim().is_empty() || !f.providers.is_empty() || f.installed != InstalledFilter::Any || f.tag.is_some()
+    }
+
+    pub fn save_rule_editor(&mut self, cx: &mut Context<Self>) {
+        let name = self.org.name.text().trim().to_string();
+        if name.is_empty() {
+            self.toast("Name the smart collection first", cx);
+            return;
+        }
+        let Some(ed) = self.org.editor.take() else { return };
+        let mut list = self.org.smart.clone();
+        let id = match ed.id {
+            Some(id) => {
+                if let Some(s) = list.iter_mut().find(|s| s.id == id) {
+                    s.name = name;
+                    s.rules = ed.rules;
+                }
+                id
+            }
+            None => {
+                let id = rules::next_smart_id(&list);
+                list.push(SmartCollection { id, name, rules: ed.rules });
+                id
+            }
+        };
+        match self.backend.set_smart_collections(&list) {
+            Ok(()) => {
+                self.org.dirty = true;
+                self.set_scope(Scope::Smart(id), cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    pub fn delete_smart(&mut self, id: u64, cx: &mut Context<Self>) {
+        let list: Vec<SmartCollection> = self.org.smart.iter().filter(|s| s.id != id).cloned().collect();
+        match self.backend.set_smart_collections(&list) {
+            Ok(()) => {
+                self.org.editor = None;
+                if self.org.scope == Scope::Smart(id) {
+                    self.org.scope = Scope::All;
+                }
+                self.org_changed(cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    /// Create text boxes for rules that lack one.
+    pub fn editor_prepare(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.org.editor.as_mut() else { return };
+        fn walk(set: &RuleSet, path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, Rule)>) {
+            for (i, n) in set.nodes.iter().enumerate() {
+                path.push(i);
+                match n {
+                    Node::Rule(r) => out.push((path.clone(), r.clone())),
+                    Node::Group(g) => walk(g, path, out),
+                }
+                path.pop();
+            }
+        }
+        let mut rules = Vec::new();
+        walk(&ed.rules, &mut Vec::new(), &mut rules);
+        for (path, r) in rules {
+            use crate::rules::FieldKind::{Date, Number, Text};
+            if !matches!(r.field.kind(), Text | Number | Date) {
+                continue;
+            }
+            for slot in 0..r.op.arity() as u8 {
+                ed.inputs.entry((path.clone(), slot)).or_insert_with(|| {
+                    let mut st = InputState::new(cx.focus_handle());
+                    st.set(if slot == 0 { &r.value } else { &r.value2 });
+                    st
+                });
+            }
+        }
+    }
+
+    pub fn org_text_focused(&self, window: &gpui::Window) -> bool {
+        self.org.inputs().iter().any(|i| i.focus.is_focused(window))
+            || self.org.editor.as_ref().is_some_and(|e| e.inputs.values().any(|i| i.focus.is_focused(window)))
+    }
+
+    /// Text typed through the platform input handler bypasses the key listeners; mirror it
+    /// into the rules here.
+    pub fn org_poll_inputs(&mut self, cx: &mut Context<Self>) {
+        for i in self.org.inputs() {
+            if i.take_external() {
+                cx.notify();
+            }
+        }
+        if let Some(ed) = self.org.editor.as_mut() {
+            let changed: Vec<(Vec<usize>, u8, String)> = ed.inputs.iter().filter(|(_, i)| i.take_external()).map(|((p, s), i)| (p.clone(), *s, i.text())).collect();
+            if !changed.is_empty() {
+                for (p, s, txt) in changed {
+                    ed.set_value(&p, s, txt);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    // ----- per-game menu ------------------------------------------------------------------
+
+    pub fn open_game_menu(&mut self, id: &GameId, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.org_reload();
+        self.org.menu_tag.clear();
+        self.org.menu_coll.clear();
+        self.org.menu = Some(GameMenu { id: id.clone(), pos });
+        cx.notify();
+    }
+
+    fn menu_row_tags(&self, id: &GameId) -> Vec<String> {
+        self.org.pool.iter().find(|r| &r.id == id).map(|r| r.tags.clone()).unwrap_or_default()
+    }
+
+    pub fn menu_toggle_tag(&mut self, id: &GameId, tag: &str, cx: &mut Context<Self>) {
+        let mut tags = self.menu_row_tags(id);
+        if let Some(p) = tags.iter().position(|t| t.eq_ignore_ascii_case(tag)) {
+            tags.remove(p);
+        } else {
+            tags.push(tag.to_string());
+        }
+        self.menu_apply(self.backend.set_tags(id, tags), id, cx);
+    }
+
+    pub fn menu_toggle_favorite(&mut self, id: &GameId, cx: &mut Context<Self>) {
+        self.menu_toggle_tag(id, FAVORITE_TAG, cx);
+    }
+
+    pub fn menu_add_tag(&mut self, id: &GameId, cx: &mut Context<Self>) {
+        let new = self.org.menu_tag.text().trim().to_string();
+        if new.is_empty() {
+            return;
+        }
+        self.org.menu_tag.clear();
+        let mut tags = self.menu_row_tags(id);
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(&new)) {
+            tags.push(new);
+        }
+        self.menu_apply(self.backend.set_tags(id, tags), id, cx);
+    }
+
+    pub fn menu_toggle_collection(&mut self, id: &GameId, collection: i64, cx: &mut Context<Self>) {
+        let member = self.org.memberships.get(id).is_some_and(|m| m.contains(&collection));
+        self.menu_apply(self.backend.set_in_collection(id, collection, !member), id, cx);
+    }
+
+    pub fn menu_new_collection(&mut self, id: &GameId, cx: &mut Context<Self>) {
+        let name = self.org.menu_coll.text();
+        match self.backend.create_collection(&name) {
+            Ok(c) => {
+                self.org.menu_coll.clear();
+                self.menu_apply(self.backend.set_in_collection(id, c, true), id, cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    fn menu_apply(&mut self, res: gl_core::Result<()>, id: &GameId, cx: &mut Context<Self>) {
+        match res {
+            Ok(()) => {
+                self.org.dirty = true;
+                self.org_reload();
+                self.lib_changed(cx);
+                if self.detail.as_ref().is_some_and(|d| &d.game.id == id) {
+                    self.detail = self.backend.game_detail(id);
+                }
+                self.lib.detail_cache = None;
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+}

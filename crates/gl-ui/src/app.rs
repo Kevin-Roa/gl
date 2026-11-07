@@ -95,6 +95,8 @@ pub enum ViewMode {
     Grid,
     List,
     Detail,
+    /// Games grouped by collection as horizontal shelves.
+    Shelf,
 }
 
 impl ViewMode {
@@ -103,6 +105,7 @@ impl ViewMode {
         match s {
             "list" => Self::List,
             "detail" => Self::Detail,
+            "shelf" => Self::Shelf,
             _ => Self::Grid,
         }
     }
@@ -295,6 +298,7 @@ pub struct AppRoot {
     /// First-run / add-profile wizard; replaces the picker while set.
     pub onboard: Option<crate::pages::Onboard>,
     pub game: GameState,
+    pub org: crate::pages::OrgState,
     pub palette: Option<PaletteState>,
     pub pal_index: Option<((u64, bool, u64), PaletteIndex)>,
     pub pal_usage: UsageStats,
@@ -476,6 +480,7 @@ impl AppRoot {
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
             onboard: None,
             game: GameState::new(&mut || mk(cx)),
+            org: crate::pages::OrgState::new(&mut || mk(cx)),
             palette: None,
             toast: None,
             session_started: None,
@@ -688,7 +693,8 @@ impl AppRoot {
 
     pub fn refresh_library(&mut self) {
         self.lib_rev += 1;
-        self.lib.rows = self.backend.list_games(&self.lib.filter);
+        let rows = self.backend.list_games(&self.lib.filter);
+        self.lib.rows = self.org_apply(rows);
         if self.lib.sel >= self.lib.rows.len() {
             self.lib.sel = self.lib.rows.len().saturating_sub(1);
         }
@@ -1273,6 +1279,7 @@ impl AppRoot {
             .any(|i| i.focus.is_focused(window))
             || self.game.inputs().iter().any(|i| i.focus.is_focused(window))
             || self.pedit.inputs().iter().any(|i| i.focus.is_focused(window))
+            || self.org_text_focused(window)
             || self.ob_text_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.focus.is_focused(window))
     }
@@ -1316,6 +1323,7 @@ impl AppRoot {
         for i in self.game.inputs() {
             i.take_external();
         }
+        self.org_poll_inputs(cx);
     }
 
     /// Hand the page's hint bar to the root, which pins it to the bottom of the window.

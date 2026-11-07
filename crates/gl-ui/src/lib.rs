@@ -14,6 +14,7 @@ pub mod pages;
 pub mod palette;
 pub mod particles;
 pub mod schema;
+pub mod rules;
 pub mod scrollbar;
 pub mod stores;
 pub mod style;
