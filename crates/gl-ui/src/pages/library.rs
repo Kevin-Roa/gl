@@ -199,15 +199,16 @@ impl AppRoot {
             &t,
             cx,
         );
-        div()
+        let page = div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
             .child(filters)
             .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).bg(rgb_hsla(t.bg, 0.94)).child(body))
-            .child(div().w_full().flex_none().px(pad).py(t.s(5.0)).bg(rgb_hsla(t.bg, 0.94)).border_t_1().border_color(t.border).child(hints))
-            .into_any_element()
+            .into_any_element();
+        self.pin_hints(hints);
+        page
     }
 
     fn render_filters(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -301,12 +302,14 @@ impl AppRoot {
     fn grid_cell(&mut self, i: usize, cw: f32, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = self.lib.rows[i].clone();
         let selected = i == self.lib.sel;
-        let cover = self.cover(&row, cw, t, window, cx);
+        let group = format!("cell-{}", row.id);
+        let cover = self.cover_with_play(&row, cw, selected, &group, t, window, cx);
         let t = *t;
         let rid = row.id.clone();
         let rrow = row.clone();
         div()
-            .id(SharedString::from(format!("cell-{}", row.id)))
+            .id(SharedString::from(group.clone()))
+            .group(group)
             .relative()
             .flex_none()
             .w(px(cw + 8.0))
@@ -320,14 +323,11 @@ impl AppRoot {
             .shadow(if selected { t.glow(0.8) } else { vec![] })
             .hover(move |s| s.border_color(t.border_strong))
             .opacity(if row.installed { 1.0 } else { 0.78 })
+            // Anywhere on the card opens the game page; the Play button handles its own click.
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.lib.sel == i && this.selected.as_ref().map(|r| &r.id) == Some(&rid) {
-                    this.open_game(&rid, cx);
-                } else {
-                    this.lib.sel = i;
-                    this.select_game(&rrow);
-                    cx.notify();
-                }
+                this.lib.sel = i;
+                this.select_game(&rrow);
+                this.open_game(&rid, cx);
             }))
             .child(cover)
             .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))

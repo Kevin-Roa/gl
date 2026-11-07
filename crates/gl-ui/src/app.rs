@@ -210,6 +210,51 @@ pub fn filter_from_settings(settings: &BTreeMap<String, Value>, mut base: GameFi
 pub struct GameState {
     pub args: InputState,
     pub scroll: gpui::ScrollHandle,
+    pub notes: InputState,
+    pub tag: InputState,
+    pub collection: InputState,
+    pub edit_title: InputState,
+    pub edit_summary: InputState,
+    pub edit_devs: InputState,
+    pub edit_pubs: InputState,
+    pub edit_genres: InputState,
+    pub edit_year: InputState,
+    /// The metadata editor is open.
+    pub editing: bool,
+    /// Fetched art options per kind and the one currently applied (index into the list).
+    pub cands: HashMap<ArtKind, (Vec<crate::backend::ArtCandidate>, Option<usize>)>,
+    pub cands_loading: Option<ArtKind>,
+    /// Game ids whose details were already refreshed this session (avoid refetch loops).
+    pub refreshed: std::collections::HashSet<GameId>,
+    pub refreshing: bool,
+}
+
+impl GameState {
+    pub fn new(mk: &mut dyn FnMut() -> InputState) -> Self {
+        Self {
+            args: mk(),
+            scroll: gpui::ScrollHandle::new(),
+            notes: mk(),
+            tag: mk(),
+            collection: mk(),
+            edit_title: mk(),
+            edit_summary: mk(),
+            edit_devs: mk(),
+            edit_pubs: mk(),
+            edit_genres: mk(),
+            edit_year: mk(),
+            editing: false,
+            cands: HashMap::new(),
+            cands_loading: None,
+            refreshed: Default::default(),
+            refreshing: false,
+        }
+    }
+
+    /// Every text field on the page.
+    pub fn inputs(&self) -> [&InputState; 10] {
+        [&self.args, &self.notes, &self.tag, &self.collection, &self.edit_title, &self.edit_summary, &self.edit_devs, &self.edit_pubs, &self.edit_genres, &self.edit_year]
+    }
 }
 
 pub struct AppRoot {
@@ -282,6 +327,12 @@ pub struct AppRoot {
 
     pub toast: Option<(String, Instant)>,
     pub session_started: Option<Instant>,
+    /// Hint bar built by the page being rendered; shown pinned at the bottom of the window.
+    pub pinned_hints: Option<AnyElement>,
+    /// Focus-node key of the Play button that started the pending launch, if known.
+    pub play_key: Option<String>,
+    /// Where the launch burst starts, as 0..1 of the art layer, captured when Play was pressed.
+    pub burst_uv: Option<(f32, f32)>,
     pub show_stats: bool,
     pub last_stats_print: Instant,
     pub window_active: bool,
@@ -303,9 +354,24 @@ pub fn nav_for_key(key: &str) -> Option<Nav> {
     })
 }
 
-pub fn hero_target(route: &Route, content_h: f32) -> (f32, Mask) {
+/// Height of the "Recently played" row pinned to the bottom of Home.
+pub fn home_recent_height(scale: f32) -> f32 {
+    148.0 * scale.min(1.2) * 1.4 + scale * 104.0
+}
+
+/// Height reserved for the pinned hint bar.
+pub fn footer_height(scale: f32) -> f32 {
+    (scale * 30.0).round()
+}
+
+/// Home: the selected-game section takes whatever the recent row and hint bar leave.
+pub fn home_hero_height(content_h: f32, scale: f32) -> f32 {
+    (content_h - home_recent_height(scale)).max(220.0)
+}
+
+pub fn hero_target(route: &Route, content_h: f32, scale: f32) -> (f32, Mask) {
     match route {
-        Route::Home => (400.0, Mask::Left),
+        Route::Home => (home_hero_height(content_h, scale), Mask::Left),
         Route::Game(_) => (420.0, Mask::Left),
         Route::Library => (150.0, Mask::Dim),
         Route::Profile => (170.0, Mask::Dim),
@@ -409,10 +475,13 @@ impl AppRoot {
             },
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
             onboard: None,
-            game: GameState { args: mk(cx), scroll: gpui::ScrollHandle::new() },
+            game: GameState::new(&mut || mk(cx)),
             palette: None,
             toast: None,
             session_started: None,
+            pinned_hints: None,
+            play_key: None,
+            burst_uv: None,
             show_stats: cfg!(debug_assertions),
             last_stats_print: Instant::now(),
             window_active: true,
@@ -659,9 +728,8 @@ impl AppRoot {
             Route::Library => self.refresh_library(),
             Route::Game(id) => {
                 self.detail = self.backend.game_detail(id);
-                if let Some(d) = &self.detail {
-                    self.game.args.set(&d.launch_options.args);
-                }
+                self.load_game_fields();
+                self.maybe_auto_refresh(id, cx);
                 if let Some(row) = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| &r.id == id) {
                     self.select_game(&row);
                 }
@@ -703,7 +771,42 @@ impl AppRoot {
         );
     }
 
+    /// Play, with the burst anchored to the Play button registered under `key`.
+    pub fn play_at(&mut self, id: &GameId, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_key = Some(key.to_string());
+        self.play(id, window, cx);
+    }
+
+    /// The Play control that normally launches `id` on the current page.
+    fn default_play_key(&self, id: &GameId) -> String {
+        match &self.route {
+            Route::Game(_) => "g-play".into(),
+            Route::Home => "home-play".into(),
+            Route::Library if self.lib.view == ViewMode::Detail => "dp-play".into(),
+            _ => format!("card-play:{id}"),
+        }
+    }
+
+    /// Where the burst should start for the button under `key`, as 0..1 of the art layer.
+    fn burst_origin(&self, key: &str, window: &Window, cx: &App) -> Option<(f32, f32)> {
+        let rect = self.fx.borrow().bounds_of(key)?;
+        let t = self.theme(cx);
+        let top = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
+        let vw = f32::from(window.viewport_size().width);
+        Some(crate::focus::burst_uv(rect, top, vw, self.hero_h_now))
+    }
+
     pub fn play(&mut self, id: &GameId, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_with(id, None, window, cx);
+    }
+
+    /// Launch one specific owned copy of the game.
+    pub fn play_source(&mut self, id: &GameId, source: gl_core::SourceId, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_key = Some(key.to_string());
+        self.play_with(id, Some(source), window, cx);
+    }
+
+    fn play_with(&mut self, id: &GameId, source: Option<gl_core::SourceId>, window: &mut Window, cx: &mut Context<Self>) {
         if self.launching.is_some() {
             return;
         }
@@ -712,19 +815,22 @@ impl AppRoot {
             self.install(id, window, cx);
             return;
         }
+        let key = self.play_key.take().unwrap_or_else(|| self.default_play_key(id));
+        self.burst_uv = self.burst_origin(&key, window, cx);
         self.launching = Some(id.clone());
         let gid = id.clone();
         let gid2 = id.clone();
         self.run_bg(
             window,
             cx,
-            move |b| b.launch(&gid, None).map_err(|e| e.to_string()),
+            move |b| b.launch(&gid, source.as_ref()).map_err(|e| e.to_string()),
             move |this, res, window, cx| {
                 this.launching = None;
                 match res {
                     Ok(()) => {
                         this.session_started = Some(Instant::now());
-                        this.hero.borrow_mut().burst_at(0.16, 0.78, 220);
+                        let (ux, uy) = this.burst_uv.take().unwrap_or((0.16, 0.78));
+                        this.hero.borrow_mut().burst_at(ux, uy, 220);
                         let title = this
                             .detail
                             .as_ref()
@@ -1162,9 +1268,10 @@ impl AppRoot {
     }
 
     fn text_input_focused(&self, window: &Window) -> bool {
-        [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b, &self.game.args, &self.picker.pin]
+        [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b, &self.picker.pin]
             .iter()
             .any(|i| i.focus.is_focused(window))
+            || self.game.inputs().iter().any(|i| i.focus.is_focused(window))
             || self.pedit.inputs().iter().any(|i| i.focus.is_focused(window))
             || self.ob_text_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.focus.is_focused(window))
@@ -1203,9 +1310,17 @@ impl AppRoot {
         for i in self.pedit.inputs() {
             i.take_external();
         }
-        for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b, &self.game.args] {
+        for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b] {
             i.take_external();
         }
+        for i in self.game.inputs() {
+            i.take_external();
+        }
+    }
+
+    /// Hand the page's hint bar to the root, which pins it to the bottom of the window.
+    pub fn pin_hints(&mut self, hints: AnyElement) {
+        self.pinned_hints = Some(hints);
     }
 
     /// Key handling shared by text inputs: stops propagation when consumed so global
@@ -1258,17 +1373,18 @@ impl Render for AppRoot {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
-        let content_h = (vh - top_h).max(0.0);
+        let footer_h = footer_height(t.scale);
+        let content_h = (vh - top_h - footer_h).max(0.0);
 
         // Shared hero layer: height eases between page targets.
-        let (target_h, mask) = hero_target(&self.route, content_h);
+        let (target_h, mask) = hero_target(&self.route, content_h, t.scale);
         let p = ease(self.transition_progress());
         let target_h = if matches!(self.route, Route::Settings) && vw < 900.0 { 0.0 } else { target_h };
         self.hero_h_now = self.hero_from + (target_h - self.hero_from) * p;
         {
             let mut hero = self.hero.borrow_mut();
             hero.set_style(ArtStyle {
-                bg: t.bg,
+                bg: t.content_bg,
                 light: d.light,
                 scale: d.art_scale,
                 mask,
@@ -1295,7 +1411,7 @@ impl Render for AppRoot {
         {
             let mut pv = self.preview_art.borrow_mut();
             pv.set_style(ArtStyle {
-                bg: t.bg,
+                bg: t.content_bg,
                 light: d.light,
                 scale: d.art_scale,
                 mask: Mask::Left,
@@ -1341,16 +1457,19 @@ impl Render for AppRoot {
             }
         }
 
-        let hero_el = div()
+        let mut hero_el = div()
             .absolute()
             .top_0()
             .left_0()
             .w_full()
             .h(px(self.hero_h_now))
             .overflow_hidden()
-            .child(hero_canvas(self.hero.clone()))
-            // Fade the bottom edge of the layer into the page.
-            .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(t.border));
+            .child(hero_canvas(self.hero.clone()));
+        // A hairline marks the bottom edge of the art on other pages; the game page's header fades
+        // into the page with no line.
+        if !matches!(self.route, Route::Game(_)) {
+            hero_el = hero_el.child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(t.border));
+        }
 
         let body = div()
             .relative()
@@ -1358,8 +1477,24 @@ impl Render for AppRoot {
             .min_h_0()
             .w_full()
             .overflow_hidden()
+            .bg(rgb_hsla(t.content_bg, 1.0))
             .child(hero_el)
             .child(div().absolute().size_full().when_safe(safe, vw, content_h).child(page));
+        // Controls and hints stay at the bottom of the window on every page.
+        let footer = self.pinned_hints.take().map(|hints| {
+            div()
+                .w_full()
+                .flex_none()
+                .h(px(footer_h))
+                .overflow_hidden()
+                .px(t.pad(36.0))
+                .flex()
+                .items_center()
+                .bg(rgb_hsla(t.content_bg, 1.0))
+                .border_t_1()
+                .border_color(t.border)
+                .child(hints)
+        });
 
         let mut root = div()
             .id("gl-root")
@@ -1406,7 +1541,7 @@ impl Render for AppRoot {
         if top_h > 0.0 {
             root = root.child(self.render_topbar(&t, window, cx));
         }
-        root = root.child(body);
+        root = root.child(body).children(footer);
 
         if self.palette.is_some() {
             root = root.child(self.render_palette(&t, window, cx));
@@ -1417,7 +1552,7 @@ impl Render for AppRoot {
             root = root.child(
                 div()
                     .absolute()
-                    .bottom(t.s(28.0))
+                    .bottom(t.s(28.0) + px(footer_h))
                     .w_full()
                     .flex()
                     .justify_center()
@@ -1701,5 +1836,20 @@ mod key_tests {
         assert_eq!(nav_for_key("space"), Some(Nav::Accept));
         assert_eq!(nav_for_key("escape"), Some(Nav::Back));
         assert_eq!(nav_for_key("x"), None);
+    }
+
+    #[test]
+    fn home_gives_the_selected_game_the_majority_of_the_page() {
+        for scale in [0.9_f32, 1.0, 1.25, 1.5] {
+            let content = 1080.0 * scale;
+            let hero = home_hero_height(content, scale);
+            let row = home_recent_height(scale);
+            assert!(hero > row * 1.5, "scale {scale}: hero {hero} row {row}");
+            assert!((hero + row - content).abs() < 0.5, "the two sections fill the body");
+            assert!(footer_height(scale) > 0.0);
+        }
+        // Tiny windows never collapse the selected section.
+        assert!(home_hero_height(300.0, 1.0) >= 220.0);
+        assert_eq!(hero_target(&Route::Home, 800.0, 1.0).0, home_hero_height(800.0, 1.0));
     }
 }

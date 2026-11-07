@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Route},
     focus::{add_scroller, click_node},
@@ -82,6 +84,8 @@ impl AppRoot {
         };
 
         let editor = self.profile_editor(&t, window, cx);
+        let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Back, "Back")], &t, cx);
+        self.pin_hints(hints);
         let page = div()
             .id("profile-scroll")
             .size_full()

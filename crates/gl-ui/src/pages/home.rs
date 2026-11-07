@@ -1,5 +1,5 @@
-//! Home: continue-playing hero (art layer is shared and lives in the root), play button
-//! with particle burst, recently played row.
+//! Home: the selected game fills the page (art layer is shared and lives in the root) and the
+//! "Recently played" row is pinned along the bottom, above the hint bar.
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -9,11 +9,11 @@ use gpui::{
 use gl_input::controller::UiAction;
 
 use crate::{
-    app::{AppRoot, Nav, Route},
-    backend::{GameFilter, GameRow, fmt_ago, fmt_hours, now_unix},
+    app::{AppRoot, Nav, Route, home_recent_height},
+    backend::{GameRow, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, button, eyebrow},
     focus::{NodeKind, add_scroller, home_key, tracker},
-    style::{FONT_MONO, Theme, transparent},
+    style::{FONT_MONO, Theme, rgb_hsla, transparent},
 };
 
 impl AppRoot {
@@ -60,12 +60,11 @@ impl AppRoot {
         let sel = self.home_selected();
         let running = self.backend.running();
         let recent = self.recent.clone();
-        let hero_h = 400.0 * t.scale.clamp(1.0, 1.15);
-        add_scroller(&self.home_scroll);
         add_scroller(&self.home_recent_scroll);
-        add_scroller(&self.home_ready_scroll);
         let launching = self.launching.clone();
+        let recent_h = home_recent_height(t.scale);
 
+        // The selected game fills the page above the pinned row.
         let hero_block: AnyElement = match sel {
             Some(row) => {
                 let detail = self.sel_detail_cached(&row.id);
@@ -74,13 +73,30 @@ impl AppRoot {
                 let id = row.id.clone();
                 let id2 = row.id.clone();
                 let chapter = detail.as_ref().and_then(|d| d.chapter.clone()).unwrap_or_default();
+                let summary = detail.as_ref().and_then(|d| d.game.summary.clone()).unwrap_or_default();
+                let facts: Vec<String> = detail
+                    .as_ref()
+                    .map(|d| {
+                        let mut f = Vec::new();
+                        if !d.game.developers.is_empty() {
+                            f.push(d.game.developers.join(", "));
+                        }
+                        if d.game.release_year.is_some() || d.release_date.is_some() {
+                            f.push(d.release_label());
+                        }
+                        if let Some(r) = d.game.rating {
+                            f.push(format!("Rating {r:.0}"));
+                        }
+                        f
+                    })
+                    .unwrap_or_default();
                 let primary: AnyElement = if this_running {
                     button("home-stop", "Stop", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&id, cx))).into_any_element()
                 } else if row.installed {
                     button("home-play", if launching.as_ref() == Some(&row.id) { "Launching..." } else { "Play" }, BtnKind::Primary, &t)
-                        .w(t.s(110.0))
+                        .w(t.s(120.0))
                         .disabled(launching.is_some())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id, window, cx)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play_at(&id, "home-play", window, cx)))
                         .into_any_element()
                 } else {
                     button("home-install", "Install", BtnKind::Ghost, &t)
@@ -90,17 +106,23 @@ impl AppRoot {
                 div()
                     .absolute()
                     .left(t.pad(44.0))
-                    .bottom(t.s(40.0))
-                    .max_w(t.s(620.0))
+                    .bottom(t.s(28.0))
+                    .max_w(t.s(700.0))
                     .flex()
                     .flex_col()
                     .gap(t.s(10.0))
-                    .p(t.s(14.0))
+                    .p(t.s(16.0))
                     .rounded(t.s(10.0))
                     .bg(t.art_scrim)
-                    .child(eyebrow(if is_continue { "Continue playing" } else { "Recently played" }, &t))
-                    .child(div().text_size(t.s(40.0)).font_weight(FontWeight::BOLD).line_height(t.s(44.0)).child(SharedString::from(row.title.clone())))
+                    .child(eyebrow(if is_continue { "Continue playing" } else { "Selected" }, &t))
+                    .child(div().text_size(t.s(48.0)).font_weight(FontWeight::BOLD).line_height(t.s(52.0)).child(SharedString::from(row.title.clone())))
                     .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(chapter)))
+                    .children((!summary.is_empty()).then(|| {
+                        div().max_h(t.s(66.0)).overflow_hidden().text_color(t.dim).line_height(t.s(22.0)).child(SharedString::from(summary))
+                    }))
+                    .children((!facts.is_empty()).then(|| {
+                        div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(facts.join("  /  ")))
+                    }))
                     .child(
                         div()
                             .flex()
@@ -119,17 +141,20 @@ impl AppRoot {
                     )
                     .into_any_element()
             }
-            None => div().absolute().left(t.s(44.0)).bottom(t.s(60.0)).child("No games yet. Add a store in Settings.").into_any_element(),
+            None => div().absolute().left(t.pad(44.0)).bottom(t.s(60.0)).child("No games yet. Add a store in Settings.").into_any_element(),
         };
 
+        let cw = 148.0 * t.scale.min(1.2);
         let card = |this: &mut AppRoot, i: usize, row: &GameRow, window: &mut Window, cx: &mut Context<Self>| -> AnyElement {
             let selected = i == this.home_sel;
-            let cw = 148.0 * t.scale.min(1.2);
-            let cover = this.cover(row, cw, &t, window, cx);
+            let group = format!("recent-{i}");
+            let cover = this.cover_with_play(row, cw, selected, &group, &t, window, cx);
             let rid = row.id.clone();
             let rrow = row.clone();
+            let hrow = row.clone();
             div()
-                .id(SharedString::from(format!("recent-{i}")))
+                .id(SharedString::from(group.clone()))
+                .group(group)
                 .relative()
                 .flex_none()
                 .w(px(cw + 8.0))
@@ -142,14 +167,19 @@ impl AppRoot {
                 .border_color(if selected { t.accent } else { transparent() })
                 .shadow(if selected { t.glow(0.7) } else { vec![] })
                 .hover(move |s| s.border_color(t.border_strong))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if this.home_sel == i {
-                        this.open_game(&rid, cx);
-                    } else {
+                // Hovering a card previews it in the selected section above.
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered && this.home_sel != i {
                         this.home_sel = i;
-                        this.select_game(&rrow);
+                        this.select_game(&hrow);
                         cx.notify();
                     }
+                }))
+                // Anywhere on the card opens the game page; the Play button handles its own click.
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.home_sel = i;
+                    this.select_game(&rrow);
+                    this.open_game(&rid, cx);
                 }))
                 .child(cover)
                 .child(tracker(&home_key(i), NodeKind::Home(i), None, None))
@@ -163,73 +193,37 @@ impl AppRoot {
             cards.push(card(self, i, r, window, cx));
         }
 
-        // "Ready to install": uninstalled games from the library.
-        let ready: Vec<GameRow> = self
-            .backend
-            .list_games(&GameFilter::default())
-            .into_iter()
-            .filter(|r| !r.installed)
-            .take(8)
-            .collect();
-        let ready_cards: Vec<AnyElement> = ready
-            .iter()
-            .enumerate()
-            .map(|(ri, r)| {
-                let rid = r.id.clone();
-                let cw = 120.0 * t.scale.min(1.2);
-                div()
-                    .id(SharedString::from(format!("ready-{}", r.id)))
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(t.s(6.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&rid, cx)))
-                    .child(self.cover(r, cw, &t, window, cx))
-                    .child(crate::focus::click_node(&format!("home:ready:{ri}")))
-                    .child(div().w(px(cw)).overflow_hidden().whitespace_nowrap().text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(r.title.clone())))
-                    .into_any_element()
-            })
-            .collect();
-
         let hints = self.hint_bar(
             &[(UiAction::Left, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play"), (UiAction::PageRight, "Next page"), (UiAction::Menu, "Palette")],
             &t,
             cx,
         );
-        let page = div()
-            .id("home-scroll")
+        self.pin_hints(hints);
+
+        div()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.home_scroll)
-            .child(div().relative().w_full().h(px(hero_h)).child(hero_block))
+            .flex()
+            .flex_col()
+            .child(div().id("home-selected").relative().flex_1().min_h_0().w_full().child(hero_block))
             .child(
+                // Pinned along the bottom of the screen, above the hint bar.
                 div()
+                    .w_full()
+                    .flex_none()
+                    .h(px(recent_h))
                     .px(t.pad(44.0))
-                    .pb(t.s(40.0))
+                    .pt(t.s(10.0))
                     .flex()
                     .flex_col()
-                    .gap(t.s(28.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.s(10.0))
-                            .child(eyebrow("Recently played", &t))
-                            .child(div().id("recent-row").flex().gap(t.s(8.0)).overflow_x_scroll().track_scroll(&self.home_recent_scroll).pb(t.s(6.0)).children(cards)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.s(10.0))
-                            .child(eyebrow("Ready to install", &t))
-                            .child(div().id("ready-row").flex().gap(t.s(14.0)).overflow_x_scroll().track_scroll(&self.home_ready_scroll).children(ready_cards)),
-                    )
-                    .child(hints),
-            );
-        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-home", &self.home_scroll, &t)).into_any_element()
+                    .gap(t.s(8.0))
+                    .overflow_hidden()
+                    .bg(rgb_hsla(t.content_bg, 0.9))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(eyebrow("Recently played", &t))
+                    .child(div().id("recent-row").flex().gap(t.s(8.0)).overflow_x_scroll().track_scroll(&self.home_recent_scroll).pb(t.s(6.0)).children(cards)),
+            )
+            .into_any_element()
     }
 }
 

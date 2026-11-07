@@ -189,10 +189,14 @@ struct Rig {
 }
 
 fn rig_with(meta: bool) -> Rig {
-    rig_with_extra(meta, None)
+    rig_full(meta, None, None)
 }
 
 fn rig_with_extra(meta: bool, extra: Option<Arc<dyn Provider>>) -> Rig {
+    rig_full(meta, None, extra)
+}
+
+fn rig_full(meta: bool, steam: Option<Arc<dyn gl_metadata::Http>>, extra: Option<Arc<dyn Provider>>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let provider = FakeProvider::new();
     let mut registry = ProviderRegistry::new();
@@ -216,6 +220,7 @@ fn rig_with_extra(meta: bool, extra: Option<Arc<dyn Provider>>) -> Rig {
         kdf: Some(KdfParams::insecure_fast()),
         auto_sync: false,
         http: Some(http.clone()),
+        steam_info: steam,
     };
     let be = RealBackend::with_config(dir.path(), cfg).unwrap();
     Rig { http, be, provider, meta: fm, spawner, secrets, _dir: dir }
@@ -678,4 +683,151 @@ fn emulator_roms_scan_and_launch_with_overrides() {
     assert_eq!(spec.program, std::path::PathBuf::from("/emus/beta"));
     assert_eq!(spec.args[0], "--fs");
     assert!(spec.args[1].ends_with("Chrono Trigger (USA).sfc"));
+}
+
+// ---- game page data ------------------------------------------------------------------------
+
+struct FakeSteam {
+    hits: AtomicUsize,
+}
+
+impl gl_metadata::Http for FakeSteam {
+    fn send(&self, req: &gl_metadata::HttpRequest) -> Result<gl_metadata::HttpResponse> {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        assert!(req.url.contains("store.steampowered.com/api/appdetails"), "{}", req.url);
+        let appid = req.url.split("appids=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        let body = json!({ appid.clone(): {"success": true, "data": {
+            "short_description": format!("Steam text for {appid}"),
+            "genres": [{"description": "Adventure"}],
+            "developers": ["Dev Co"], "publishers": ["Pub Co"],
+            "release_date": {"coming_soon": false, "date": "Nov 8, 2023"},
+        }}});
+        Ok(gl_metadata::HttpResponse::new(200, body.to_string().into_bytes()))
+    }
+}
+
+#[test]
+fn details_populate_from_steam_store_without_a_metadata_service() {
+    let steam = Arc::new(FakeSteam { hits: AtomicUsize::new(0) });
+    let r = rig_full(false, Some(steam.clone()), None);
+    let p = r.be.create_profile("Kev", 120.0).unwrap();
+    r.be.unlock_profile(&p.id, None).unwrap();
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(d.game.summary.as_deref().unwrap().starts_with("Steam text for"));
+    assert_eq!(d.game.genres, vec!["Adventure"]);
+    assert_eq!(d.game.developers, vec!["Dev Co"]);
+    assert_eq!(d.game.release_year, Some(2023));
+    assert_eq!(d.release_date.as_deref(), Some("Nov 8, 2023"));
+    assert!(d.metadata_note.is_none());
+    assert!(steam.hits.load(Ordering::SeqCst) >= 2);
+    r.be.refresh_metadata(&id).unwrap();
+}
+
+#[test]
+fn refresh_explains_when_nothing_can_be_fetched() {
+    let r = unlocked(false);
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(d.game.summary.is_none());
+    assert!(d.metadata_note.is_some());
+    assert!(r.be.refresh_metadata(&id).is_err());
+    r.be.setting_set("general.offline", json!(true)).unwrap();
+    assert!(r.be.game_detail(&id).unwrap().metadata_note.unwrap().contains("Offline"));
+}
+
+#[test]
+fn user_data_survives_resync_and_edits_layer_over_fetched() {
+    let r = unlocked(true);
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    let fetched = r.be.game_detail(&id).unwrap();
+    assert!(fetched.game.summary.is_some());
+
+    r.be.set_notes(&id, "remember the secret door").unwrap();
+    r.be.set_tags(&id, vec!["Favorite".into(), "Co-op".into()]).unwrap();
+    let c = r.be.create_collection("Weekend").unwrap();
+    assert_eq!(r.be.create_collection("weekend").unwrap(), c);
+    r.be.set_in_collection(&id, c, true).unwrap();
+    r.be.set_game_edit(&id, gl_ui::backend::GameEdit { title: Some("Renamed".into()), developers: Some(vec!["Me".into()]), ..Default::default() }).unwrap();
+
+    sync_now(&r);
+    let d = r.be.game_detail(&id).unwrap();
+    assert_eq!(d.notes, "remember the secret door");
+    assert!(d.favorite() && d.game.tags.contains(&"Co-op".to_string()));
+    assert_eq!(d.collections, vec![c]);
+    assert_eq!(d.game.title, "Renamed");
+    assert_eq!(d.game.developers, vec!["Me"]);
+    assert_eq!(d.game.summary, fetched.game.summary);
+    assert_eq!(r.be.collections().len(), 1);
+
+    // Clearing the edit restores the fetched title.
+    r.be.set_game_edit(&id, gl_ui::backend::GameEdit::default()).unwrap();
+    assert_eq!(r.be.game_detail(&id).unwrap().game.title, fetched.game.title);
+    r.be.set_notes(&id, "  ").unwrap();
+    assert_eq!(r.be.game_detail(&id).unwrap().notes, "");
+}
+
+#[test]
+fn cover_and_hero_art_are_overridden_independently_and_survive_resync() {
+    let r = unlocked(true);
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mine.png");
+    std::fs::write(&file, png_bytes()).unwrap();
+
+    r.be.set_art(&id, ArtKind::Cover, gl_ui::backend::ArtChoice::File(file.clone())).unwrap();
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(d.cover_custom && !d.hero_custom);
+
+    r.be.set_art(&id, ArtKind::Hero, gl_ui::backend::ArtChoice::Url("https://img.example/pick.png".into())).unwrap();
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(d.cover_custom && d.hero_custom);
+
+    // Not an image: rejected and nothing changes.
+    let bad = dir.path().join("bad.png");
+    std::fs::write(&bad, b"nope").unwrap();
+    assert!(r.be.set_art(&id, ArtKind::Cover, gl_ui::backend::ArtChoice::File(bad)).is_err());
+
+    sync_now(&r);
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(d.cover_custom && d.hero_custom);
+    wait_for("cover art", || r.be.art_image(&id, ArtKind::Cover).is_some());
+
+    r.be.set_art(&id, ArtKind::Cover, gl_ui::backend::ArtChoice::Reset).unwrap();
+    let d = r.be.game_detail(&id).unwrap();
+    assert!(!d.cover_custom && d.hero_custom);
+
+    let cands = r.be.art_candidates(&id, ArtKind::Hero);
+    assert!(cands.iter().any(|c| c.url.contains("img.example")), "{cands:?}");
+}
+
+#[test]
+fn candidate_list_dedupes_and_orders() {
+    let src = |p: &str, id: &str, art: Option<&str>| Source {
+        id: SourceId::new(format!("{p}:{id}")),
+        game_id: GameId::new("g"),
+        provider: ProviderId::new(p),
+        account: None,
+        external_id: id.into(),
+        install_path: None,
+        installed: true,
+        launch: LaunchSpec::Provider,
+        playtime_secs: 0,
+        last_played: None,
+        size_bytes: None,
+        art_url: art.map(str::to_string),
+    };
+    let opts = ArtOptions { heroes: vec!["https://x/h1".into(), "https://x/h2".into()], grids: vec!["https://x/g1".into()], ..Default::default() };
+    let sources = [src("steam", "220", Some("https://x/h1")), src("itch", "abc", None)];
+    let hero = art::candidate_list(Some(&opts), &sources, ArtKind::Hero);
+    assert_eq!(hero[0].url, "https://x/h1");
+    assert_eq!(hero.iter().filter(|c| c.url == "https://x/h1").count(), 1);
+    assert!(hero.iter().any(|c| c.url.ends_with("/220/library_hero.jpg")));
+    let cover = art::candidate_list(Some(&opts), &sources, ArtKind::Cover);
+    assert_eq!(cover[0].url, "https://x/g1");
+    assert!(art::candidate_list(None, &[], ArtKind::Cover).is_empty());
 }

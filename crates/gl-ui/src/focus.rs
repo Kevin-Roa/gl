@@ -85,6 +85,8 @@ pub struct FocusFrame {
     /// Ring thickness in logical px (thicker on TV and handheld).
     pub ring_w: f32,
     pub scrollers: Vec<ScrollHandle>,
+    /// Bounds of measured, non-focusable elements (see [`bounds_probe`]).
+    pub probes: HashMap<String, Rect>,
 }
 
 pub type SharedFrame = Rc<RefCell<FocusFrame>>;
@@ -128,6 +130,11 @@ impl FocusFrame {
     pub fn generation(&self) -> u64 {
         self.rev
     }
+
+    /// Last painted bounds for a probe key or a focus node key.
+    pub fn bounds_of(&self, key: &str) -> Option<Rect> {
+        self.probes.get(key).copied().or_else(|| self.get(node_id(key)).map(|p| p.rect))
+    }
 }
 
 /// Register the element's bounds as a focus node and paint the ring when it is focused.
@@ -166,6 +173,33 @@ pub fn tracker(key: &str, kind: NodeKind, pref: Option<&'static str>, handle: Op
 
 fn rect_of(b: Bounds<Pixels>) -> Rect {
     Rect::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+}
+
+/// Records the element's bounds under `key` without making it focusable (see
+/// [`FocusFrame::bounds_of`]). Add as a child of the element to measure.
+pub fn bounds_probe(key: &str) -> impl IntoElement + use<> {
+    let frame = with_frame(Rc::clone);
+    let key = key.to_string();
+    canvas(
+        |b, _, _| b,
+        move |bounds: Bounds<Pixels>, _, _, _| {
+            if let Some(fr) = &frame {
+                fr.borrow_mut().probes.insert(key.clone(), rect_of(bounds));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Where a launch burst should start: the centre of `r` as 0..1 of the art layer that spans the
+/// window width, starts `top` px down and is `hero_h` tall. Clamped to stay on the layer.
+pub fn burst_uv(r: Rect, top: f32, vw: f32, hero_h: f32) -> (f32, f32) {
+    let ux = if vw > 0.0 { (r.x + r.w / 2.0) / vw } else { 0.5 };
+    let uy = if hero_h > 0.0 { (r.y + r.h / 2.0 - top) / hero_h } else { 0.5 };
+    (ux.clamp(0.02, 0.98), uy.clamp(0.02, 0.98))
 }
 
 /// Shorthand for the common click node.
@@ -538,6 +572,16 @@ mod tests {
             n("c", 0.0, 180.0, 100.0, 100.0),
             n("d", 120.0, 180.0, 100.0, 100.0),
         ]
+    }
+
+    #[test]
+    fn burst_starts_at_the_button_centre() {
+        // A 100x40 button at (200, 300) on a 1000 wide window with a 50px top bar and 500px art layer.
+        let (u, v) = burst_uv(Rect::new(200.0, 300.0, 100.0, 40.0), 50.0, 1000.0, 500.0);
+        assert!((u - 0.25).abs() < 1e-4 && (v - 0.54).abs() < 1e-4, "{u} {v}");
+        // Below the layer: clamped onto it.
+        let (_, v) = burst_uv(Rect::new(0.0, 900.0, 10.0, 10.0), 50.0, 1000.0, 500.0);
+        assert_eq!(v, 0.98);
     }
 
     #[test]

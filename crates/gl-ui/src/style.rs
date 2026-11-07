@@ -18,6 +18,17 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
 }
 
+/// The page background for a game: the neutral background pulled slightly toward a dark shade of
+/// the art colour (light themes get a faint wash instead).
+pub fn content_bg_for(bg: Rgb, accent: Rgb, light: bool) -> Rgb {
+    if light {
+        mix(bg, accent, 0.08)
+    } else {
+        let dark = [(accent[0] as f32 * 0.55) as u8, (accent[1] as f32 * 0.55) as u8, (accent[2] as f32 * 0.55) as u8];
+        mix(bg, dark, 0.26)
+    }
+}
+
 pub fn transparent() -> Hsla {
     hsla(0.0, 0.0, 0.0, 0.0)
 }
@@ -245,6 +256,8 @@ impl Prefs {
 pub struct Theme {
     pub light: bool,
     pub bg: Rgb,
+    /// Page background tinted with a dark shade of the current game's art colour.
+    pub content_bg: Rgb,
     pub surface: Rgb,
     pub surface2: Rgb,
     pub border: Hsla,
@@ -313,6 +326,7 @@ impl Theme {
         Theme {
             light,
             bg,
+            content_bg: content_bg_for(bg, accent_rgb, light),
             surface,
             surface2,
             border: if light { hsla(0.0, 0.0, 0.0, 0.13) } else { hsla(0.0, 0.0, 1.0, 0.10) },
@@ -451,6 +465,18 @@ mod tests {
 
     fn prefs(pairs: &[(&str, Value)]) -> Prefs {
         Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn content_background_is_a_dark_tint_of_the_art_colour() {
+        let bg = [11, 12, 15];
+        let warm = content_bg_for(bg, [220, 120, 40], false);
+        let cool = content_bg_for(bg, [40, 120, 220], false);
+        assert!(warm[0] > warm[2] && cool[2] > cool[0], "{warm:?} {cool:?}");
+        // Still dark.
+        assert!(warm.iter().all(|c| *c < 60) && cool.iter().all(|c| *c < 60));
+        // Light themes stay light.
+        assert!(content_bg_for([244, 242, 238], [220, 120, 40], true).iter().all(|c| *c > 190));
     }
 
     #[test]
