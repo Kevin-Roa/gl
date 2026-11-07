@@ -453,6 +453,26 @@ impl Backend for DemoBackend {
         (1..=5).map(|i| ArtCandidate { url: format!("demo://{id}/{k}/{i}"), label: format!("Demo {k} {i}") }).collect()
     }
 
+    fn art_preview(&self, url: &str, kind: ArtKind) -> Option<std::sync::Arc<crate::backend::ArtImage>> {
+        // A synthetic picture per option: diagonal bands whose phase and hue come from the url.
+        let h = gl_core::stable_hash(url);
+        let (w, hgt) = if kind == ArtKind::Cover { (200usize, 300usize) } else { (480, 270) };
+        let (fx, fy, ph) = (0.015 + (h % 7) as f32 * 0.006, 0.01 + ((h >> 8) % 5) as f32 * 0.008, (h % 360) as f32);
+        let luma = (0..w * hgt)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let v = ((x * fx + y * fy + ph).sin() * 0.5 + 0.5) * 0.6 + (1.0 - y / hgt as f32) * 0.4;
+                (v.clamp(0.0, 1.0) * 255.0) as u8
+            })
+            .collect();
+        Some(std::sync::Arc::new(crate::backend::ArtImage { w, h: hgt, luma, hue: ((h >> 16) as f32 % 360.0, 0.6) }))
+    }
+
+    fn art_choice_url(&self, id: &GameId, kind: ArtKind) -> Option<String> {
+        let st = self.st.lock().unwrap();
+        st.art_over.get(&(id.clone(), kind == ArtKind::Cover)).filter(|u| u.starts_with("demo://")).cloned()
+    }
+
     fn set_art(&self, id: &GameId, kind: ArtKind, choice: ArtChoice) -> Result<()> {
         let key = (id.clone(), kind == ArtKind::Cover);
         let mut st = self.st.lock().unwrap();

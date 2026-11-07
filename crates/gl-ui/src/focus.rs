@@ -317,7 +317,12 @@ pub fn grid_step(sel: usize, n: usize, cols: usize, dir: Direction) -> Option<us
 
 impl AppRoot {
     fn fx_nodes(&self) -> Vec<Painted> {
-        self.fx.borrow().snapshot()
+        let nodes = self.fx.borrow().snapshot();
+        // A modal traps focus: only its own controls (`gm-`, or `gml-` in the lightbox) count.
+        match self.gm_focus_prefix() {
+            Some(p) => nodes.into_iter().filter(|n| n.key.starts_with(p)).collect(),
+            None => nodes,
+        }
     }
 
     /// Current focused node id, resynchronised with selection state that mouse clicks change.
@@ -332,6 +337,9 @@ impl AppRoot {
     }
 
     pub fn fx_default_keys(&self) -> Vec<String> {
+        if let Some(k) = self.gm_default_keys() {
+            return k;
+        }
         match &self.route {
             Route::Home => vec!["home-play".into(), "home-stop".into(), "home-install".into(), home_key(self.home_sel)],
             Route::Library => vec![lib_key(self.lib.sel), "lib-search".into()],
@@ -349,7 +357,9 @@ impl AppRoot {
             let mut f = self.fx.borrow_mut();
             f.focused = Some(id);
         }
-        self.fx_restore.insert(page_id(&self.route), id);
+        if self.gm.is_none() {
+            self.fx_restore.insert(page_id(&self.route), id);
+        }
         let Some(n) = node else {
             cx.notify();
             return;
@@ -389,7 +399,9 @@ impl AppRoot {
     pub fn fx_focus_key(&mut self, key: &str, cx: &mut gpui::Context<Self>) {
         let id = node_id(key);
         self.fx.borrow_mut().focused = Some(id);
-        self.fx_restore.insert(page_id(&self.route), id);
+        if self.gm.is_none() {
+            self.fx_restore.insert(page_id(&self.route), id);
+        }
         cx.notify();
     }
 

@@ -488,6 +488,14 @@ pub trait Backend: Send + Sync {
     fn art_candidates(&self, _id: &GameId, _kind: ArtKind) -> Vec<ArtCandidate> {
         Vec::new()
     }
+    /// A decoded preview of one art option, cached on disk. May hit the network; call off the UI thread.
+    fn art_preview(&self, _url: &str, _kind: ArtKind) -> Option<std::sync::Arc<ArtImage>> {
+        None
+    }
+    /// The fetched option the user picked for `kind`, if the current art came from one.
+    fn art_choice_url(&self, _id: &GameId, _kind: ArtKind) -> Option<String> {
+        None
+    }
     /// Set, replace or clear the cover or hero art independently. Overrides survive re-syncs.
     fn set_art(&self, _id: &GameId, _kind: ArtKind, _choice: ArtChoice) -> Result<()> {
         Err(gl_core::Error::Unsupported("custom art".into()))

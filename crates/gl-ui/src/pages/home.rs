@@ -13,6 +13,7 @@ use crate::{
     backend::{GameRow, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, button, eyebrow},
     focus::{NodeKind, add_scroller, home_key, tracker},
+    pages::GmTab,
     style::{FONT_MONO, Theme, rgb_hsla, transparent},
 };
 
@@ -72,6 +73,7 @@ impl AppRoot {
                 let this_running = running.as_ref() == Some(&row.id);
                 let id = row.id.clone();
                 let id2 = row.id.clone();
+                let id3 = row.id.clone();
                 let chapter = detail.as_ref().and_then(|d| d.chapter.clone()).unwrap_or_default();
                 let summary = detail.as_ref().and_then(|d| d.game.summary.clone()).unwrap_or_default();
                 let facts: Vec<String> = detail
@@ -137,6 +139,9 @@ impl AppRoot {
                         div().flex().gap(t.s(10.0)).mt(t.s(6.0)).child(primary).child(
                             button("home-details", "Details", BtnKind::Ghost, &t)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx))),
+                        ).child(
+                            button("home-settings", "Settings", BtnKind::Subtle, &t)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_game_modal(&id3, GmTab::Launch, window, cx))),
                         ),
                     )
                     .into_any_element()

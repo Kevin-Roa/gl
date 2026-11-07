@@ -334,6 +334,31 @@ pub(crate) fn candidates(inner: &Inner, ctx: &Ctx, id: &GameId, kind: ArtKind) -
     out
 }
 
+/// The fetched option the user chose for `kind`, if the current override is one.
+pub(crate) fn choice_url(ctx: &Ctx, id: &GameId, kind: ArtKind) -> Option<String> {
+    match get_override(ctx, id, kind)? {
+        ArtOverride::Url(u) => Some(u),
+        ArtOverride::File(_) => None,
+    }
+}
+
+/// Decoded preview of one art option for the picker: the disk cache first, then a download.
+pub(crate) fn preview(inner: &Inner, ctx: &Ctx, url: &str, kind: ArtKind) -> Option<ArtImage> {
+    let dir = cache_dir(inner, ctx);
+    let path = cache_file(&dir, &format!("preview:{url}"), kind);
+    let s = sig(url.as_bytes());
+    if let Some(img) = disk_read(&path, s) {
+        return Some(img);
+    }
+    if ctx.offline() {
+        return None;
+    }
+    let bytes = inner.net(ctx).raw.fetch_image(url).ok()?;
+    let img = decode_art(&bytes, kind)?;
+    disk_write(&path, s, &img);
+    Some(img)
+}
+
 /// Decode, downscale to a sane working size and compute luma plus dominant hue.
 pub(crate) fn decode_art(bytes: &[u8], kind: ArtKind) -> Option<ArtImage> {
     let img = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;

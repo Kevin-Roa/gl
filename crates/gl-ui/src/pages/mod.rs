@@ -3,6 +3,7 @@
 pub mod emulators;
 mod game;
 mod game_menu;
+mod game_modal;
 mod home;
 mod library;
 mod library_sidebar;
@@ -16,6 +17,7 @@ mod settings;
 mod shelf;
 
 use gl_art::Mask;
+pub use game_modal::{GameModal, GmTab};
 pub use onboarding::Onboard;
 pub use org::OrgState;
 pub use profile_edit::ProfileEdit;
@@ -139,8 +141,9 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let cover = self.cover(row, w, t, window, cx);
+        let gear = self.gear_button(&row.id, group, selected, t, cx);
         if !row.installed {
-            return cover;
+            return div().relative().w(px(w)).h(px((w * 1.4).round())).flex_none().child(cover).child(gear).into_any_element();
         }
         let t = *t;
         let key = format!("card-play:{}", row.id);
@@ -177,6 +180,7 @@ impl AppRoot {
             .flex_none()
             .child(cover)
             .child(div().absolute().left_0().bottom(t.s(26.0)).w_full().flex().justify_center().child(pill))
+            .child(gear)
             .into_any_element()
     }
 
