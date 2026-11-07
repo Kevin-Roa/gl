@@ -277,6 +277,8 @@ pub struct AppRoot {
     pub last_tick: Instant,
 
     pub hero: Rc<RefCell<HeroArt>>,
+    /// Window-sized particles, painted behind all page content from the bottom edge.
+    pub particle_layer: Rc<RefCell<crate::particles::ParticleLayer>>,
     pub preview_art: Rc<RefCell<HeroArt>>,
     pub covers: Rc<RefCell<ImageCache>>,
     pub prefs_gen: u64,
@@ -436,6 +438,7 @@ impl AppRoot {
             tint_sat: 0.5,
             last_tick: Instant::now(),
             hero,
+            particle_layer: Rc::new(RefCell::new(crate::particles::ParticleLayer::new(0x9E37_79B9))),
             preview_art: Rc::new(RefCell::new(prev)),
             covers: Rc::new(RefCell::new(ImageCache::new(420))),
             prefs_gen,
@@ -830,7 +833,7 @@ impl AppRoot {
                     Ok(()) => {
                         this.session_started = Some(Instant::now());
                         let (ux, uy) = this.burst_uv.take().unwrap_or((0.16, 0.78));
-                        this.hero.borrow_mut().burst_at(ux, uy, 220);
+                        this.particle_layer.borrow_mut().burst_at(ux, uy, 220);
                         let title = this
                             .detail
                             .as_ref()
@@ -1097,7 +1100,8 @@ impl AppRoot {
         if !active {
             return Duration::from_millis(250);
         }
-        let animating_art = d.motion && (hero_visible || preview_visible);
+        self.particle_layer.borrow_mut().running = active && d.motion;
+        let animating_art = d.motion && (hero_visible || preview_visible || d.particles);
         let progress = self.busy() && d.motion;
         if animating_art || self.show_stats || progress {
             cx.notify();
@@ -1169,7 +1173,7 @@ impl AppRoot {
         if tp < 1.0 {
             busy = true;
         }
-        busy || self.hero.borrow().needs_frames()
+        busy || self.hero.borrow().needs_frames() || self.particle_layer.borrow().needs_frames()
     }
 
     pub fn transition_progress(&self) -> f32 {
@@ -1389,11 +1393,21 @@ impl Render for AppRoot {
                 scale: d.art_scale,
                 mask,
                 motion: d.motion,
-                particles: d.particles,
+                particles: false,
                 density: d.density,
                 parallax: d.parallax,
+                dither: d.dither,
             });
             hero.accent = t.accent_rgb;
+            {
+                let mut pl = self.particle_layer.borrow_mut();
+                pl.enabled = d.particles;
+                pl.motion = d.motion;
+                pl.density = d.density;
+                pl.cell = d.art_scale as f32;
+                pl.hero = (top_h, self.hero_h_now);
+                pl.set_colors(&gl_art::Palette::for_theme(hero.hue(), self.tint_sat.max(0.2), d.light), t.accent_rgb);
+            }
             match (&self.route, &self.selected) {
                 (Route::Profiles, _) => hero.set_game("who", self.tint_hue, 0.5),
                 (Route::Profile | Route::Settings, _) => {
@@ -1419,6 +1433,7 @@ impl Render for AppRoot {
                 particles: d.particles,
                 density: d.density,
                 parallax: d.parallax,
+                dither: d.dither,
             });
             pv.accent = t.accent_rgb;
             if let Some(r) = &self.selected {
@@ -1459,7 +1474,7 @@ impl Render for AppRoot {
 
         let mut hero_el = div()
             .absolute()
-            .top_0()
+            .top(px(top_h))
             .left_0()
             .w_full()
             .h(px(self.hero_h_now))
@@ -1477,8 +1492,6 @@ impl Render for AppRoot {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .bg(rgb_hsla(t.content_bg, 1.0))
-            .child(hero_el)
             .child(div().absolute().size_full().when_safe(safe, vw, content_h).child(page));
         // Controls and hints stay at the bottom of the window on every page.
         let footer = self.pinned_hints.take().map(|hints| {
@@ -1490,7 +1503,6 @@ impl Render for AppRoot {
                 .px(t.pad(36.0))
                 .flex()
                 .items_center()
-                .bg(rgb_hsla(t.content_bg, 1.0))
                 .border_t_1()
                 .border_color(t.border)
                 .child(hints)
@@ -1503,7 +1515,7 @@ impl Render for AppRoot {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.bg_hsla())
+            .bg(rgb_hsla(t.content_bg, 1.0))
             .text_color(t.text)
             .font_family(FONT_UI)
             .text_size(t.s(13.0))
@@ -1538,6 +1550,9 @@ impl Render for AppRoot {
                 this.show_stats = !this.show_stats;
                 cx.notify();
             }));
+        // Back to front: hero art, then particles (full window, from the very bottom), then the
+        // chrome and page content.
+        root = root.child(hero_el).child(crate::particles::particle_canvas(self.particle_layer.clone()));
         if top_h > 0.0 {
             root = root.child(self.render_topbar(&t, window, cx));
         }
@@ -1654,7 +1669,7 @@ impl AppRoot {
             .items_center()
             .gap(t.s(6.0))
             .px(t.s(16.0) + safe_x)
-            .bg(rgb_hsla(t.bg, 0.92))
+            .bg(rgb_hsla(t.bg, 0.8))
             .border_b_1()
             .border_color(t.border)
             .child(

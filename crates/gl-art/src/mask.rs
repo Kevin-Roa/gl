@@ -25,9 +25,10 @@ impl Mask {
     pub fn value(self, u: f32, v: f32) -> f32 {
         match self {
             Mask::Left => {
+                // Fades in from the left towards the top only; the bottom-left corner stays
+                // fully visible (no bottom or corner gradient).
                 let m_t = 1.0 - smooth(0.15, 0.6, v);
-                let m_b = 1.0 - smooth(0.8, 1.0, v);
-                m_b * smooth(0.1, 0.6, u).max(m_t * 0.45)
+                smooth(0.1, 0.6, u).max(m_t * 0.45).max(smooth(0.5, 0.7, v))
             }
             Mask::Tv => (1.0 - smooth(0.55, 1.0, v)) * smooth(0.05, 0.5, u).max(0.4),
             Mask::Bottom => 1.0 - 0.95 * smooth(0.5, 1.0, v),

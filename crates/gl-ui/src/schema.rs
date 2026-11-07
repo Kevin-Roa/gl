@@ -146,6 +146,7 @@ pub static DEFS: &[Def] = &[
     d("display.fullscreen", Sec::Display, "Fullscreen shell mode", "For handheld and TV: hides window chrome.", Toggle, B(false), P::Display, "fullscreen shell kiosk"),
     d("theme.mode", Sec::Theme, "Theme", "Light inverts the art palette's lightness.", Choice(&[("dark", "Dark"), ("light", "Light")]), S("dark"), P::Theme, "dark light appearance color"),
     d("theme.art_scale", Sec::Theme, "Art scale", "Size of each dither cell. Default 2.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(2.0), P::ArtScale, "dither pixel size"),
+    d("theme.dither", Sec::Theme, "Dithering", "Ordered dither pattern on art. Off renders flat, banded levels.", Toggle, B(true), P::ArtScale, "dither pattern flat bands smooth"),
     d("theme.particles", Sec::Theme, "Particles", "Drifting specks over the hero. Burst on Play.", Toggle, B(true), P::Particles, "sparkle dots effects"),
     d("theme.density", Sec::Theme, "Particle density", "Cells per particle. Lower is denser.", Range { min: 200.0, max: 1400.0, step: 20.0, unit: "" }, N(520.0), P::Density, "particles count amount"),
     d("theme.parallax", Sec::Theme, "Mouse parallax", "Hero ridges shift with the cursor.", Toggle, B(true), P::Motion, "mouse hero depth"),

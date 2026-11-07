@@ -1,4 +1,4 @@
-use crate::{LevelGrid, Mask, bayer::quantize};
+use crate::{LevelGrid, Mask, bayer::quantize_opt};
 
 /// Per-game parameters for the generated landscape.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +71,8 @@ pub struct Generator {
     ridges: [Vec<f32>; 3],
     mask_key: Option<(usize, usize, Mask)>,
     mask: Vec<f32>,
+    /// Skip the ordered-dither pattern (flat banded levels).
+    pub no_dither: bool,
 }
 
 impl Generator {
@@ -152,7 +154,7 @@ impl Generator {
                     }
                 }
                 val *= self.mask[row + x];
-                out.levels[row + x] = quantize(val, x, y);
+                out.levels[row + x] = quantize_opt(val, x, y, !self.no_dither);
             }
         }
     }

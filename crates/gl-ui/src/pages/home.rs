@@ -217,7 +217,7 @@ impl AppRoot {
                     .flex_col()
                     .gap(t.s(8.0))
                     .overflow_hidden()
-                    .bg(rgb_hsla(t.content_bg, 0.9))
+                    .bg(rgb_hsla(t.content_bg, 0.76))
                     .border_t_1()
                     .border_color(t.border)
                     .child(eyebrow("Recently played", &t))

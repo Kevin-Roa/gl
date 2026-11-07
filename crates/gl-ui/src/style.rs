@@ -24,8 +24,8 @@ pub fn content_bg_for(bg: Rgb, accent: Rgb, light: bool) -> Rgb {
     if light {
         mix(bg, accent, 0.08)
     } else {
-        let dark = [(accent[0] as f32 * 0.55) as u8, (accent[1] as f32 * 0.55) as u8, (accent[2] as f32 * 0.55) as u8];
-        mix(bg, dark, 0.26)
+        let dark = [(accent[0] as f32 * 0.30) as u8, (accent[1] as f32 * 0.30) as u8, (accent[2] as f32 * 0.30) as u8];
+        mix(bg, dark, 0.14)
     }
 }
 
@@ -115,6 +115,7 @@ pub struct Derived {
     pub light: bool,
     pub art_scale: u32,
     pub particles: bool,
+    pub dither: bool,
     pub density: f32,
     pub motion: bool,
     pub battery_saver: bool,
@@ -154,6 +155,7 @@ impl Prefs {
                 light: false,
                 art_scale: 2,
                 particles: true,
+                dither: true,
                 density: 520.0,
                 motion: true,
                 battery_saver: false,
@@ -236,6 +238,7 @@ impl Prefs {
             light: self.string("theme.mode") == "light",
             art_scale: self.num("theme.art_scale").round().clamp(1.0, 6.0) as u32,
             particles: self.bool("theme.particles") && !saver,
+            dither: self.bool("theme.dither"),
             density: self.num("theme.density") as f32,
             motion: !reduced && !saver,
             battery_saver: saver,
@@ -290,7 +293,7 @@ pub struct Theme {
 }
 
 /// Opacity of [`Theme::art_scrim`]; the contrast test proves text stays AA over the worst art level.
-pub const ART_SCRIM_ALPHA: f32 = 0.93;
+pub const ART_SCRIM_ALPHA: f32 = 0.91;
 
 pub const FONT_UI: &str = if cfg!(target_os = "windows") {
     "Segoe UI"

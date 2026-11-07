@@ -1,4 +1,4 @@
-use crate::{LevelGrid, Mask, bayer::quantize};
+use crate::{LevelGrid, Mask, bayer::quantize_opt};
 
 /// Dither a real image. `luma` is `sw x sh` 8-bit luminance.
 /// Area-downsamples to `w x h`, contrast-stretches (2nd..98th percentile), masks,
@@ -11,6 +11,21 @@ pub fn quantize_luma(
     h: usize,
     mask: Mask,
     shift: f32,
+) -> LevelGrid {
+    quantize_luma_opt(luma, sw, sh, w, h, mask, shift, true)
+}
+
+/// Like [`quantize_luma`]; `dither` false rounds to flat levels instead of ordered dithering.
+#[allow(clippy::too_many_arguments)]
+pub fn quantize_luma_opt(
+    luma: &[u8],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    mask: Mask,
+    shift: f32,
+    dither: bool,
 ) -> LevelGrid {
     assert_eq!(luma.len(), sw * sh);
     let mut grid = LevelGrid::new(w, h);
@@ -59,7 +74,7 @@ pub fn quantize_luma(
         for x in 0..w {
             let i = y * w + x;
             let val = ((small[i] - lo) / span).clamp(0.0, 1.0) * mask[i];
-            grid.levels[i] = quantize(val, x, y);
+            grid.levels[i] = quantize_opt(val, x, y, dither);
         }
     }
     grid

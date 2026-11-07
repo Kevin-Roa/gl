@@ -230,7 +230,7 @@ impl AppRoot {
             .p(t.s(12.0))
             .border_r_1()
             .border_color(t.border)
-            .bg(rgb_hsla(t.bg, 0.92))
+            .bg(rgb_hsla(t.bg, 0.78))
             .child(
                 div().mb(t.s(8.0)).child(input_box("set-search", &self.settings.search, "Search settings", focused, &t).on_key_down(cx.listener(
                     |this, ev: &KeyDownEvent, window, cx| {
@@ -325,7 +325,7 @@ impl AppRoot {
                             .child(div().text_color(t.dim).child(SharedString::from(blurb))),
                     ),
             )
-            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows));
+            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.8)).border_1().border_color(t.border).children(rows));
         let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Left, "Adjust"), (UiAction::Confirm, "Toggle / select"), (UiAction::PageLeft, "Page"), (UiAction::Back, "Back")], &t, cx);
         self.pin_hints(hints);
 
@@ -359,7 +359,7 @@ impl AppRoot {
                     .flex_none()
                     .border_l_1()
                     .border_color(t.border)
-                    .bg(rgb_hsla(t.bg, 0.92))
+                    .bg(rgb_hsla(t.bg, 0.78))
                     .p(t.s(16.0))
                     .flex()
                     .flex_col()
