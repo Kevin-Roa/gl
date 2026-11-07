@@ -167,6 +167,15 @@ pub trait Backend: Send + Sync {
     fn change_counter(&self) -> u64 {
         0
     }
+    /// Increments whenever art finishes loading in the background. Polling this is cheaper
+    /// than `change_counter` because it does not imply the library changed.
+    fn art_counter(&self) -> u64 {
+        0
+    }
+    /// Directory (per profile) where the UI may persist processed art such as dithered grids.
+    fn art_cache_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Real art for a game if any is cached locally (never blocks on the network).
     /// `None` means the UI should use the generated landscape.
     fn art_image(&self, _id: &GameId, _kind: ArtKind) -> Option<std::sync::Arc<ArtImage>> {
