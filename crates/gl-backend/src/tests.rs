@@ -152,7 +152,34 @@ impl Spawner for FakeSpawner {
     }
 }
 
+/// Serves a one-release GitHub list and a zip with a matching checksum; counts every request.
+struct FakeReleases {
+    hits: AtomicUsize,
+}
+
+impl gl_metadata::Http for FakeReleases {
+    fn send(&self, req: &gl_metadata::HttpRequest) -> Result<gl_metadata::HttpResponse> {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        let u = req.url.as_str();
+        let ok = |b: Vec<u8>| Ok(gl_metadata::HttpResponse::new(200, b));
+        if u.starts_with("https://api.github.com/repos/acme/gl/releases") {
+            let name = format!("gl-v9.0.0-{}-x86_64.zip", std::env::consts::OS);
+            return ok(json!([{"tag_name":"v9.0.0","html_url":"https://example/rel","prerelease":false,"draft":false,"body":"n",
+                "assets":[{"name":name,"browser_download_url":"https://dl/a.zip","size":3},
+                          {"name":format!("{name}.sha256"),"browser_download_url":"https://dl/a.sha256","size":64}]}]).to_string().into_bytes());
+        }
+        if u == "https://dl/a.zip" {
+            return ok(b"zip".to_vec());
+        }
+        if u == "https://dl/a.sha256" {
+            return ok(update::sha256_hex(b"zip").into_bytes());
+        }
+        Err(Error::Io(format!("unexpected {u}")))
+    }
+}
+
 struct Rig {
+    http: Arc<FakeReleases>,
     be: RealBackend,
     provider: Arc<FakeProvider>,
     meta: Arc<FakeMeta>,
@@ -169,6 +196,7 @@ fn rig_with(meta: bool) -> Rig {
     let fm = Arc::new(FakeMeta { png: png_bytes(), ..Default::default() });
     let spawner = Arc::new(FakeSpawner::default());
     let secrets = Arc::new(MemorySecrets::new());
+    let http = Arc::new(FakeReleases { hits: AtomicUsize::new(0) });
     let cfg = BackendConfig {
         keys: Arc::new(MemoryKeyStore::new()),
         secrets: secrets.clone(),
@@ -180,9 +208,10 @@ fn rig_with(meta: bool) -> Rig {
         default_proxy_url: None,
         kdf: Some(KdfParams::insecure_fast()),
         auto_sync: false,
+        http: Some(http.clone()),
     };
     let be = RealBackend::with_config(dir.path(), cfg).unwrap();
-    Rig { be, provider, meta: fm, spawner, secrets, _dir: dir }
+    Rig { http, be, provider, meta: fm, spawner, secrets, _dir: dir }
 }
 
 fn unlocked(meta: bool) -> Rig {
@@ -471,6 +500,73 @@ fn on_play_global_setting_and_check_updates() {
     assert_eq!(r.be.on_play(None), OnPlay::Close);
     r.be.setting_set("launch.on_play", json!("minimize")).unwrap();
     assert_eq!(r.be.on_play(None), OnPlay::Minimize);
-    assert!(r.be.check_updates().unwrap().starts_with("You're up to date (v"));
+    // No repository configured in this build: says so, and sends nothing.
+    assert!(r.be.check_updates().unwrap().contains("not set up"));
+    assert_eq!(r.http.hits.load(Ordering::SeqCst), 0);
+    r.be.setting_set("updates.repo", json!("https://github.com/acme/gl")).unwrap();
+    let m = r.be.check_updates().unwrap();
+    assert!(m.contains("Update available: v9.0.0") && m.contains("https://example/rel") && m.contains("https://dl/a.zip"), "{m}");
+    assert!(r.be.setting_set("updates.repo", json!("nonsense")).is_ok());
+    assert!(r.be.check_updates().is_err());
+}
+
+#[test]
+fn stage_update_downloads_verifies_and_asks_for_restart() {
+    let r = unlocked(false);
+    r.be.setting_set("updates.repo", json!("acme/gl")).unwrap();
+    let m = r.be.stage_update().unwrap();
+    assert!(m.contains("SHA-256 verified") && m.contains("Close gl"), "{m}");
+    let staged = r._dir.path().join("updates").join("9.0.0");
+    assert_eq!(std::fs::read_dir(staged).unwrap().count(), 1);
+}
+
+#[test]
+fn offline_mode_skips_all_network_and_says_so() {
+    let r = unlocked(true);
+    r.be.setting_set("updates.repo", json!("acme/gl")).unwrap();
+    r.be.setting_set("stores.steam.api_key", json!("KEY")).unwrap();
+    r.be.set_account_connected("steam", true).unwrap();
+    r.be.setting_set("general.offline", json!(true)).unwrap();
+    assert_eq!(r.be.sync_status().as_deref(), Some("Offline mode"));
+    sync_now(&r);
+    // Owned game 3 (needs the API) and metadata are skipped; local games still sync.
+    assert_eq!(r.be.list_games(&GameFilter::default()).len(), 2);
+    assert!(r.be.list_games(&GameFilter::default()).iter().all(|g| g.title != "Gamma Garden"));
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    assert!(r.be.game_detail(&id).unwrap().game.igdb_id.is_none());
+    assert!(r.be.sync_notes().iter().any(|n| n.contains("Offline mode")));
+    // Art: nothing fetched.
+    assert!(r.be.art_image(&id, ArtKind::Hero).is_none());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(r.be.art_image(&id, ArtKind::Hero).is_none());
+    assert_eq!(r.meta.fetches.load(Ordering::SeqCst), 0);
+    // Updates: no request.
+    assert!(r.be.check_updates().unwrap().contains("Offline mode"));
+    assert!(r.be.stage_update().unwrap().contains("Offline mode"));
+    assert_eq!(r.http.hits.load(Ordering::SeqCst), 0);
+
+    // Back online: everything works again.
+    r.be.setting_set("general.offline", json!(false)).unwrap();
+    assert!(r.be.sync_status().is_none());
+    sync_now(&r);
+    assert_eq!(r.be.list_games(&GameFilter::default()).len(), 3);
+    assert!(r.be.check_updates().unwrap().contains("v9.0.0"));
+}
+
+#[test]
+fn offline_mode_still_serves_cached_art() {
+    let r = unlocked(true);
+    sync_now(&r);
+    let id = r.be.list_games(&GameFilter::default())[0].id.clone();
+    r.be.art_image(&id, ArtKind::Hero);
+    wait_for("art", || r.be.art_image(&id, ArtKind::Hero).is_some());
+    let fetched = r.meta.fetches.load(Ordering::SeqCst);
+    r.be.setting_set("general.offline", json!(true)).unwrap();
+    let pid = r.be.active_profile().unwrap().id;
+    r.be.lock_profile();
+    r.be.unlock_profile(&pid, None).unwrap(); // fresh in-memory cache, blobs persist
+    r.be.art_image(&id, ArtKind::Hero);
+    wait_for("cached art", || r.be.art_image(&id, ArtKind::Hero).is_some());
+    assert_eq!(r.meta.fetches.load(Ordering::SeqCst), fetched);
 }
 

@@ -47,6 +47,19 @@ fn from_windows(ac_line: u8, battery_flag: u8, percent: u8) -> PowerState {
     }
 }
 
+/// Interprets one `/sys/class/power_supply/*` entry: `Some` only for batteries.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn from_sysfs(kind: &str, status: &str, capacity: &str) -> Option<PowerState> {
+    if kind.trim() != "Battery" {
+        return None;
+    }
+    Some(PowerState {
+        has_battery: true,
+        on_battery: status.trim() == "Discharging",
+        percent: capacity.trim().parse::<u8>().ok().map(|c| c.min(100)),
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn system_state() -> PowerState {
     let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else {
@@ -54,22 +67,10 @@ fn system_state() -> PowerState {
     };
     for e in rd.flatten() {
         let p = e.path();
-        let read = |f: &str| {
-            std::fs::read_to_string(p.join(f))
-                .ok()
-                .map(|s| s.trim().to_string())
-        };
-        if read("type").as_deref() != Some("Battery") {
-            continue;
+        let read = |f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default();
+        if let Some(st) = from_sysfs(&read("type"), &read("status"), &read("capacity")) {
+            return st;
         }
-        let status = read("status").unwrap_or_default();
-        return PowerState {
-            has_battery: true,
-            on_battery: status == "Discharging",
-            percent: read("capacity")
-                .and_then(|c| c.parse::<u8>().ok())
-                .map(|c| c.min(100)),
-        };
     }
     PowerState::default()
 }
@@ -123,6 +124,34 @@ mod tests {
         );
         let s = from_windows(0, 1, 42);
         assert!(s.on_battery && s.percent == Some(42));
+    }
+
+    #[test]
+    fn sysfs_parsing() {
+        assert_eq!(
+            from_sysfs(
+                "Mains
+", "", ""
+            ),
+            None
+        );
+        let s = from_sysfs(
+            "Battery
+",
+            "Discharging
+",
+            "37
+",
+        )
+        .unwrap();
+        assert!(s.has_battery && s.on_battery && s.percent == Some(37));
+        let c = from_sysfs("Battery", "Charging", "100").unwrap();
+        assert!(!c.on_battery);
+        assert_eq!(
+            from_sysfs("Battery", "Full", "250").unwrap().percent,
+            Some(100)
+        );
+        assert_eq!(from_sysfs("Battery", "Unknown", "").unwrap().percent, None);
     }
 
     #[test]

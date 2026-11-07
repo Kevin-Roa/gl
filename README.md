@@ -44,6 +44,12 @@ Profile databases are encrypted with SQLCipher using a vendored OpenSSL, so the 
 
 No toolchain? Build plain, unencrypted SQLite for development with `cargo build -p gl-app --no-default-features` (also `cargo test -p gl-store --no-default-features`). The backend reports which one you have as the read-only setting `profile.encrypted`.
 
+### Packaging, updates and offline mode
+
+`.\scripts\package.ps1` builds the release exe (no console window, embedded icon) and writes `dist\gl-v<version>-windows-x86_64.zip` with a `.sha256`; add `-Installer` for a per-user MSI when WiX is installed. Tags (`v*`) run the same through `.github/workflows/release.yml`. Linux AppImage and macOS `.app` templates live in `packaging/`. Details in [docs/RELEASING.md](docs/RELEASING.md).
+
+"Check now" in Updates settings queries GitHub Releases for the repo in the `updates.repo` setting (default: Cargo `repository`), honors the `stable`/`beta` channel, and verifies staged downloads against the release's `.sha256`. gl never replaces its running exe. The `general.offline` setting turns off all network use (metadata, owned-games APIs, update checks, uncached art).
+
 ### Metadata proxy
 
 `services/gl-proxy` is a Cloudflare Worker. See its [README](services/gl-proxy/README.md). `npm install && npm test` in that folder runs the tests.
@@ -53,6 +59,7 @@ No toolchain? Build plain, unencrypted SQLite for development with `cargo build 
 - [Plan and requirements](docs/PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Contributing](docs/CONTRIBUTING.md)
+- [Releasing](docs/RELEASING.md)
 - [GPUI spike notes](docs/SPIKE-GPUI.md)
 
 ## License

@@ -216,15 +216,46 @@ pub fn parse_legendary_list(stdout: &str) -> Result<Vec<DiscoveredGame>> {
 }
 
 fn default_manifests_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .or_else(|| cfg!(windows).then(|| PathBuf::from(r"C:\ProgramData")))?;
+    let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
+    manifests_dir_for(crate::HostOs::current(), program_data.as_deref())
+}
+
+/// Epic Games Launcher manifest directory for `os`. Linux has no launcher (use legendary/Heroic).
+pub(crate) fn manifests_dir_for(os: crate::HostOs, program_data: Option<&Path>) -> Option<PathBuf> {
+    use crate::HostOs;
+    let base = match os {
+        HostOs::Windows => program_data
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData")),
+        HostOs::MacOs => PathBuf::from("/Users/Shared"),
+        HostOs::Linux => return None,
+    };
     Some(
         base.join("Epic")
             .join("EpicGamesLauncher")
             .join("Data")
             .join("Manifests"),
     )
+}
+
+/// Places a `legendary` binary may live besides PATH: Heroic's bundled copy (native and Flatpak) and pip --user.
+pub(crate) fn legendary_candidates(os: crate::HostOs, home: Option<&Path>) -> Vec<PathBuf> {
+    use crate::HostOs;
+    let Some(h) = home else {
+        return Vec::new();
+    };
+    match os {
+        HostOs::Windows => Vec::new(),
+        HostOs::MacOs => vec![
+            h.join("Library/Application Support/heroic/tools/legendary/legendary"),
+            h.join(".local/bin/legendary"),
+        ],
+        HostOs::Linux => vec![
+            h.join(".config/heroic/tools/legendary/legendary"),
+            h.join(".var/app/com.heroicgameslauncher.hgl/config/heroic/tools/legendary/legendary"),
+            h.join(".local/bin/legendary"),
+        ],
+    }
 }
 
 fn find_on_path(names: &[&str]) -> Option<PathBuf> {
@@ -268,7 +299,14 @@ impl EpicProvider {
         if let Some(p) = cfg.options.get("legendary_path").filter(|p| !p.is_empty()) {
             return PathBuf::from(p);
         }
-        find_on_path(&["legendary.exe", "legendary"]).unwrap_or_else(|| PathBuf::from("legendary"))
+        if let Some(p) = find_on_path(&["legendary.exe", "legendary"]) {
+            return p;
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        legendary_candidates(crate::HostOs::current(), home.as_deref())
+            .into_iter()
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("legendary"))
     }
 
     fn scan_manifest_dir(dir: &Path, out: &mut Vec<DiscoveredGame>) {
@@ -364,6 +402,24 @@ impl Provider for EpicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_dirs_per_os() {
+        use crate::HostOs;
+        let m = manifests_dir_for(HostOs::Windows, Some(Path::new(r"D:\PD"))).unwrap();
+        assert!(m.starts_with(r"D:\PD") && m.ends_with("Manifests"));
+        assert!(manifests_dir_for(HostOs::Windows, None).is_some());
+        assert!(manifests_dir_for(HostOs::Linux, Some(Path::new("/x"))).is_none());
+        assert!(
+            manifests_dir_for(HostOs::MacOs, None)
+                .unwrap()
+                .starts_with("/Users/Shared")
+        );
+        let home = Path::new("/home/u");
+        let l = legendary_candidates(HostOs::Linux, Some(home));
+        assert!(l.contains(&home.join(".config/heroic/tools/legendary/legendary")));
+        assert!(legendary_candidates(HostOs::Linux, None).is_empty());
+    }
     use std::sync::Mutex;
 
     struct Fake {

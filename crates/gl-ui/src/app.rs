@@ -1098,6 +1098,7 @@ impl Render for AppRoot {
         let t = self.theme(cx);
         let d = cx.global::<Prefs>().d;
         self.fx.borrow_mut().begin(t.accent_hi);
+        self.fx.borrow_mut().ring_w = (2.0 * t.scale).round();
         if d.display.focus_first() {
             self.fx.borrow_mut().visible = true;
         }
@@ -1255,7 +1256,7 @@ impl Render for AppRoot {
         }
         if let Some((msg, at)) = &self.toast {
             let age = at.elapsed().as_secs_f32();
-            let a = (1.0 - ((age - 2.2) / 0.4).clamp(0.0, 1.0)).min((age / 0.15).clamp(0.0, 1.0));
+            let a = if d.motion { (1.0 - ((age - 2.2) / 0.4).clamp(0.0, 1.0)).min((age / 0.15).clamp(0.0, 1.0)) } else { 1.0 };
             root = root.child(
                 div()
                     .absolute()
@@ -1377,7 +1378,7 @@ impl AppRoot {
                 let r = route.clone();
                 
                 button(SharedString::from(format!("tab-{i}")), label, BtnKind::Subtle, &t)
-                    .h(t.s(28.0))
+                    .h(t.target(28.0))
                     .text_color(if sel { t.text } else { t.dim })
                     .border_b_1()
                     .border_color(if sel { t.accent } else { transparent() })
@@ -1409,7 +1410,7 @@ impl AppRoot {
                     .mr(t.s(8.0))
                     .child(div().w(px(6.0)).h(px(6.0)).bg(t.ok))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(format!("Playing {title}"))))
-                    .child(button("top-stop", "Stop", BtnKind::Ghost, &t).h(t.s(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&rid, cx))))
+                    .child(button("top-stop", "Stop", BtnKind::Ghost, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&rid, cx))))
             }))
             .child(
                 button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
@@ -1447,6 +1448,14 @@ impl AppRoot {
 
     pub fn apply_debug_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.transition_ms = 0.0;
+        // `<page>-light` forces the light theme (screenshots and manual checks).
+        let page = match page.strip_suffix("-light") {
+            Some(base) => {
+                self.set_pref("theme.mode", Value::String("light".into()), cx);
+                base
+            }
+            None => page,
+        };
         match page {
             "library" | "library-list" | "library-detail" => {
                 self.lib.view = match page {
@@ -1462,9 +1471,11 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
+            "settings" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
+                    "settings-profiles" => Section::Profiles,
+                    "settings-general" => Section::General,
                     "settings-controller" => Section::Controller,
                     "settings-stores" => Section::Stores,
                     "settings-power" => Section::Power,
@@ -1482,6 +1493,14 @@ impl AppRoot {
                     self.lock(cx);
                     self.picker.sel = self.profiles.iter().position(|x| x.id == p.id).unwrap_or(0);
                     self.picker.pin_for = Some(p.id);
+                }
+            }
+            "pin-typed" => {
+                if let Some(p) = self.profiles.iter().find(|p| p.has_pin).cloned() {
+                    self.lock(cx);
+                    self.picker.sel = self.profiles.iter().position(|x| x.id == p.id).unwrap_or(0);
+                    self.picker.pin_for = Some(p.id);
+                    self.picker.pin.set("2468");
                 }
             }
             "palette" => {

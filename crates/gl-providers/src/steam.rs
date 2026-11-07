@@ -153,22 +153,44 @@ pub fn find_steam_root() -> Option<PathBuf> {
 }
 
 fn default_steam_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    if cfg!(windows) {
-        if let Some(p) = env("ProgramFiles(x86)") {
-            v.push(p.join("Steam"));
+    steam_path_candidates(
+        crate::HostOs::current(),
+        env("HOME").as_deref(),
+        env("ProgramFiles(x86)").as_deref(),
+    )
+}
+
+/// Default Steam install locations for `os` (pure; existence is checked by the caller).
+pub(crate) fn steam_path_candidates(
+    os: crate::HostOs,
+    home: Option<&Path>,
+    program_files_x86: Option<&Path>,
+) -> Vec<PathBuf> {
+    use crate::HostOs;
+    let mut v = Vec::new();
+    match os {
+        HostOs::Windows => {
+            if let Some(p) = program_files_x86 {
+                v.push(p.join("Steam"));
+            }
+            v.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
+            v.push(PathBuf::from(r"C:\Program Files\Steam"));
         }
-        v.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
-        v.push(PathBuf::from(r"C:\Program Files\Steam"));
-    } else if cfg!(target_os = "macos") {
-        if let Some(h) = env("HOME") {
-            v.push(h.join("Library/Application Support/Steam"));
+        HostOs::MacOs => {
+            if let Some(h) = home {
+                v.push(h.join("Library/Application Support/Steam"));
+            }
         }
-    } else if let Some(h) = env("HOME") {
-        v.push(h.join(".steam/steam"));
-        v.push(h.join(".local/share/Steam"));
-        v.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        HostOs::Linux => {
+            if let Some(h) = home {
+                v.push(h.join(".steam/steam"));
+                v.push(h.join(".local/share/Steam"));
+                v.push(h.join(".steam/root"));
+                v.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+                v.push(h.join("snap/steam/common/.local/share/Steam"));
+            }
+        }
     }
     v
 }
@@ -431,6 +453,25 @@ impl Provider for SteamProvider {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn steam_candidates_per_os() {
+        use crate::HostOs;
+        let home = Path::new("/home/u");
+        let linux = steam_path_candidates(HostOs::Linux, Some(home), None);
+        assert!(linux.contains(&home.join(".steam/steam")));
+        assert!(linux.contains(&home.join(".local/share/Steam")));
+        assert!(linux.contains(&home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")));
+        let mac = steam_path_candidates(HostOs::MacOs, Some(Path::new("/Users/u")), None);
+        assert_eq!(
+            mac,
+            vec![Path::new("/Users/u").join("Library/Application Support/Steam")]
+        );
+        assert!(steam_path_candidates(HostOs::Linux, None, None).is_empty());
+        let win = steam_path_candidates(HostOs::Windows, None, Some(Path::new(r"D:\PF")));
+        assert_eq!(win[0], Path::new(r"D:\PF").join("Steam"));
+        assert_eq!(win.len(), 3);
+    }
 
     struct Fake(u32);
     impl RunningAppReader for Fake {

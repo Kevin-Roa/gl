@@ -14,12 +14,13 @@ mod net;
 mod play;
 mod secrets;
 mod sync;
+mod update;
 mod util;
 
 use art::ArtState;
 use gl_core::{Error, Game, GameId, Profile, ProfileId, ProviderId, Result, Source, SourceId};
 use gl_launch::{OnPlay, Spawner, SystemSpawner, Timings};
-use gl_metadata::MetadataSource;
+use gl_metadata::{Http, MetadataSource};
 use gl_platform::AppDirs;
 use gl_providers::ProviderRegistry;
 use gl_store::{BlobStore, GameSort, HiddenFilter, KdfParams, KeyStore, OsKeyStore, ProfileDb, ProfileManager};
@@ -41,6 +42,7 @@ use std::{
 use util::{as_bool, default_hue, se};
 
 pub use play::RegistryProviders;
+pub use update::{Staged, UpdateCheck, UpdateInfo, Updater, Version};
 pub use secrets::{KeyringSecrets, MemorySecrets, SecretStore, is_secret_key};
 
 const BLOB_BUDGET: u64 = 256 * 1024 * 1024;
@@ -62,6 +64,8 @@ pub struct BackendConfig {
     pub kdf: Option<KdfParams>,
     /// Start a background sync after each unlock (unless the profile sets `stores.auto_sync` to false).
     pub auto_sync: bool,
+    /// Replaces the HTTP transport for update checks and downloads (tests).
+    pub http: Option<Arc<dyn Http>>,
 }
 
 impl Default for BackendConfig {
@@ -77,6 +81,7 @@ impl Default for BackendConfig {
             default_proxy_url: None,
             kdf: None,
             auto_sync: false,
+            http: None,
         }
     }
 }
@@ -106,6 +111,10 @@ impl Ctx {
         }
     }
 
+    pub fn offline(&self) -> bool {
+        self.setting("general.offline").and_then(|v| as_bool(&v)).unwrap_or(false)
+    }
+
     pub fn secret_name(&self, key: &str) -> String {
         format!("{}/{}", self.profile.id, key)
     }
@@ -113,6 +122,7 @@ impl Ctx {
 
 pub(crate) struct Inner {
     pub cfg: BackendConfig,
+    pub data_dir: PathBuf,
     pub secrets: Arc<dyn SecretStore>,
     pub mgr: ProfileManager,
     pub counter: AtomicU64,
@@ -125,12 +135,41 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// The readable result, plus the updater and release when one is available.
+    pub(crate) fn check_updates(&self) -> Result<(String, Option<(Updater, UpdateInfo)>)> {
+        let ctx = self.ctx();
+        if ctx.as_ref().is_some_and(|c| c.offline()) {
+            return Ok(("Offline mode is on, so gl did not check for updates. Turn it off in General settings.".into(), None));
+        }
+        let setting = ctx.as_ref().and_then(|c| c.setting_str("updates.repo")).filter(|s| !s.trim().is_empty());
+        let raw = setting.unwrap_or_else(|| update::default_repo().to_string());
+        if raw.trim().is_empty() {
+            return Ok(("Update checking is not set up: this build has no release repository. Set `updates.repo` to owner/name.".into(), None));
+        }
+        let repo = update::normalize_repo(&raw).ok_or_else(|| Error::Other(format!("`{raw}` is not a GitHub repository (use owner/name)")))?;
+        let channel = ctx.as_ref().and_then(|c| c.setting_str("updates.channel")).unwrap_or_default();
+        let prerelease_ok = matches!(channel.as_str(), "beta" | "prerelease" | "pre-release");
+        let http = self.cfg.http.clone().unwrap_or_else(update::UpdateHttp::shared);
+        let updater = Updater::new(http, repo, prerelease_ok);
+        let check = updater.check()?;
+        let msg = check.message();
+        Ok(match check {
+            UpdateCheck::Available(info) => (msg, Some((updater, info))),
+            UpdateCheck::UpToDate { .. } => (msg, None),
+        })
+    }
+
     pub fn bump(&self) {
         self.counter.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn ctx(&self) -> Option<Arc<Ctx>> {
         self.ctx.read().ok()?.clone()
+    }
+
+    /// `general.offline`: no metadata, owned-games API, update or uncached art traffic.
+    pub fn is_offline(&self) -> bool {
+        self.ctx().is_some_and(|c| c.offline())
     }
 }
 
@@ -145,12 +184,14 @@ impl RealBackend {
     }
 
     pub fn with_config(data_dir: impl Into<PathBuf>, cfg: BackendConfig) -> Result<Self> {
-        let mut mgr = ProfileManager::new(data_dir, cfg.keys.clone()).map_err(se)?;
+        let data_dir = data_dir.into();
+        let mut mgr = ProfileManager::new(data_dir.clone(), cfg.keys.clone()).map_err(se)?;
         if let Some(k) = cfg.kdf {
             mgr = mgr.with_kdf_params(k);
         }
         let inner = Inner {
             secrets: cfg.secrets.clone(),
+            data_dir,
             cfg,
             mgr,
             counter: AtomicU64::new(0),
@@ -169,6 +210,15 @@ impl RealBackend {
     /// Takes the pending playtime-limit reminder, if any. Poll this alongside `change_counter`.
     pub fn take_warning(&self) -> Option<String> {
         self.inner.warning.lock().unwrap().take()
+    }
+
+    /// Checks for an update, then downloads and stages it in `<data>/updates` (SHA-256 verified when the
+    /// release publishes a checksum). Never replaces the running executable; tells the user to restart.
+    pub fn stage_update(&self) -> Result<String> {
+        let (msg, found) = self.inner.check_updates()?;
+        let Some((updater, info)) = found else { return Ok(msg) };
+        let staged = updater.stage(&info, &self.inner.data_dir.join("updates"))?;
+        Ok(staged.message())
     }
 
     /// Whether a library sync is in progress.
@@ -350,7 +400,8 @@ impl Backend for RealBackend {
     }
 
     fn sync_status(&self) -> Option<String> {
-        self.inner.status.lock().unwrap().clone()
+        let s = self.inner.status.lock().unwrap().clone();
+        s.or_else(|| self.inner.is_offline().then(|| "Offline mode".to_string()))
     }
 
     fn list_games(&self, filter: &GameFilter) -> Vec<GameRow> {
@@ -699,7 +750,7 @@ impl Backend for RealBackend {
     }
 
     fn check_updates(&self) -> Result<String> {
-        Ok(format!("You're up to date (v{})", env!("CARGO_PKG_VERSION")))
+        self.inner.check_updates().map(|(m, _)| m)
     }
 }
 

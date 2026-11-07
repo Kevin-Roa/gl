@@ -20,6 +20,26 @@ pub use scanner::scan_for_executables;
 pub use steam::{RunningAppReader, SteamProvider};
 pub use xbox::{XBOX_ID, XboxProvider};
 
+/// Host operating system, injectable so per-OS default paths are testable from any host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostOs {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl HostOs {
+    pub(crate) fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 /// Strip control characters and bound length for strings that came from untrusted sources.
 pub(crate) fn sanitize_text(s: &str, max_chars: usize) -> String {
     let cleaned: String = s

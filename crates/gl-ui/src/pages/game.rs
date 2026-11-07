@@ -71,7 +71,7 @@ impl AppRoot {
                     .flex()
                     .items_center()
                     .gap(t.s(10.0))
-                    .child(button("g-back", "Back", BtnKind::Subtle, &t).h(t.s(22.0)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))))
+                    .child(button("g-back", "Back", BtnKind::Subtle, &t).h(t.target(22.0)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))))
                     .child(eyebrow(&d.game.genres.join(" / "), &t)),
             )
             .child(div().text_size(t.s(42.0)).font_weight(FontWeight::BOLD).line_height(t.s(46.0)).child(SharedString::from(d.game.title.clone())))
@@ -216,7 +216,7 @@ impl AppRoot {
                             .child(div().flex().items_center().gap(t.s(8.0)).child(div().text_size(t.s(14.0)).child(provider_label(&s.provider.0))).child(tag(if installed { "Installed" } else { "Not installed" }, &t)))
                             .child(
                                 button(SharedString::from(format!("src-play-{i}")), "Launch", if installed && !this_running { BtnKind::Ghost } else { BtnKind::Subtle }, &t)
-                                    .h(t.s(24.0))
+                                    .h(t.target(24.0))
                                     .disabled(!installed || this_running)
                                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                         let _ = &sid;

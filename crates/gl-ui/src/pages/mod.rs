@@ -20,30 +20,12 @@ use crate::{
     style::{FONT_MONO, Theme, rgb_hsla},
 };
 
-pub fn provider_code(p: &str) -> &'static str {
-    match p {
-        "steam" => "ST",
-        "epic" => "EP",
-        "xbox" => "XB",
-        "itch" => "IT",
-        "gog" => "GG",
-        "emu" => "EM",
-        "manual" => "MN",
-        _ => "??",
-    }
+pub fn provider_code(p: &str) -> String {
+    crate::stores::store_code(p).into_owned()
 }
 
-pub fn provider_label(p: &str) -> &'static str {
-    match p {
-        "steam" => "Steam",
-        "epic" => "Epic",
-        "xbox" => "Xbox",
-        "itch" => "itch.io",
-        "gog" => "GOG",
-        "emu" => "Emulator",
-        "manual" => "Manual",
-        _ => "Other",
-    }
+pub fn provider_label(p: &str) -> String {
+    crate::stores::store_name(p).into_owned()
 }
 
 impl AppRoot {

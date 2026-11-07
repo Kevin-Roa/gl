@@ -82,6 +82,8 @@ pub struct FocusFrame {
     /// Focus ring shown (always in handheld/TV; after keyboard or pad input on desktop).
     pub visible: bool,
     pub ring: Option<Hsla>,
+    /// Ring thickness in logical px (thicker on TV and handheld).
+    pub ring_w: f32,
     pub scrollers: Vec<ScrollHandle>,
 }
 
@@ -149,7 +151,7 @@ pub fn tracker(key: &str, kind: NodeKind, pref: Option<&'static str>, handle: Op
                         bounds,
                         corner_radii: Default::default(),
                         background: transparent_black().into(),
-                        border_widths: px(2.0).into(),
+                        border_widths: px(f.ring_w.max(2.0)).into(),
                         border_color: c,
                         border_style: BorderStyle::Solid,
                     });

@@ -67,6 +67,18 @@ impl GogRegistryReader for SystemGogRegistry {
     }
 }
 
+/// Default Galaxy database location for `os` (Galaxy does not exist on Linux).
+pub(crate) fn galaxy_db_for(os: crate::HostOs, program_data: Option<&Path>) -> Option<PathBuf> {
+    use crate::HostOs;
+    match os {
+        HostOs::Windows => program_data.map(|p| p.join(r"GOG.com\Galaxy\storage\galaxy-2.0.db")),
+        HostOs::MacOs => Some(PathBuf::from(
+            "/Users/Shared/GOG.com/Galaxy/Storage/galaxy-2.0.db",
+        )),
+        HostOs::Linux => None,
+    }
+}
+
 pub fn galaxy_uri(game_id: &str) -> String {
     format!("goggalaxy://openGameView/{game_id}")
 }
@@ -282,11 +294,10 @@ impl Default for GogProvider {
 
 impl GogProvider {
     pub fn new() -> Self {
-        let db = std::env::var_os("ProgramData")
-            .map(|p| PathBuf::from(p).join(r"GOG.com\Galaxy\storage\galaxy-2.0.db"));
+        let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
         Self {
             registry: Box::new(SystemGogRegistry),
-            galaxy_db: db.filter(|_| cfg!(windows)),
+            galaxy_db: galaxy_db_for(crate::HostOs::current(), program_data.as_deref()),
         }
     }
 
@@ -397,6 +408,16 @@ impl Provider for GogProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn galaxy_db_per_os() {
+        use crate::HostOs;
+        let w = galaxy_db_for(HostOs::Windows, Some(Path::new(r"C:\PD"))).unwrap();
+        assert!(w.ends_with("galaxy-2.0.db"));
+        assert!(galaxy_db_for(HostOs::Windows, None).is_none());
+        assert!(galaxy_db_for(HostOs::Linux, Some(Path::new("/x"))).is_none());
+        assert!(galaxy_db_for(HostOs::MacOs, None).is_some());
+    }
 
     struct FakeReg(Vec<GogRegistryEntry>);
     impl GogRegistryReader for FakeReg {

@@ -19,6 +19,15 @@ use crate::{
     style::{FONT_MONO, Theme, rgb_hsla},
 };
 
+/// Text and health flag for the `profile.encrypted` setting reported by the backend.
+pub fn encryption_status(v: Option<&Value>) -> (&'static str, bool) {
+    match v.and_then(Value::as_bool) {
+        Some(true) => ("Encrypted at rest (SQLCipher)", true),
+        Some(false) => ("Not encrypted (plain SQLite build)", false),
+        None => ("Encryption status unknown", false),
+    }
+}
+
 impl AppRoot {
     pub fn settings_nav(&mut self, nav: Nav, _window: &mut Window, cx: &mut Context<Self>) {
         let ix = Section::ALL.iter().position(|s| *s == self.settings.section).unwrap_or(0);
@@ -123,12 +132,12 @@ impl AppRoot {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(t.s(28.0))
+                    .h(t.target(28.0))
                     .px(t.s(8.0))
                     .border_1()
                     .border_color(t.border)
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).overflow_hidden().whitespace_nowrap().child(SharedString::from(f.clone())))
-                    .child(button(SharedString::from(format!("rm-folder-{i}")), "Remove", BtnKind::Subtle, &t).h(t.s(22.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .child(button(SharedString::from(format!("rm-folder-{i}")), "Remove", BtnKind::Subtle, &t).h(t.target(22.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let mut v = this.folders(cx);
                         v.retain(|x| x != &fc);
                         this.set_pref("library.folders", json!(v), cx);
@@ -378,13 +387,14 @@ impl AppRoot {
                     .border_b_1()
                     .border_color(t.border)
                     .child(div().w(t.s(8.0)).h(t.s(8.0)).bg(if connected { t.ok } else { t.faint }))
+                    .child(crate::stores::store_icon(&a.provider, 28.0, &t))
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
                             .gap(t.s(2.0))
-                            .child(div().text_size(t.s(14.0)).child(SharedString::from(a.name.clone())))
+                            .child(div().text_size(t.s(14.0)).child(SharedString::from(if a.name.is_empty() { crate::stores::store_name(&a.provider).into_owned() } else { a.name.clone() })))
                             .child(div().text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(if connected {
                                 format!("{}  /  {} games", a.account.clone().unwrap_or_default(), a.games)
                             } else if a.note.is_empty() {
@@ -432,7 +442,7 @@ impl AppRoot {
                     .child(tag(if p.has_pin { "PIN" } else { "No PIN" }, &t))
                     .child(
                         button(SharedString::from(format!("del-{}", p.id)), "Delete", BtnKind::Danger, &t)
-                            .h(t.s(24.0))
+                            .h(t.target(24.0))
                             .disabled(count <= 1 || is_active)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 match this.backend.delete_profile(&pid) {
@@ -444,9 +454,34 @@ impl AppRoot {
                     .into_any_element()
             })
             .collect();
+        let (enc_label, enc_ok) = encryption_status(self.backend.setting_get("profile.encrypted").as_ref());
+        let active_profile = self.profile.clone();
+        let pin_line = match &active_profile {
+            Some(p) if p.has_pin => format!("PIN set for {}", p.name),
+            Some(p) => format!("No PIN for {}", p.name),
+            None => "No active profile".to_string(),
+        };
+        let status = div()
+            .py(t.s(12.0))
+            .px(t.s(14.0))
+            .flex()
+            .flex_col()
+            .gap(t.s(6.0))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.s(10.0))
+                    .child(div().w(t.s(8.0)).h(t.s(8.0)).bg(if enc_ok { t.ok } else { t.danger }))
+                    .child(div().text_size(t.s(14.0)).child(enc_label)),
+            )
+            .child(div().pl(t.s(18.0)).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(pin_line)));
         div()
             .flex()
             .flex_col()
+            .child(status)
             .children(list)
             .child(
                 div()
@@ -466,7 +501,7 @@ impl AppRoot {
                     ))))
                     .child(button("add-profile", "Create profile", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_profile(cx)))),
             )
-            .child(div().px(t.s(14.0)).pb(t.s(8.0)).text_size(t.s(11.5)).text_color(t.faint).child("Profiles are encrypted separately. PIN setup arrives with gl-store."))
+            .child(div().px(t.s(14.0)).pb(t.s(8.0)).text_size(t.s(11.5)).text_color(t.faint).child("Each profile has its own database and key. A PIN derives the key; without one the key lives in the OS keychain."))
             .into_any_element()
     }
 
@@ -642,6 +677,37 @@ impl AppRoot {
                     )),
                 ])
             }
+            Preview::Offline => {
+                let off = self.prefs(cx).bool("general.offline");
+                let line = |on: bool, text: &str| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.s(8.0))
+                        .child(div().w(t.s(8.0)).h(t.s(8.0)).bg(if on { t.ok } else { t.faint }))
+                        .child(div().text_size(t.s(12.5)).text_color(if on { t.text } else { t.dim }).child(SharedString::from(text.to_string())))
+                        .into_any_element()
+                };
+                col(vec![
+                    div()
+                        .p(t.s(14.0))
+                        .bg(t.surface_hsla())
+                        .border_1()
+                        .border_color(if off { t.accent } else { t.border })
+                        .flex()
+                        .flex_col()
+                        .gap(t.s(8.0))
+                        .child(div().text_size(t.s(15.0)).child(if off { "Offline: network is off" } else { "Online: network allowed" }))
+                        .child(line(true, "Library, cached covers and hero art"))
+                        .child(line(true, "Local folder scans and launching"))
+                        .child(line(true, "Playtime tracking"))
+                        .child(line(!off, "Metadata and art downloads"))
+                        .child(line(!off, "Store account sync"))
+                        .child(line(!off, "Update checks"))
+                        .into_any_element(),
+                    note("Items with a grey dot are paused while offline.".to_string()),
+                ])
+            }
             Preview::TvSafe => {
                 let inset = if d.display == crate::style::DisplayMode::Tv { d.tv_safe } else { self.prefs(cx).num("display.tv_safe") as f32 };
                 let (w, h) = (pw, pw * 9.0 / 16.0);
@@ -714,4 +780,16 @@ impl AppRoot {
 #[allow(dead_code)]
 fn _d(_: Dv) -> AnyElement {
     hairline(&Theme::new(&crate::style::Prefs::new(Default::default()).d, 0.0, 0.0))
+}
+
+#[cfg(test)]
+mod enc_tests {
+    use super::*;
+
+    #[test]
+    fn encryption_labels() {
+        assert_eq!(encryption_status(Some(&json!(true))), ("Encrypted at rest (SQLCipher)", true));
+        assert!(!encryption_status(Some(&json!(false))).1);
+        assert_eq!(encryption_status(None).0, "Encryption status unknown");
+    }
 }

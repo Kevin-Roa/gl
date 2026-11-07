@@ -54,6 +54,7 @@ fn config(missing_steam: PathBuf, keys: Arc<MemoryKeyStore>) -> BackendConfig {
         default_proxy_url: None,
         kdf: Some(KdfParams::insecure_fast()),
         auto_sync: false,
+        http: None,
     }
 }
 

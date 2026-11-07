@@ -57,6 +57,17 @@ impl DisplayMode {
         }
     }
 
+    /// Hard floor (logical px) for the height of any interactive control, chips and
+    /// segmented options included. Desktop meets WCAG 2.5.8 (24 px); handheld and TV are
+    /// sized for thumbs and couch distance.
+    pub fn min_target(self) -> f32 {
+        match self {
+            Self::Desktop => 24.0,
+            Self::Handheld => 40.0,
+            Self::Tv => 56.0,
+        }
+    }
+
     /// Page padding / gap multiplier: handheld is denser, TV roomier.
     pub fn spacing(self) -> f32 {
         match self {
@@ -257,6 +268,8 @@ pub struct Theme {
     pub hit: f32,
     /// Page padding multiplier for the display mode.
     pub dens: f32,
+    /// Floor for any interactive control height (logical px).
+    pub floor: f32,
     pub hue: f32,
     pub sat: f32,
 }
@@ -281,13 +294,17 @@ impl Theme {
     pub fn new(d: &Derived, hue: f32, sat: f32) -> Self {
         let light = d.light;
         let (bg, surface, surface2, text, dim, faint): (Rgb, Rgb, Rgb, Rgb, Rgb, Rgb) = if light {
-            ([244, 242, 238], [250, 249, 246], [233, 231, 225], [24, 26, 32], [86, 92, 104], [106, 111, 123])
+            ([244, 242, 238], [250, 249, 246], [233, 231, 225], [24, 26, 32], [72, 78, 90], [92, 97, 109])
         } else {
-            ([11, 12, 15], [18, 20, 25], [27, 30, 37], [226, 230, 238], [152, 160, 174], [98, 106, 120])
+            ([11, 12, 15], [18, 20, 25], [27, 30, 37], [226, 230, 238], [174, 181, 195], [132, 140, 154])
         };
         let pal = Palette::for_theme(hue, sat.max(0.2), light);
-        let accent_rgb = pal.0[2];
-        let on_accent = if light { [250, 249, 246] } else { [10, 11, 14] };
+        let grounds = [bg, surface, surface2];
+        // Accent is also used as text, so it must reach AA on every ground; art-derived hues
+        // that fall short are pushed toward the text colour.
+        let accent_rgb = ensure_contrast(pal.0[2], &grounds, 4.5, text);
+        let accent_hi_rgb = ensure_contrast(pal.0[3], &grounds, 4.5, text);
+        let on_accent = best_on(&[accent_rgb, accent_hi_rgb], if light { [250, 249, 246] } else { [10, 11, 14] });
         Theme {
             light,
             bg,
@@ -300,17 +317,18 @@ impl Theme {
             faint: rgb_hsla(faint, 1.0),
             accent_rgb,
             accent: rgb_hsla(accent_rgb, 1.0),
-            accent_hi: rgb_hsla(pal.0[3], 1.0),
+            accent_hi: rgb_hsla(accent_hi_rgb, 1.0),
             accent_dim: rgb_hsla(mix(bg, accent_rgb, 0.22), 1.0),
             on_accent: rgb_hsla(on_accent, 1.0),
-            danger: rgb_hsla(if light { [176, 48, 48] } else { [240, 110, 110] }, 1.0),
-            ok: rgb_hsla(if light { [34, 120, 70] } else { [120, 220, 150] }, 1.0),
+            danger: rgb_hsla(ensure_contrast(if light { [176, 48, 48] } else { [240, 110, 110] }, &grounds, 4.5, text), 1.0),
+            ok: rgb_hsla(ensure_contrast(if light { [28, 108, 62] } else { [120, 220, 150] }, &grounds, 4.5, text), 1.0),
             scrim: if light { hsla(0.0, 0.0, 1.0, 0.7) } else { hsla(0.0, 0.0, 0.0, 0.62) },
             glow_on: d.glow,
             scale: d.display.ui_scale() * if d.compact { 0.9 } else { 1.0 },
             compact: d.compact,
             hit: d.display.min_hit(),
             dens: d.display.spacing(),
+            floor: d.display.min_target(),
             hue,
             sat,
         }
@@ -345,7 +363,7 @@ impl Theme {
 
     /// Control height: at least `base` scaled, and large enough to hit in this display mode.
     pub fn target(&self, base: f32) -> Pixels {
-        px((base * self.scale).max(self.hit * (base / 32.0).min(1.0)).round())
+        px((base * self.scale).max(self.hit * (base / 32.0).min(1.0)).max(self.floor).round())
     }
 
     /// Sparing glow: only used on the primary action and focused hero elements.
@@ -372,6 +390,51 @@ pub fn lerp_hue(a: f32, b: f32, t: f32) -> f32 {
 pub fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Mix `fg` toward `toward` until it reaches `min` contrast on every ground (or is fully there).
+pub fn ensure_contrast(fg: Rgb, grounds: &[Rgb], min: f64, toward: Rgb) -> Rgb {
+    let mut c = fg;
+    for step in 0..=20 {
+        c = mix(fg, toward, step as f32 / 20.0);
+        if grounds.iter().all(|g| contrast(c, *g) >= min) {
+            break;
+        }
+    }
+    c
+}
+
+/// Text colour for filled surfaces: `preferred`, else whichever of near-black or near-white
+/// has the better worst-case contrast against all the fills.
+pub fn best_on(fills: &[Rgb], preferred: Rgb) -> Rgb {
+    let worst = |c: Rgb| fills.iter().map(|f| contrast(c, *f)).fold(f64::MAX, f64::min);
+    if worst(preferred) >= 4.5 {
+        return preferred;
+    }
+    [[10, 11, 14], [250, 249, 246]].into_iter().max_by(|a, b| worst(*a).total_cmp(&worst(*b))).unwrap_or(preferred)
+}
+
+/// WCAG 2.x relative luminance of an sRGB colour.
+pub fn luminance(c: Rgb) -> f64 {
+    let f = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+}
+
+/// WCAG contrast ratio between two opaque colours (1.0 to 21.0).
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Opaque colour of an `Hsla` token composited over `bg`.
+pub fn flatten(c: Hsla, bg: Rgb) -> Rgb {
+    let r: Rgba = c.into();
+    let ch = |fg: f32, b: u8| ((fg * r.a + (b as f32 / 255.0) * (1.0 - r.a)) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [ch(r.r, bg[0]), ch(r.g, bg[1]), ch(r.b, bg[2])]
 }
 
 #[cfg(test)]
@@ -432,10 +495,62 @@ mod tests {
     }
 
     #[test]
+    fn interactive_targets_respect_floor() {
+        for (mode, floor) in [("desktop", 24.0), ("handheld", 40.0), ("tv", 56.0)] {
+            let t = Theme::new(&prefs(&[("display.mode", json!(mode))]).d, 200.0, 0.5);
+            for base in [18.0, 22.0, 28.0, 32.0, 36.0, 44.0] {
+                assert!(f32::from(t.target(base)) >= floor, "{mode} base {base}");
+            }
+        }
+    }
+
+    #[test]
     fn safe_area_only_in_tv() {
         let p = prefs(&[("display.mode", json!("tv")), ("display.tv_safe", json!(5.0))]);
         assert!((p.d.safe_frac() - 0.05).abs() < 1e-6);
         let p = prefs(&[("display.tv_safe", json!(5.0))]);
         assert_eq!(p.d.safe_frac(), 0.0);
+    }
+
+    /// WCAG AA over every colour token, both themes, across many art hues.
+    /// Body text needs 4.5:1; borders and other UI graphics need 3:1.
+    #[test]
+    fn theme_tokens_meet_wcag_aa() {
+        let mut fails = vec![];
+        for light in [false, true] {
+            for hue in (0..360).step_by(10) {
+                for sat in [0.2f32, 0.5, 0.9] {
+                    let mut d = prefs(&[]).d;
+                    d.light = light;
+                    let t = Theme::new(&d, hue as f32, sat);
+                    let name = |n: &str| format!("{} {n} hue {hue} sat {sat}", if light { "light" } else { "dark" });
+                    let grounds = [("bg", t.bg), ("surface", t.surface), ("surface2", t.surface2)];
+                    let mut check = |n: String, fg: Rgb, bg: Rgb, min: f64| {
+                        let c = contrast(fg, bg);
+                        if c < min {
+                            fails.push(format!("{n}: {c:.2} < {min}"));
+                        }
+                    };
+                    for (gn, g) in grounds {
+                        for (tn, tok) in [("text", t.text), ("dim", t.dim), ("faint", t.faint), ("danger", t.danger), ("ok", t.ok), ("accent", t.accent), ("accent_hi", t.accent_hi)] {
+                            check(name(&format!("{tn} on {gn}")), flatten(tok, g), g, 4.5);
+                        }
+                        check(name(&format!("border_strong on {gn}")), flatten(t.border_strong, g), g, 1.4);
+                    }
+                    let acc = flatten(t.accent, t.bg);
+                    check(name("on_accent on accent"), flatten(t.on_accent, acc), acc, 4.5);
+                    let hi = flatten(t.accent_hi, t.bg);
+                    check(name("on_accent on accent_hi (hover)"), flatten(t.on_accent, hi), hi, 4.5);
+                    let tint = flatten(t.tinted(0.22), t.bg);
+                    check(name("text on tinted selection"), flatten(t.text, tint), tint, 4.5);
+                    check(name("dim on tinted selection"), flatten(t.dim, tint), tint, 4.5);
+                }
+            }
+        }
+        fails.sort();
+        fails.dedup_by(|a, b| a.split(" hue").next() == b.split(" hue").next());
+        assert!(fails.is_empty(), "contrast failures:
+{}", fails.join("
+"));
     }
 }

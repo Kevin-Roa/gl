@@ -70,6 +70,7 @@ pub enum Preview {
     Power,
     Controller,
     LibraryView,
+    Offline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +125,7 @@ pub static DEFS: &[Def] = &[
     d("general.on_play", Sec::General, "When a game starts", "Global default; each game can override it.", Choice(&[("stay", "Stay open"), ("minimize", "Minimize"), ("close", "Close gl")]), S("stay"), P::None, "launch minimize close behavior"),
     d("general.confirm_stop", Sec::General, "Confirm before stopping a game", "Stop sends a graceful close first, then force-kills after a timeout.", Toggle, B(true), P::None, "stop kill confirm"),
     d("general.playtime_limit", Sec::General, "Playtime reminder", "Warning only, never blocks. Hours per day, 0 is off.", Range { min: 0.0, max: 8.0, step: 1.0, unit: " h" }, N(0.0), P::None, "limit warning time"),
+    d("general.offline", Sec::General, "Offline mode", "Never touches the network: no metadata or art fetches, no store API calls, no update checks. Local scans, cached art and launching keep working. Turn off to resume syncing.", Toggle, B(false), P::Offline, "network internet airplane disconnected metadata sync updates"),
     d("library.folders", Sec::Library, "Scan folders", "Extra folders to scan for installed games.", Kind::Folders, S(""), P::None, "folders directories scan paths"),
     d("library.view", Sec::Library, "Default view", "Grid, list or detail.", Choice(&[("grid", "Grid"), ("list", "List"), ("detail", "Detail")]), S("grid"), P::LibraryView, "grid list detail layout"),
     d("library.sort", Sec::Library, "Default sort", "", Choice(&[("title", "Title"), ("last_played", "Last played"), ("playtime", "Playtime"), ("rating", "Rating"), ("year", "Year")]), S("title"), P::None, "order"),
@@ -233,6 +235,9 @@ mod tests {
         }
         assert!(find_def("search.exclude_hidden").is_some_and(|d| matches!(d.default, Dv::B(true))));
         assert!(find_def("power.battery_saver").is_some());
+        let off = find_def("general.offline").expect("offline setting");
+        assert!(matches!((off.kind, off.default, off.preview), (Kind::Toggle, Dv::B(false), Preview::Offline)));
+        assert!(off.help.len() > 40, "needs explanatory text");
     }
 
     #[test]

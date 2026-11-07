@@ -1,0 +1,126 @@
+//! Store presentation data: display name, two-letter code and initial per provider id.
+//!
+//! Data-driven: add a row to [`STORES`] for a new provider. Unknown ids fall back to a
+//! label and code derived from the id itself, so a new provider never shows "??".
+
+use std::borrow::Cow;
+
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+
+use crate::style::{FONT_MONO, Theme, rgb_hsla};
+
+#[derive(Clone, Copy, Debug)]
+pub struct StoreInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Two-letter code shown on cover chips.
+    pub code: &'static str,
+    /// Initial(s) shown in the icon tile.
+    pub init: &'static str,
+}
+
+/// Every provider id in gl-providers (plus a few planned stores), in display order.
+pub static STORES: &[StoreInfo] = &[
+    StoreInfo { id: "steam", name: "Steam", code: "ST", init: "S" },
+    StoreInfo { id: "itch", name: "itch.io", code: "IT", init: "i" },
+    StoreInfo { id: "xbox", name: "Xbox", code: "XB", init: "X" },
+    StoreInfo { id: "gog", name: "GOG", code: "GG", init: "G" },
+    StoreInfo { id: "epic", name: "Epic Games", code: "EP", init: "E" },
+    StoreInfo { id: "ea", name: "EA app", code: "EA", init: "EA" },
+    StoreInfo { id: "ubisoft", name: "Ubisoft Connect", code: "UB", init: "U" },
+    StoreInfo { id: "battlenet", name: "Battle.net", code: "BN", init: "B" },
+    StoreInfo { id: "amazon", name: "Amazon Games", code: "AM", init: "A" },
+    StoreInfo { id: "manual", name: "Manual", code: "MN", init: "M" },
+    StoreInfo { id: "emu", name: "Emulators", code: "EM", init: "Em" },
+];
+
+pub fn store_info(id: &str) -> Option<&'static StoreInfo> {
+    STORES.iter().find(|s| s.id.eq_ignore_ascii_case(id))
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// Display name. Unknown ids show the id capitalised ("Other" for an empty id).
+pub fn store_name(id: &str) -> Cow<'static, str> {
+    match store_info(id) {
+        Some(s) => Cow::Borrowed(s.name),
+        None if id.is_empty() => Cow::Borrowed("Other"),
+        None => Cow::Owned(capitalize(id)),
+    }
+}
+
+/// Short code: the table value, else the first two letters or digits of the id, uppercased.
+pub fn store_code(id: &str) -> Cow<'static, str> {
+    match store_info(id) {
+        Some(s) => Cow::Borrowed(s.code),
+        None => {
+            let c: String = id.chars().filter(|c| c.is_alphanumeric()).take(2).flat_map(char::to_uppercase).collect();
+            if c.is_empty() { Cow::Borrowed("??") } else { Cow::Owned(c) }
+        }
+    }
+}
+
+pub fn store_initial(id: &str) -> Cow<'static, str> {
+    match store_info(id) {
+        Some(s) => Cow::Borrowed(s.init),
+        None => Cow::Owned(id.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())),
+    }
+}
+
+/// Square icon tile with the store initial (placeholder until brand logos are supplied).
+pub fn store_icon(id: &str, size: f32, t: &Theme) -> AnyElement {
+    div()
+        .w(t.s(size))
+        .h(t.s(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(t.surface2_hsla())
+        .border_1()
+        .border_color(t.border_strong)
+        .text_color(rgb_hsla(t.accent_rgb, 1.0))
+        .font_family(FONT_MONO)
+        .font_weight(FontWeight::BOLD)
+        .text_size(t.s(size * 0.42))
+        .child(SharedString::from(store_initial(id).into_owned()))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_provider_id_has_an_entry() {
+        for id in ["steam", "epic", "gog", "itch", "xbox", "emu", "manual"] {
+            assert!(store_info(id).is_some(), "{id}");
+        }
+        assert_eq!(store_code("steam"), "ST");
+        assert_eq!(store_name("epic"), "Epic Games");
+        assert_eq!(store_name("gog"), "GOG");
+    }
+
+    #[test]
+    fn unknown_ids_fall_back_gracefully() {
+        assert_eq!(store_name("humble"), "Humble");
+        assert_eq!(store_code("humble"), "HU");
+        assert_eq!(store_initial("humble"), "H");
+        assert_eq!(store_name(""), "Other");
+        assert_eq!(store_code(""), "??");
+    }
+
+    #[test]
+    fn codes_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for s in STORES {
+            assert!(seen.insert(s.code), "{}", s.code);
+        }
+    }
+}

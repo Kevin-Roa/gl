@@ -624,6 +624,7 @@ mod tests {
         let c = ctx(Page::Home, false, true);
         let ids = |q: &str, i: &mut PaletteIndex| search(i, q, &c, 50).into_iter().map(|h| h.id).collect::<Vec<_>>();
         assert!(ids("library", &mut i).contains(&"nav.library".to_string()));
+        assert!(ids("offline", &mut i).contains(&"pref.general.offline.0".to_string()));
         assert!(ids("sync", &mut i).contains(&"sync.run".to_string()));
         assert!(ids("switch profile", &mut i).contains(&"profile.switch".to_string()));
         assert!(ids("particles", &mut i).iter().any(|id| id.starts_with("pref.theme.particles")));

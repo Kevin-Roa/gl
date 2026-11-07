@@ -176,7 +176,10 @@ fn load(inner: &Inner, ctx: &Ctx, id: &GameId, kind: ArtKind) -> Option<ArtImage
         }
         let _ = ctx.blobs.lock().ok()?.remove(&blob_key);
     }
-    // Network (offline-tolerant: every failure just yields None).
+    // Network (offline-tolerant: every failure just yields None). Offline mode serves the cache only.
+    if ctx.offline() {
+        return None;
+    }
     let net = inner.net(ctx);
     let mut urls: Vec<String> = Vec::new();
     if net.has_meta

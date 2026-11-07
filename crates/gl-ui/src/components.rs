@@ -132,7 +132,7 @@ pub fn toggle(
 ) -> Switch {
     let t = *t;
     let w = t.s(36.0);
-    let h = t.s(18.0);
+    let h = t.s(18.0).max(px((t.floor * 0.6).round()));
     let thumb = h - px(6.0);
     let id: ElementId = id.into();
     let key = id.to_string();
@@ -199,7 +199,7 @@ pub fn slider(state: &gpui::Entity<SliderState>, t: &Theme, width: f32, cx: &App
     let pct = st.percentage().end.clamp(0.0, 1.0);
     Slider::new(state)
         .w(px(width))
-        .h(t.s(22.0))
+        .h(t.target(22.0))
         .child(
             SliderTrack::new(state).w_full().h_full().flex().items_center().cursor_pointer().child(
                 SliderIndicator::new(state)

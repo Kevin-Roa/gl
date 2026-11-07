@@ -45,7 +45,7 @@ impl AppRoot {
                 .flex()
                 .items_center()
                 .gap(t.s(10.0))
-                .h(t.s(26.0))
+                .h(t.target(26.0))
                 .child(div().w(t.s(150.0)).flex_none().overflow_hidden().whitespace_nowrap().child(SharedString::from(label.clone())))
                 .child(
                     div()

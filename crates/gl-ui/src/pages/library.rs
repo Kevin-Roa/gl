@@ -231,7 +231,7 @@ impl AppRoot {
             .children(providers.iter().map(|(id, name)| {
                 let active = f.providers.contains(id);
                 let pid = id.clone();
-                chip(SharedString::from(format!("fp-{id}")), SharedString::from(name.clone()), active, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                chip(SharedString::from(format!("fp-{id}")), SharedString::from(crate::stores::store_info(id).map(|s| s.name.to_string()).unwrap_or_else(|| name.clone())), active, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(p) = this.lib.filter.providers.iter().position(|x| x == &pid) {
                         this.lib.filter.providers.remove(p);
                     } else {
@@ -276,7 +276,7 @@ impl AppRoot {
                     }))
                     .child(
                         button("f-dir", if f.descending { "Reversed" } else { "Natural" }, BtnKind::Ghost, &t)
-                            .h(t.s(28.0))
+                            .h(t.target(28.0))
                             .on_click(move |_, _, cx| {
                                 h3.update(cx, |this, cx| {
                                     this.lib.filter.descending = !this.lib.filter.descending;

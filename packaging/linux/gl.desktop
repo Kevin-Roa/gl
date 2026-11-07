@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=gl
+GenericName=Game Launcher
+Comment=Local-first game hub
+Exec=gl
+Icon=gl
+Terminal=false
+Categories=Game;
+StartupWMClass=gl

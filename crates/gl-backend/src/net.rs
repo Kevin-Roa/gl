@@ -30,6 +30,21 @@ impl MetadataSource for Dyn {
     }
 }
 
+/// `general.offline`: nothing leaves the machine.
+struct Offline;
+
+impl MetadataSource for Offline {
+    fn lookup(&self, q: &[LookupQuery]) -> Result<Vec<Option<GameMetadata>>> {
+        Ok(vec![None; q.len()])
+    }
+    fn art(&self, _igdb_id: u64) -> Result<ArtOptions> {
+        Ok(ArtOptions::default())
+    }
+    fn fetch_image(&self, _url: &str) -> Result<Vec<u8>> {
+        Err(Error::Io("offline mode".into()))
+    }
+}
+
 /// No metadata service configured: provider-supplied image URLs only.
 struct HttpImages(Arc<dyn Http>);
 
@@ -51,6 +66,10 @@ impl MetadataSource for HttpImages {
 impl Inner {
     /// The network sources for the profile, rebuilt when the relevant settings change.
     pub(crate) fn net(&self, ctx: &Ctx) -> Arc<Net> {
+        if ctx.offline() {
+            let off: Arc<dyn MetadataSource> = Arc::new(Offline);
+            return Arc::new(Net { meta: off.clone(), raw: off, has_meta: false });
+        }
         if let Some(o) = &self.cfg.metadata {
             return Arc::new(Net { meta: o.clone(), raw: o.clone(), has_meta: true });
         }

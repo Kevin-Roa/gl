@@ -12,5 +12,6 @@ pub mod pages;
 pub mod palette;
 pub mod particles;
 pub mod schema;
+pub mod stores;
 pub mod style;
 pub use gpui_kit;

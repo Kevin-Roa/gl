@@ -34,6 +34,10 @@ impl Inner {
 
     fn scan_and_merge(&self, ctx: &Arc<Ctx>, notes: &mut Vec<String>) {
         let depth = ctx.setting("library.scan_depth").and_then(|v| as_f64(&v)).map(|d| d as usize).unwrap_or(3);
+        let offline = ctx.offline();
+        if offline {
+            notes.push("Offline mode: owned-game lists and metadata were skipped".into());
+        }
         let mut batches: Vec<DiscoveredBatch> = Vec::new();
         let mut scanned_ok: HashSet<ProviderId> = HashSet::new();
 
@@ -84,7 +88,8 @@ impl Inner {
                     Vec::new()
                 }
             };
-            if let Some(cfg) = self.provider_config(ctx, &pid) {
+            let cfg = if offline { None } else { self.provider_config(ctx, &pid) };
+            if let Some(cfg) = cfg {
                 match p.list_owned(&cfg) {
                     Ok(owned) => items = combine(items, owned),
                     Err(gl_core::Error::Unsupported(_)) => {}

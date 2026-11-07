@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WiX v4 definition of the gl per-user installer (no admin rights, installs to %LOCALAPPDATA%\Programs\gl).
+  Build (scripts\package.ps1 -Installer does this for you):
+    wix build packaging\windows\gl.wxs -arch x64 -o dist\gl.msi -d Version=0.1.0 -d SourceDir=<folder with gl.exe> -d IconFile=assets\icon.ico
+  UpgradeCode must never change: it is how a newer MSI finds and replaces an older one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="gl" Manufacturer="gl" Version="$(Version)" UpgradeCode="6B1F3A52-8C47-4D9E-A0E1-5F2C7D93B84A" Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of gl is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="GlIcon.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="GlIcon.ico" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="gl" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="GlStartMenu" Name="gl" Description="gl game launcher" Target="[INSTALLFOLDER]gl.exe" WorkingDirectory="INSTALLFOLDER" Icon="GlIcon.ico" />
+        <!-- Per-user shortcuts need an HKCU value as the component key path. -->
+        <RegistryValue Root="HKCU" Key="Software\gl\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <ComponentGroup Id="GlFiles" Directory="INSTALLFOLDER">
+      <Component Guid="*">
+        <File Id="GlExe" Source="$(SourceDir)\gl.exe" KeyPath="yes" />
+      </Component>
+      <Component Guid="*">
+        <File Source="$(SourceDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Guid="*">
+        <File Source="$(SourceDir)\README.md" KeyPath="yes" />
+      </Component>
+      <Component Guid="*">
+        <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\gl\Installer" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="gl" Level="1">
+      <ComponentGroupRef Id="GlFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
