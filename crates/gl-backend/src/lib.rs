@@ -10,9 +10,11 @@
 
 mod art;
 mod blobcache;
+mod meta;
 mod net;
 mod play;
 mod secrets;
+mod steaminfo;
 mod sync;
 mod update;
 mod util;
@@ -66,6 +68,9 @@ pub struct BackendConfig {
     pub auto_sync: bool,
     /// Replaces the HTTP transport for update checks and downloads (tests).
     pub http: Option<Arc<dyn Http>>,
+    /// Transport for the public Steam store API, used to fill in descriptions, genres, developers and
+    /// release dates when no metadata service is configured. `None` disables it (tests).
+    pub steam_info: Option<Arc<dyn Http>>,
 }
 
 impl Default for BackendConfig {
@@ -82,6 +87,7 @@ impl Default for BackendConfig {
             kdf: None,
             auto_sync: false,
             http: None,
+            steam_info: Some(gl_metadata::UreqHttp::shared()),
         }
     }
 }
@@ -434,9 +440,38 @@ impl Backend for RealBackend {
         let ctx = self.inner.ctx()?;
         let gws = ctx.db.lock().unwrap().get_game_with_sources(id).ok()??;
         let (hue, sat) = ctx.hues.lock().unwrap().get(id.as_str()).copied().unwrap_or_else(|| default_hue(id));
+        let edit = meta::load_edit(&ctx, id);
+        let mut game = gws.game;
+        edit.apply(&mut game);
+        let info = meta::load_info(&ctx, id);
+        let (collections, sessions) = {
+            let db = ctx.db.lock().unwrap();
+            (
+                db.collections_for_game(id).unwrap_or_default(),
+                db.sessions_for_game(id).unwrap_or_default().into_iter().map(|s| (s.started_at, s.ended_at)).collect::<Vec<_>>(),
+            )
+        };
+        let metadata_note = (game.summary.is_none() || game.genres.is_empty() || game.developers.is_empty()).then(|| {
+            if ctx.offline() {
+                "Offline mode is on, so details were not fetched.".to_string()
+            } else if self.inner.cfg.metadata.is_none() && !self.inner.net(&ctx).has_meta && !gws.sources.iter().any(|s| s.provider.as_str() == ProviderId::STEAM) {
+                "No metadata service is set up for this game's store. Add a proxy or keys in Settings, or edit the details yourself.".to_string()
+            } else {
+                "Some details have not been fetched yet. Use Refresh details to try now.".to_string()
+            }
+        });
         Some(GameDetail {
             launch_options: play::load_options(&ctx, id),
-            game: gws.game,
+            release_date: info.get("release_date").and_then(Value::as_str).map(str::to_string),
+            notes: meta::load_notes(&ctx, id),
+            collections,
+            play: gl_ui::backend::PlayStats::from_sessions(&sessions, now_unix()),
+            edit,
+            cover_custom: art::get_override(&ctx, id, ArtKind::Cover).is_some(),
+            hero_custom: art::get_override(&ctx, id, ArtKind::Hero).is_some(),
+            achievements: None,
+            metadata_note,
+            game,
             sources: gws.sources,
             hue,
             sat,
@@ -445,6 +480,76 @@ impl Backend for RealBackend {
             screenshots: 0,
             chapter: None,
         })
+    }
+
+    fn set_tags(&self, id: &GameId, tags: Vec<String>) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        ctx.db.lock().unwrap().set_tags(id, &tags).map_err(se)?;
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn set_notes(&self, id: &GameId, notes: &str) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        meta::save_notes(&ctx, id, notes)?;
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn collections(&self) -> Vec<gl_ui::backend::CollectionInfo> {
+        let Some(ctx) = self.inner.ctx() else { return Vec::new() };
+        let list = ctx.db.lock().unwrap().list_collections().unwrap_or_default();
+        list.into_iter().map(|c| gl_ui::backend::CollectionInfo { id: c.id, name: c.name }).collect()
+    }
+
+    fn create_collection(&self, name: &str) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Other("Enter a collection name".into()));
+        }
+        let ctx = self.require_ctx()?;
+        let db = ctx.db.lock().unwrap();
+        if let Some(c) = db.list_collections().map_err(se)?.into_iter().find(|c| c.name.eq_ignore_ascii_case(name)) {
+            return Ok(c.id);
+        }
+        let id = db.create_collection(name).map_err(se)?;
+        drop(db);
+        self.inner.bump();
+        Ok(id)
+    }
+
+    fn set_in_collection(&self, id: &GameId, collection: i64, member: bool) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        {
+            let db = ctx.db.lock().unwrap();
+            if member { db.add_to_collection(collection, id) } else { db.remove_from_collection(collection, id) }.map_err(se)?;
+        }
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn set_game_edit(&self, id: &GameId, edit: gl_ui::backend::GameEdit) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        meta::save_edit(&ctx, id, &edit)?;
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn refresh_metadata(&self, id: &GameId) -> Result<String> {
+        let ctx = self.require_ctx()?;
+        self.inner.refresh_game(&ctx, id)
+    }
+
+    fn art_candidates(&self, id: &GameId, kind: ArtKind) -> Vec<gl_ui::backend::ArtCandidate> {
+        match self.inner.ctx() {
+            Some(ctx) => art::candidates(&self.inner, &ctx, id, kind),
+            None => Vec::new(),
+        }
+    }
+
+    fn set_art(&self, id: &GameId, kind: ArtKind, choice: gl_ui::backend::ArtChoice) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        art::set_art(&self.inner, &ctx, id, kind, choice)
     }
 
     fn recent(&self, limit: usize) -> Vec<GameRow> {

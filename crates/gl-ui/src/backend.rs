@@ -91,7 +91,118 @@ pub struct LaunchOptions {
     pub on_play: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// The tag that marks a favourite (stored as an ordinary user tag, so it survives re-syncs).
+pub const FAVORITE_TAG: &str = "Favorite";
+
+/// User edits layered over fetched metadata. `None` means "use the fetched value".
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GameEdit {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub developers: Option<Vec<String>>,
+    pub publishers: Option<Vec<String>>,
+    pub genres: Option<Vec<String>>,
+    pub release_year: Option<i32>,
+}
+
+impl GameEdit {
+    pub fn is_empty(&self) -> bool {
+        *self == GameEdit::default()
+    }
+
+    /// Layer the edits over fetched metadata.
+    pub fn apply(&self, g: &mut Game) {
+        if let Some(t) = self.title.as_ref().filter(|t| !t.trim().is_empty()) {
+            g.title = t.clone();
+        }
+        if let Some(s) = &self.summary {
+            g.summary = Some(s.clone()).filter(|s| !s.trim().is_empty());
+        }
+        if let Some(v) = &self.developers {
+            g.developers = v.clone();
+        }
+        if let Some(v) = &self.publishers {
+            g.publishers = v.clone();
+        }
+        if let Some(v) = &self.genres {
+            g.genres = v.clone();
+        }
+        if self.release_year.is_some() {
+            g.release_year = self.release_year;
+        }
+    }
+}
+
+/// Split "a, b ; c" into trimmed, non-empty items.
+pub fn split_list(s: &str) -> Vec<String> {
+    s.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
+}
+
+/// One finished or running play session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub started_at: i64,
+    pub secs: u64,
+}
+
+/// Per-game play statistics derived from recorded sessions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayStats {
+    pub sessions: usize,
+    pub longest_secs: u64,
+    pub average_secs: u64,
+    pub last_7_days_secs: u64,
+    pub last_30_days_secs: u64,
+    /// Newest first, at most 5.
+    pub recent: Vec<SessionInfo>,
+}
+
+impl PlayStats {
+    /// `sessions` are (started_at, ended_at); an open session counts up to `now`.
+    pub fn from_sessions(sessions: &[(i64, Option<i64>)], now: i64) -> PlayStats {
+        let mut all: Vec<SessionInfo> = sessions
+            .iter()
+            .map(|(s, e)| SessionInfo { started_at: *s, secs: (e.unwrap_or(now).min(now) - s).max(0) as u64 })
+            .collect();
+        all.sort_by_key(|s| std::cmp::Reverse(s.started_at));
+        let total: u64 = all.iter().map(|s| s.secs).sum();
+        let within = |days: i64| all.iter().filter(|s| now - s.started_at < days * 86_400).map(|s| s.secs).sum();
+        PlayStats {
+            sessions: all.len(),
+            longest_secs: all.iter().map(|s| s.secs).max().unwrap_or(0),
+            average_secs: if all.is_empty() { 0 } else { total / all.len() as u64 },
+            last_7_days_secs: within(7),
+            last_30_days_secs: within(30),
+            recent: all.into_iter().take(5).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionInfo {
+    pub id: i64,
+    pub name: String,
+}
+
+/// A fetched art option the user can pick for a cover or hero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtCandidate {
+    pub url: String,
+    pub label: String,
+}
+
+/// What to do with a game's cover or hero art.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArtChoice {
+    /// A fetched candidate (downloaded and kept locally).
+    Url(String),
+    /// A local image file.
+    File(std::path::PathBuf),
+    /// Drop the override and go back to fetched or generated art.
+    Reset,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameDetail {
     pub game: Game,
     pub sources: Vec<Source>,
@@ -103,6 +214,20 @@ pub struct GameDetail {
     pub screenshots: u32,
     pub launch_options: LaunchOptions,
     pub chapter: Option<String>,
+    /// Full release date text when the source gave one (otherwise the UI shows the year).
+    pub release_date: Option<String>,
+    pub notes: String,
+    /// Collection ids this game belongs to.
+    pub collections: Vec<i64>,
+    pub play: PlayStats,
+    /// Current user edits (already applied to `game`).
+    pub edit: GameEdit,
+    pub cover_custom: bool,
+    pub hero_custom: bool,
+    /// (unlocked, total) when the source reports achievements.
+    pub achievements: Option<(u32, u32)>,
+    /// Why details may be missing, e.g. "Offline mode is on".
+    pub metadata_note: Option<String>,
 }
 
 impl GameDetail {
@@ -117,6 +242,20 @@ impl GameDetail {
     pub fn installed(&self) -> bool {
         self.sources.iter().any(|s| s.installed)
     }
+
+    pub fn favorite(&self) -> bool {
+        self.game.tags.iter().any(|t| t.eq_ignore_ascii_case(FAVORITE_TAG))
+    }
+
+    /// Full date when known, else the year, else a dash.
+    pub fn release_label(&self) -> String {
+        self.release_date.clone().or_else(|| self.game.release_year.map(|y| y.to_string())).unwrap_or_else(|| "\u{2014}".into())
+    }
+}
+
+/// Comma-join or a fallback when empty.
+pub fn list_or(v: &[String], fallback: &str) -> String {
+    if v.is_empty() { fallback.to_string() } else { v.join(", ") }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,6 +327,41 @@ pub trait Backend: Send + Sync {
     fn set_hidden(&self, id: &GameId, hidden: bool) -> Result<()>;
     fn set_launch_options(&self, id: &GameId, opts: LaunchOptions) -> Result<()>;
 
+    // Per-game user data. Defaults are no-ops so small backends keep compiling.
+    /// Replace the user's tags for a game (the favourite flag is the [`FAVORITE_TAG`] tag).
+    fn set_tags(&self, _id: &GameId, _tags: Vec<String>) -> Result<()> {
+        Err(gl_core::Error::Unsupported("tags".into()))
+    }
+    fn set_notes(&self, _id: &GameId, _notes: &str) -> Result<()> {
+        Err(gl_core::Error::Unsupported("notes".into()))
+    }
+    fn collections(&self) -> Vec<CollectionInfo> {
+        Vec::new()
+    }
+    fn create_collection(&self, _name: &str) -> Result<i64> {
+        Err(gl_core::Error::Unsupported("collections".into()))
+    }
+    fn set_in_collection(&self, _id: &GameId, _collection: i64, _member: bool) -> Result<()> {
+        Err(gl_core::Error::Unsupported("collections".into()))
+    }
+    /// Save (or clear, when empty) the user's metadata edits.
+    fn set_game_edit(&self, _id: &GameId, _edit: GameEdit) -> Result<()> {
+        Err(gl_core::Error::Unsupported("metadata editing".into()))
+    }
+    /// Fetch missing details (description, genres, developer, release date) now. Blocking.
+    /// Returns a short human message.
+    fn refresh_metadata(&self, _id: &GameId) -> Result<String> {
+        Ok("Metadata refresh is not available in this build.".into())
+    }
+    /// Art options that could be used for `kind`. May hit the network; call off the UI thread.
+    fn art_candidates(&self, _id: &GameId, _kind: ArtKind) -> Vec<ArtCandidate> {
+        Vec::new()
+    }
+    /// Set, replace or clear the cover or hero art independently. Overrides survive re-syncs.
+    fn set_art(&self, _id: &GameId, _kind: ArtKind, _choice: ArtChoice) -> Result<()> {
+        Err(gl_core::Error::Unsupported("custom art".into()))
+    }
+
     // Launching
     fn launch(&self, id: &GameId, source: Option<&SourceId>) -> Result<()>;
     fn stop(&self, id: &GameId) -> Result<()>;
@@ -257,4 +431,43 @@ pub fn fmt_ago(ts: Option<i64>, now: i64) -> String {
 
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_stats_summarize_sessions() {
+        let now = 1_000_000;
+        let s = PlayStats::from_sessions(&[(now - 900_000, Some(now - 899_000)), (now - 3600, Some(now - 1800)), (now - 600, None)], now);
+        assert_eq!(s.sessions, 3);
+        assert_eq!(s.longest_secs, 1800);
+        assert_eq!(s.average_secs, (1000 + 1800 + 600) / 3);
+        assert_eq!(s.last_7_days_secs, 1800 + 600);
+        assert_eq!(s.recent[0].started_at, now - 600);
+        assert_eq!(PlayStats::from_sessions(&[], now), PlayStats::default());
+    }
+
+    #[test]
+    fn edits_layer_over_fetched_metadata() {
+        let mut g = Game { title: "Old".into(), developers: vec!["A".into()], ..Default::default() };
+        let e = GameEdit { title: Some("New".into()), summary: Some("  ".into()), genres: Some(split_list("RPG, Indie ;")), ..Default::default() };
+        e.apply(&mut g);
+        assert_eq!(g.title, "New");
+        assert_eq!(g.summary, None);
+        assert_eq!(g.genres, vec!["RPG", "Indie"]);
+        assert_eq!(g.developers, vec!["A"]);
+        assert!(GameEdit::default().is_empty());
+    }
+
+    #[test]
+    fn release_label_falls_back() {
+        let mut d = GameDetail::default();
+        assert_eq!(d.release_label(), "\u{2014}");
+        d.game.release_year = Some(2020);
+        assert_eq!(d.release_label(), "2020");
+        d.release_date = Some("Nov 8, 2020".into());
+        assert_eq!(d.release_label(), "Nov 8, 2020");
+    }
 }

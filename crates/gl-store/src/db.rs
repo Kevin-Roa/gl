@@ -194,6 +194,34 @@ impl ProfileDb {
         put_game(&self.conn, game)
     }
 
+    /// Fills only the fetched fields that are still empty in the database (summary, genres,
+    /// developers, publishers, year, rating, IGDB id). Never touches the title and never writes
+    /// user overrides back into the base row, so "reset to fetched" stays possible.
+    pub fn fill_game_details(&self, game: &Game) -> Result<()> {
+        self.conn.execute(
+            "UPDATE games SET
+                 summary = CASE WHEN summary IS NULL OR summary = '' THEN ?2 ELSE summary END,
+                 genres = CASE WHEN genres IS NULL OR genres = '[]' THEN ?3 ELSE genres END,
+                 developers = CASE WHEN developers IS NULL OR developers = '[]' THEN ?4 ELSE developers END,
+                 publishers = CASE WHEN publishers IS NULL OR publishers = '[]' THEN ?5 ELSE publishers END,
+                 release_year = COALESCE(release_year, ?6),
+                 rating = COALESCE(rating, ?7),
+                 igdb_id = COALESCE(igdb_id, ?8)
+             WHERE id = ?1",
+            params![
+                game.id.as_str(),
+                game.summary,
+                serde_json::to_string(&game.genres)?,
+                serde_json::to_string(&game.developers)?,
+                serde_json::to_string(&game.publishers)?,
+                game.release_year,
+                game.rating,
+                game.igdb_id.map(|v| v as i64),
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_games(&mut self, games: &[Game]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for g in games {
@@ -1010,6 +1038,33 @@ mod tests {
             "Hollow Knight (fetched v2)"
         );
         assert!(d.get_game(&GameId::new("nope")).unwrap().is_none());
+    }
+
+    #[test]
+    fn fill_details_only_fills_gaps_and_keeps_overrides_out_of_base() {
+        let d = db();
+        d.upsert_game(&game("g", "Base Title")).unwrap();
+        d.set_override(&GameId::new("g"), &GameOverride { title: Some("Mine".into()), summary: Some("my text".into()), ..Default::default() }).unwrap();
+        let mut f = game("g", "Mine");
+        f.summary = Some("my text".into());
+        f.genres = vec!["RPG".into()];
+        f.developers = vec!["Dev".into()];
+        f.release_year = Some(2001);
+        d.fill_game_details(&f).unwrap();
+        let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
+        assert_eq!((got.title.as_str(), got.summary.as_deref()), ("Mine", Some("my text")));
+        assert_eq!((got.genres.clone(), got.developers.clone(), got.release_year), (vec!["RPG".to_string()], vec!["Dev".to_string()], Some(2001)));
+        // Reset: the base row never absorbed the override.
+        d.set_override(&GameId::new("g"), &GameOverride::default()).unwrap();
+        let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
+        assert_eq!(got.title, "Base Title");
+        // Existing values are not replaced.
+        let mut g2 = game("g", "x");
+        g2.genres = vec!["Other".into()];
+        g2.release_year = Some(1999);
+        d.fill_game_details(&g2).unwrap();
+        let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
+        assert_eq!((got.genres, got.release_year), (vec!["RPG".to_string()], Some(2001)));
     }
 
     #[test]

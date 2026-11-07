@@ -100,6 +100,12 @@ struct State {
     running: Option<(GameId, Instant)>,
     launch_opts: BTreeMap<GameId, LaunchOptions>,
     connected: BTreeMap<String, bool>,
+    notes: BTreeMap<GameId, String>,
+    collections: Vec<CollectionInfo>,
+    memberships: std::collections::BTreeSet<(i64, GameId)>,
+    edits: BTreeMap<GameId, GameEdit>,
+    /// (game, is_cover) -> chosen url or path.
+    art_over: BTreeMap<(GameId, bool), String>,
 }
 
 pub struct DemoBackend {
@@ -203,7 +209,20 @@ impl DemoBackend {
             .map(|(k, v)| (k.to_string(), v))
             .collect();
         Self {
-            st: Mutex::new(State { games, settings: BTreeMap::new(), profiles, active: None, running: None, launch_opts: BTreeMap::new(), connected }),
+            st: Mutex::new(State {
+                games,
+                settings: BTreeMap::new(),
+                profiles,
+                active: None,
+                running: None,
+                launch_opts: BTreeMap::new(),
+                connected,
+                notes: BTreeMap::new(),
+                collections: vec![CollectionInfo { id: 1, name: "Weekend".into() }, CollectionInfo { id: 2, name: "Co-op".into() }],
+                memberships: Default::default(),
+                edits: BTreeMap::new(),
+                art_over: BTreeMap::new(),
+            }),
             update_found: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -279,8 +298,31 @@ impl Backend for DemoBackend {
         let st = self.st.lock().unwrap();
         let (g, s, sd) = st.games.iter().find(|(g, _, _)| &g.id == id)?;
         let lo = st.launch_opts.get(id).cloned().unwrap_or(LaunchOptions { args: String::new(), compat_layer: "Default".into(), on_play: "Global".into() });
+        let edit = st.edits.get(id).cloned().unwrap_or_default();
+        let mut game = g.clone();
+        edit.apply(&mut game);
+        let now = now_unix();
+        // Synthesize a believable session history from the seed's playtime.
+        let total: u64 = s.iter().map(|x| x.playtime_secs).sum();
+        let last = s.iter().filter_map(|x| x.last_played).max();
+        let sessions: Vec<(i64, Option<i64>)> = match last {
+            Some(lp) if total > 0 => {
+                let n = ((total / 5400).clamp(1, 40)) as i64;
+                (0..n).map(|i| (lp - i * 2 * D, Some(lp - i * 2 * D + (total / n as u64).min(4 * 3600) as i64))).collect()
+            }
+            _ => Vec::new(),
+        };
         Some(GameDetail {
-            game: g.clone(),
+            release_date: Some(format!("{} {}, {}", ["Mar", "Jun", "Sep", "Nov"][(gl_core::stable_hash(sd.id) % 4) as usize], 1 + gl_core::stable_hash(sd.id) % 27, sd.year)),
+            notes: st.notes.get(id).cloned().unwrap_or_default(),
+            collections: st.memberships.iter().filter(|(_, gid)| gid == id).map(|(c, _)| *c).collect(),
+            play: PlayStats::from_sessions(&sessions, now),
+            edit,
+            cover_custom: st.art_over.contains_key(&(id.clone(), true)),
+            hero_custom: st.art_over.contains_key(&(id.clone(), false)),
+            achievements: (sd.hours > 5.0 && s.iter().any(|x| x.provider.0 == "steam")).then(|| (((sd.hours * 1.7) as u32).min(40), 48)),
+            metadata_note: None,
+            game,
             sources: s.clone(),
             hue: sd.hue,
             sat: sd.sat,
@@ -320,6 +362,88 @@ impl Backend for DemoBackend {
 
     fn set_launch_options(&self, id: &GameId, opts: LaunchOptions) -> Result<()> {
         self.st.lock().unwrap().launch_opts.insert(id.clone(), opts);
+        Ok(())
+    }
+
+    fn set_tags(&self, id: &GameId, tags: Vec<String>) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        let g = st.games.iter_mut().find(|(g, _, _)| &g.id == id).ok_or_else(|| Error::NotFound(id.to_string()))?;
+        let mut out: Vec<String> = Vec::new();
+        for t in tags.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                out.push(t);
+            }
+        }
+        g.0.tags = out;
+        Ok(())
+    }
+
+    fn set_notes(&self, id: &GameId, notes: &str) -> Result<()> {
+        self.st.lock().unwrap().notes.insert(id.clone(), notes.to_string());
+        Ok(())
+    }
+
+    fn collections(&self) -> Vec<CollectionInfo> {
+        self.st.lock().unwrap().collections.clone()
+    }
+
+    fn create_collection(&self, name: &str) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Other("Enter a collection name".into()));
+        }
+        let mut st = self.st.lock().unwrap();
+        if let Some(c) = st.collections.iter().find(|c| c.name.eq_ignore_ascii_case(name)) {
+            return Ok(c.id);
+        }
+        let id = st.collections.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        st.collections.push(CollectionInfo { id, name: name.to_string() });
+        Ok(id)
+    }
+
+    fn set_in_collection(&self, id: &GameId, collection: i64, member: bool) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        if member {
+            st.memberships.insert((collection, id.clone()));
+        } else {
+            st.memberships.remove(&(collection, id.clone()));
+        }
+        Ok(())
+    }
+
+    fn set_game_edit(&self, id: &GameId, edit: GameEdit) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        if edit.is_empty() {
+            st.edits.remove(id);
+        } else {
+            st.edits.insert(id.clone(), edit);
+        }
+        Ok(())
+    }
+
+    fn refresh_metadata(&self, _id: &GameId) -> Result<String> {
+        Ok("Demo games already have details.".into())
+    }
+
+    fn art_candidates(&self, id: &GameId, kind: ArtKind) -> Vec<ArtCandidate> {
+        let k = if kind == ArtKind::Cover { "cover" } else { "hero" };
+        (1..=5).map(|i| ArtCandidate { url: format!("demo://{id}/{k}/{i}"), label: format!("Demo {k} {i}") }).collect()
+    }
+
+    fn set_art(&self, id: &GameId, kind: ArtKind, choice: ArtChoice) -> Result<()> {
+        let key = (id.clone(), kind == ArtKind::Cover);
+        let mut st = self.st.lock().unwrap();
+        match choice {
+            ArtChoice::Reset => {
+                st.art_over.remove(&key);
+            }
+            ArtChoice::Url(u) => {
+                st.art_over.insert(key, u);
+            }
+            ArtChoice::File(p) => {
+                st.art_over.insert(key, p.display().to_string());
+            }
+        }
         Ok(())
     }
 

@@ -232,6 +232,13 @@ impl Inner {
     }
 
     fn enrich(&self, ctx: &Arc<Ctx>, notes: &mut Vec<String>) {
+        self.enrich_igdb(ctx, notes);
+        if !ctx.closed.load(Ordering::Relaxed) {
+            self.enrich_steam(ctx, notes);
+        }
+    }
+
+    fn enrich_igdb(&self, ctx: &Arc<Ctx>, notes: &mut Vec<String>) {
         let net = self.net(ctx);
         if !net.has_meta {
             return;
@@ -287,7 +294,7 @@ impl Inner {
                     let Some(meta) = meta else { continue };
                     let mut g = game.clone();
                     apply_metadata(&mut g, &meta);
-                    if g != *game && db.upsert_game(&g).is_ok() {
+                    if g != *game && db.fill_game_details(&g).is_ok() {
                         changed = true;
                     }
                 }
