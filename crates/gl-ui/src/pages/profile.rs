@@ -81,7 +81,7 @@ impl AppRoot {
             div().flex_1().min_w_0().flex().flex_col().gap(t.s(8.0)).child(eyebrow(title, &t)).children(body).into_any_element()
         };
 
-        div()
+        let page = div()
             .id("profile-scroll")
             .size_full()
             .overflow_y_scroll()
@@ -135,7 +135,7 @@ impl AppRoot {
                             .child(panel("By store", prov_rows))
                             .child(panel("By genre", genre_rows)),
                     ),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-profile", &self.profile_scroll, &t)).into_any_element()
     }
 }

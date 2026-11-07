@@ -120,6 +120,7 @@ pub struct LibState {
     pub cols: usize,
     pub grid_scroll: gpui::UniformListScrollHandle,
     pub list_scroll: gpui::UniformListScrollHandle,
+    pub detail_scroll: gpui::ScrollHandle,
     pub detail_cache: Option<GameDetail>,
 }
 
@@ -370,6 +371,7 @@ impl AppRoot {
                 cols: 4,
                 grid_scroll: gpui::UniformListScrollHandle::new(),
                 list_scroll: gpui::UniformListScrollHandle::new(),
+                detail_scroll: gpui::ScrollHandle::new(),
                 detail_cache: None,
             },
             settings: SettingsState {
