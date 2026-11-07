@@ -57,6 +57,9 @@ impl AppRoot {
 
     pub fn render_home(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
+        if self.lib.empty {
+            return self.render_empty_library(&t, "home", cx);
+        }
         let now = now_unix();
         let sel = self.home_selected();
         let running = self.backend.running();

@@ -137,7 +137,7 @@ impl AppRoot {
         cx.notify();
     }
 
-    fn open_section(&mut self, s: Section, cx: &mut Context<Self>) {
+    pub(crate) fn open_section(&mut self, s: Section, cx: &mut Context<Self>) {
         if self.settings.section != s {
             self.settings.section = s;
             self.settings.search.clear();

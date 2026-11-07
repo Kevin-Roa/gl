@@ -31,7 +31,7 @@ gl-launch: Source + settings layers -> gl-platform spawn -> session -> PlaySessi
 ```
 
 1. On start the library paints from the store cache; syncs run afterwards.
-2. Each provider scans local files (always) and optionally lists owned games via its API.
+2. Each provider scans local files only if this profile opted in (connected account, `stores.<id>.enabled`, or explicit `stores.<id>.folders`; emulators follow `emu.config`) and optionally lists owned games via its API. Profiles are a hard isolation boundary: a new profile has zero games and Home/Library show an empty state (`pages/empty.rs`) pointing at library folders, stores and emulators.
 3. Discovered games are merged into canonical `Game`s with one `Source` per owned copy. User overrides live separately, so re-syncs never clobber them.
 4. `gl-metadata` enriches games by title or IGDB id. It sends only titles and ids, never account data.
 5. The UI turns art into a `LevelGrid` (levels 0..=4) with a 4-colour palette; one renderer produces RGBA, which is pre-scaled nearest-neighbour and painted 1:1 by GPUI (see SPIKE-GPUI.md).

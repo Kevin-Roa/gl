@@ -112,6 +112,9 @@ impl AppRoot {
 
     pub fn render_library(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
+        if self.lib.empty {
+            return self.render_empty_library(&t, "lib", cx);
+        }
         let vw = f32::from(window.viewport_size().width) - Self::sidebar_px(&t);
         let (cw, cols) = self.grid_metrics(&t, cx, vw);
         self.lib.cols = cols;

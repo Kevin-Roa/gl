@@ -377,7 +377,12 @@ impl Wizard {
 
     /// Settings to write after the profile is unlocked: only what differs from the defaults.
     pub fn setup_settings(&self) -> Vec<(String, Value)> {
-        let mut out: Vec<(String, Value)> = self.stores.iter().filter(|s| !s.enabled).map(|s| (format!("stores.{}.enabled", s.id), json!(false))).collect();
+        // Local scans are opt-in per profile, so a confirmed Library step writes every choice explicitly.
+        let mut out: Vec<(String, Value)> = if self.library_untouched() {
+            Vec::new()
+        } else {
+            self.stores.iter().map(|s| (format!("stores.{}.enabled", s.id), json!(s.enabled))).collect()
+        };
         if !self.folders.is_empty() {
             out.push(("library.folders".into(), json!(self.folders)));
         }
@@ -681,8 +686,8 @@ mod tests {
         assert!(w.add_folder("\"E:/More\""));
         w.remove_folder(1);
         let s = w.setup_settings();
-        assert_eq!(s[0], ("stores.epic.enabled".to_string(), json!(false)));
-        assert_eq!(s[1], ("library.folders".to_string(), json!(["D:/Games"])));
+        assert!(s.contains(&("stores.epic.enabled".to_string(), json!(false))));
+        assert_eq!(s.last().unwrap(), &("library.folders".to_string(), json!(["D:/Games"])));
         assert!(!w.library_untouched());
     }
 

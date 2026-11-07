@@ -230,6 +230,8 @@ fn unlocked(meta: bool) -> Rig {
     let r = rig_with(meta);
     let p = r.be.create_profile("Kev", 120.0).unwrap();
     r.be.unlock_profile(&p.id, None).unwrap();
+    // Local scans are opt-in per profile.
+    r.be.setting_set("stores.steam.enabled", json!(true)).unwrap();
     r
 }
 
@@ -298,7 +300,7 @@ fn settings_persist_and_secrets_go_to_the_keychain() {
     assert!(r.be.setting_get("theme.mode").is_none());
     r.be.unlock_profile(&id, None).unwrap();
     assert_eq!(r.be.setting_get("theme.mode"), Some(json!("light")));
-    assert_eq!(r.be.settings_all().len(), 2);
+    assert_eq!(r.be.settings_all().len(), 3);
     assert_eq!(r.secrets.get(&format!("{id}/stores.steam.api_key")).as_deref(), Some("KEY"));
 }
 
@@ -712,6 +714,7 @@ fn details_populate_from_steam_store_without_a_metadata_service() {
     let r = rig_full(false, Some(steam.clone()), None);
     let p = r.be.create_profile("Kev", 120.0).unwrap();
     r.be.unlock_profile(&p.id, None).unwrap();
+    r.be.setting_set("stores.steam.enabled", json!(true)).unwrap();
     sync_now(&r);
     let id = r.be.list_games(&GameFilter::default())[0].id.clone();
     let d = r.be.game_detail(&id).unwrap();
@@ -854,4 +857,47 @@ fn candidate_list_dedupes_and_orders() {
     let cover = art::candidate_list(Some(&opts), &sources, ArtKind::Cover);
     assert_eq!(cover[0].url, "https://x/g1");
     assert!(art::candidate_list(None, &[], ArtKind::Cover).is_empty());
+}
+
+#[test]
+fn a_new_profile_sees_no_games_until_it_connects_something() {
+    let r = rig_with(false);
+    let a = r.be.create_profile("Alice", 10.0).unwrap();
+    let b = r.be.create_profile("Bob", 200.0).unwrap();
+
+    // Alice connects the store and builds up her own data.
+    r.be.unlock_profile(&a.id, None).unwrap();
+    r.be.set_account_connected("steam", true).unwrap();
+    sync_now(&r);
+    assert_eq!(titles(&r).len(), 2);
+    let gid = r.be.list_games(&GameFilter::default())[0].id.clone();
+    r.be.set_tags(&gid, vec!["mine".into()]).unwrap();
+    let c = r.be.create_collection("Alice picks").unwrap();
+    r.be.set_in_collection(&gid, c, true).unwrap();
+    r.be.lock_profile();
+
+    // Bob has connected nothing: syncing finds nothing, and none of Alice's data is visible.
+    r.be.unlock_profile(&b.id, None).unwrap();
+    sync_now(&r);
+    assert!(r.be.list_games(&GameFilter { include_hidden: true, ..Default::default() }).is_empty());
+    assert!(r.be.recent(10).is_empty());
+    assert!(r.be.all_tags().is_empty());
+    assert!(r.be.collections().is_empty());
+    assert!(r.be.collection_memberships().is_empty());
+    assert!(r.be.accounts().iter().all(|a| !a.connected));
+    assert!(r.be.game_detail(&gid).is_none());
+
+    // Disabling a store explicitly stops its scan even when it is connected.
+    r.be.set_account_connected("steam", true).unwrap();
+    r.be.setting_set("stores.steam.enabled", json!(false)).unwrap();
+    sync_now(&r);
+    assert!(r.be.list_games(&GameFilter::default()).is_empty());
+
+    // Opting in to the local scan (without an account) brings the installed games, still only for Bob.
+    r.be.setting_set("stores.steam.enabled", json!(true)).unwrap();
+    sync_now(&r);
+    assert_eq!(titles(&r).len(), 2);
+    r.be.lock_profile();
+    r.be.unlock_profile(&a.id, None).unwrap();
+    assert!(r.be.collections().iter().any(|c| c.name == "Alice picks"));
 }
