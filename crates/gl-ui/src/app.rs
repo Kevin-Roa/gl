@@ -207,7 +207,17 @@ pub fn filter_from_settings(settings: &BTreeMap<String, Value>, mut base: GameFi
     (base, ViewMode::from_str(&p.string("library.view")))
 }
 
+/// Which parts of the game page's options menu are open.
+#[derive(Default, Clone, Copy)]
+pub struct GameOpts {
+    pub menu: bool,
+    pub launch: bool,
+    pub organise: bool,
+    pub art: bool,
+}
+
 pub struct GameState {
+    pub opts: GameOpts,
     pub args: InputState,
     pub scroll: gpui::ScrollHandle,
     pub notes: InputState,
@@ -232,6 +242,7 @@ pub struct GameState {
 impl GameState {
     pub fn new(mk: &mut dyn FnMut() -> InputState) -> Self {
         Self {
+            opts: GameOpts::default(),
             args: mk(),
             scroll: gpui::ScrollHandle::new(),
             notes: mk(),
