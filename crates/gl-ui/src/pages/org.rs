@@ -3,7 +3,7 @@
 //! `library_sidebar.rs`, `rule_editor.rs`, `game_menu.rs` and `shelf.rs`; the matching
 //! logic is the pure `rules` module.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{Context, Pixels, Point, ScrollHandle};
 
@@ -83,6 +83,22 @@ pub struct GameMenu {
     pub pos: Point<Pixels>,
 }
 
+/// Which "+" text field is revealed in the game menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAdd {
+    Collection,
+    Tag,
+}
+
+/// A console/platform that has emulated games, with the games that belong to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Platform {
+    /// System id (`snes`, `ps2`, ...).
+    pub id: String,
+    pub name: String,
+    pub games: Vec<GameId>,
+}
+
 pub struct OrgState {
     pub scope: Scope,
     pub collections: Vec<CollectionInfo>,
@@ -98,6 +114,17 @@ pub struct OrgState {
     seen: u64,
     pub editor: Option<RuleEditor>,
     pub menu: Option<GameMenu>,
+    /// The "+" field open in the game menu.
+    pub menu_add: Option<MenuAdd>,
+    /// Emulated games grouped by console/platform.
+    pub platforms: Vec<Platform>,
+    /// Connected stores (plus local sources that have games): (provider id, display name).
+    pub stores: Vec<(String, String)>,
+    /// Sidebar filters: platform system id and genre.
+    pub platform: Option<String>,
+    pub genre: Option<String>,
+    /// Sidebar sections the user collapsed.
+    pub collapsed: HashSet<&'static str>,
     pub name: InputState,
     pub new_coll: InputState,
     /// The sidebar "new collection" box is open; `Some(id)` renames instead.
@@ -125,6 +152,12 @@ impl OrgState {
             seen: u64::MAX,
             editor: None,
             menu: None,
+            menu_add: None,
+            platforms: vec![],
+            stores: vec![],
+            platform: None,
+            genre: None,
+            collapsed: HashSet::from(["genres"]),
             name: mk(),
             new_coll: mk(),
             adding: false,
@@ -176,6 +209,8 @@ impl AppRoot {
         self.org.memberships = self.backend.collection_memberships();
         self.org.tags = self.backend.all_tags();
         self.org.pool = self.backend.list_games(&GameFilter::default());
+        self.org.platforms = self.load_platforms();
+        self.org.stores = self.load_stores();
         let now = now_unix();
         let mut cc: HashMap<i64, usize> = HashMap::new();
         // Count only visible games.
@@ -200,11 +235,119 @@ impl AppRoot {
         }
     }
 
-    /// Called from `refresh_library`: refresh sidebar data and narrow the rows to the scope.
+    /// Emulated games grouped by system, biggest first.
+    fn load_platforms(&self) -> Vec<Platform> {
+        let mut by: BTreeMap<String, Vec<GameId>> = BTreeMap::new();
+        for g in self.backend.emu_games() {
+            by.entry(g.system).or_default().push(g.id);
+        }
+        let mut v: Vec<Platform> = by
+            .into_iter()
+            .map(|(id, games)| Platform { name: gl_providers::emulator::systems::system_name(&id), id, games })
+            .collect();
+        v.sort_by(|a, b| b.games.len().cmp(&a.games.len()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        v
+    }
+
+    /// Stores worth a filter entry: connected accounts, and local sources that have games.
+    fn load_stores(&self) -> Vec<(String, String)> {
+        let accounts = self.backend.accounts();
+        self.backend
+            .providers()
+            .into_iter()
+            .filter(|(id, _)| match accounts.iter().find(|a| &a.provider == id) {
+                Some(a) => a.connected,
+                None => self.org.pool.iter().any(|r| r.providers.contains(id)),
+            })
+            .map(|(id, name)| {
+                let name = crate::stores::store_info(&id).map(|s| s.name.to_string()).unwrap_or(name);
+                (id, name)
+            })
+            .collect()
+    }
+
+    /// Number of visible games that belong to `platform`.
+    pub fn platform_count(&self, p: &Platform) -> usize {
+        let ids: HashSet<&GameId> = p.games.iter().collect();
+        self.org.pool.iter().filter(|r| ids.contains(&r.id)).count()
+    }
+
+    /// Called from `refresh_library`: refresh sidebar data and narrow the rows to the scope
+    /// and the sidebar platform/genre filters.
     pub(crate) fn org_apply(&mut self, rows: Vec<GameRow>) -> Vec<GameRow> {
         self.org_reload();
         let smart = self.org.all_smart();
-        rules::filter_scope(rows, &self.org.scope, &smart, &self.org.memberships, now_unix())
+        let mut rows = rules::filter_scope(rows, &self.org.scope, &smart, &self.org.memberships, now_unix());
+        if let Some(pid) = self.org.platform.clone() {
+            match self.org.platforms.iter().find(|p| p.id == pid) {
+                Some(p) => {
+                    let ids: HashSet<&GameId> = p.games.iter().collect();
+                    rows.retain(|r| ids.contains(&r.id));
+                }
+                None => self.org.platform = None,
+            }
+        }
+        if let Some(g) = &self.org.genre {
+            rows.retain(|r| r.genres.iter().any(|x| x.eq_ignore_ascii_case(g)));
+        }
+        rows
+    }
+
+    /// Reset every sidebar filter (not the scope or the search).
+    pub fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        let f = &mut self.lib.filter;
+        f.providers.clear();
+        f.installed = InstalledFilter::Any;
+        f.tag = None;
+        f.include_hidden = false;
+        self.org.platform = None;
+        self.org.genre = None;
+        self.lib.sel = 0;
+        self.lib_changed(cx);
+    }
+
+    /// Make a manual collection from a platform (reusing one of the same name) and open it.
+    pub fn org_platform_to_collection(&mut self, platform: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.org.platforms.iter().find(|p| p.id == platform).cloned() else { return };
+        match self.platform_collection(&p) {
+            Ok(id) => {
+                self.org.platform = None;
+                self.org.dirty = true;
+                self.set_scope(Scope::Collection(id), cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    /// One collection per platform (the "Platforms" group of collections).
+    pub fn org_all_platforms_to_collections(&mut self, cx: &mut Context<Self>) {
+        let mut made = 0;
+        for p in self.org.platforms.clone() {
+            match self.platform_collection(&p) {
+                Ok(_) => made += 1,
+                Err(e) => {
+                    self.toast(e.to_string(), cx);
+                    break;
+                }
+            }
+        }
+        if made > 0 {
+            self.toast(format!("Updated {made} platform collections"), cx);
+        }
+        self.org_changed(cx);
+    }
+
+    fn platform_collection(&self, p: &Platform) -> gl_core::Result<i64> {
+        let existing = self.backend.collections().into_iter().find(|c| c.name.eq_ignore_ascii_case(&p.name)).map(|c| c.id);
+        let id = match existing {
+            Some(id) => id,
+            None => self.backend.create_collection(&p.name)?,
+        };
+        let have: HashSet<&GameId> = self.org.memberships.iter().filter(|(_, m)| m.contains(&id)).map(|(g, _)| g).collect();
+        for g in p.games.iter().filter(|g| !have.contains(g)) {
+            self.backend.set_in_collection(g, id, true)?;
+        }
+        Ok(id)
     }
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
@@ -300,7 +443,13 @@ impl AppRoot {
     /// True when the filter bar differs from the default, so "save as smart collection" is useful.
     pub fn filters_active(&self) -> bool {
         let f = &self.lib.filter;
-        !f.query.trim().is_empty() || !f.providers.is_empty() || f.installed != InstalledFilter::Any || f.tag.is_some()
+        !f.query.trim().is_empty() || !f.providers.is_empty() || f.installed != InstalledFilter::Any || f.tag.is_some() || self.org.platform.is_some() || self.org.genre.is_some()
+    }
+
+    /// Sidebar filters set (not the search), for "Clear filters".
+    pub fn sidebar_filters_active(&self) -> bool {
+        let f = &self.lib.filter;
+        !f.providers.is_empty() || f.installed != InstalledFilter::Any || f.tag.is_some() || f.include_hidden || self.org.platform.is_some() || self.org.genre.is_some()
     }
 
     pub fn save_rule_editor(&mut self, cx: &mut Context<Self>) {
@@ -408,6 +557,7 @@ impl AppRoot {
         self.org_reload();
         self.org.menu_tag.clear();
         self.org.menu_coll.clear();
+        self.org.menu_add = None;
         self.org.menu = Some(GameMenu { id: id.clone(), pos });
         cx.notify();
     }
@@ -436,6 +586,7 @@ impl AppRoot {
             return;
         }
         self.org.menu_tag.clear();
+        self.org.menu_add = None;
         let mut tags = self.menu_row_tags(id);
         if !tags.iter().any(|t| t.eq_ignore_ascii_case(&new)) {
             tags.push(new);
@@ -453,6 +604,7 @@ impl AppRoot {
         match self.backend.create_collection(&name) {
             Ok(c) => {
                 self.org.menu_coll.clear();
+                self.org.menu_add = None;
                 self.menu_apply(self.backend.set_in_collection(id, c, true), id, cx);
             }
             Err(e) => self.toast(e.to_string(), cx),

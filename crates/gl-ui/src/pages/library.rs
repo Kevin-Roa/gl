@@ -14,7 +14,7 @@ use gl_input::controller::UiAction;
 use crate::{
     app::{AppRoot, Nav, ViewMode},
     focus::{NodeKind, lib_key, tracker},
-    backend::{GameRow, InstalledFilter, SortKey, fmt_ago, fmt_hours, now_unix},
+    backend::{GameRow, SortKey, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, scrollbar, scrollbar_list, segmented},
     pages::provider_code,
     style::{FONT_MONO, Theme, transparent},
@@ -86,6 +86,10 @@ impl AppRoot {
                     self.select_game(&r);
                     self.play(&r.id, window, cx);
                 }
+            }
+            Nav::Back if self.org.menu.is_some() => {
+                self.org.menu = None;
+                cx.notify();
             }
             Nav::Back => self.back(cx),
             _ => {}
@@ -224,25 +228,19 @@ impl AppRoot {
             .relative()
             .size_full()
             .flex()
-            .flex_col()
-            .child(header)
+            .flex()
+            // The sidebar runs the full page height; the header and results sit beside it.
+            .child(sidebar)
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .min_w_0()
+                    .h_full()
                     .flex()
-                    .child(sidebar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(filters)
-                            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body)),
-                    ),
+                    .flex_col()
+                    .child(header)
+                    .child(filters)
+                    .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body)),
             )
             .children(editor)
             .children(menu)
@@ -253,59 +251,22 @@ impl AppRoot {
 
     fn render_filters(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let providers = self.backend.providers();
-        let tags = self.backend.all_tags();
         let f = self.lib.filter.clone();
         let pad = t.s(PAD);
-        let installed_ix = match f.installed {
-            InstalledFilter::Any => 0,
-            InstalledFilter::Installed => 1,
-            InstalledFilter::NotInstalled => 2,
-        };
         let sort_ix = SortKey::ALL.iter().position(|k| *k == f.sort).unwrap_or(0);
-        let h = cx.entity();
         let h2 = cx.entity();
         let h3 = cx.entity();
         div()
             .w_full()
             .flex_none()
             .px(pad)
-            .py(t.s(10.0))
+            .py(t.s(8.0))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(t.s(8.0))
-            .children(providers.iter().map(|(id, name)| {
-                let active = f.providers.contains(id);
-                let pid = id.clone();
-                chip(SharedString::from(format!("fp-{id}")), SharedString::from(crate::stores::store_info(id).map(|s| s.name.to_string()).unwrap_or_else(|| name.clone())), active, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let Some(p) = this.lib.filter.providers.iter().position(|x| x == &pid) {
-                        this.lib.filter.providers.remove(p);
-                    } else {
-                        this.lib.filter.providers.push(pid.clone());
-                    }
-                    this.lib_changed(cx);
-                }))
-            }))
-            .child(div().w(px(1.0)).h(t.s(18.0)).bg(t.border))
-            .child(segmented("fi", &["All", "Installed", "Not installed"], installed_ix, &t, move |i, _, cx| {
-                h.update(cx, |this, cx| {
-                    this.lib.filter.installed = [InstalledFilter::Any, InstalledFilter::Installed, InstalledFilter::NotInstalled][i];
-                    this.lib_changed(cx);
-                })
-            }))
-            .child(div().w(px(1.0)).h(t.s(18.0)).bg(t.border))
-            .children(tags.iter().map(|tg| {
-                let active = f.tag.as_ref() == Some(tg);
-                let tgc = tg.clone();
-                chip(SharedString::from(format!("ft-{tg}")), SharedString::from(tg.clone()), active, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.lib.filter.tag = if this.lib.filter.tag.as_ref() == Some(&tgc) { None } else { Some(tgc.clone()) };
-                    this.lib_changed(cx);
-                }))
-            }))
-            .child(chip("f-hidden", "Show hidden", f.include_hidden, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.lib.filter.include_hidden = !this.lib.filter.include_hidden;
-                this.lib_changed(cx);
+            .child(div().flex_1().flex().flex_wrap().items_center().gap(t.s(6.0)).children(self.sidebar_filters_active().then(|| {
+                chip("f-clear", "Clear filters", false, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_filters(cx))).into_any_element()
             })))
             .child(
                 // One unit so the label never wraps away from its controls.
