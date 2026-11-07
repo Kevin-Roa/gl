@@ -227,6 +227,34 @@ pub trait Backend: Send + Sync {
     fn update_available(&self) -> Option<String> {
         None
     }
+
+    // Emulators (see docs/EMULATORS.md). The config is one JSON setting, so the defaults work for any
+    // backend that stores settings.
+    fn emu_config(&self) -> gl_providers::EmuConfig {
+        gl_providers::EmuConfig::from_settings(&|k| self.setting_get(k)).unwrap_or_default()
+    }
+    /// Save the emulator config. Callers follow up with [`sync`](Self::sync) to rescan.
+    fn emu_set_config(&self, cfg: &gl_providers::EmuConfig) -> Result<()> {
+        self.setting_set(gl_providers::emulator::CONFIG_KEY, cfg.to_value())
+    }
+    /// Emulators found on this computer. Probes the file system; call off the UI thread.
+    fn emu_detect(&self) -> Vec<gl_providers::emulator::detect::Detected> {
+        gl_providers::emulator::detect::detect_installed()
+    }
+    /// Library games that come from emulator ROMs.
+    fn emu_games(&self) -> Vec<EmuGame> {
+        Vec::new()
+    }
+}
+
+/// A ROM game in the library, for the Emulators settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmuGame {
+    pub id: GameId,
+    pub title: String,
+    /// `system:relative/path`, the key for per-game overrides.
+    pub external_id: String,
+    pub system: String,
 }
 
 /// Format seconds as "38.2 h" / "42 min" / "-".

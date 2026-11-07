@@ -56,15 +56,10 @@ impl Inner {
             if !enabled {
                 continue;
             }
-            // Emulator profiles live in settings (`stores.emu.profiles`, JSON array or JSON string).
+            // Emulator config lives in the profile settings (`emu.config`; legacy `stores.emu.profiles`).
             let p: std::sync::Arc<dyn gl_core::Provider> = if pid.as_str() == gl_providers::EMU_ID {
-                let json = match ctx.setting("stores.emu.profiles") {
-                    Some(serde_json::Value::String(t)) => t,
-                    Some(v @ serde_json::Value::Array(_)) => v.to_string(),
-                    _ => "[]".to_string(),
-                };
-                match gl_providers::EmulatorProvider::from_json(&json) {
-                    Ok(e) => std::sync::Arc::new(e),
+                match crate::emu::load_config(ctx) {
+                    Ok(cfg) => std::sync::Arc::new(gl_providers::EmulatorProvider::with_config(cfg)),
                     Err(e) => {
                         notes.push(format!("{}: {e}", p.name()));
                         p
@@ -269,6 +264,7 @@ impl Inner {
                         .iter()
                         .filter(|s| s.provider.as_str() == ProviderId::STEAM)
                         .map(|s| PlatformId { provider: "steam".into(), id: s.external_id.clone() })
+                        .chain(srcs.iter().filter_map(|s| crate::emu::platform_hint(s)))
                         .collect(),
                 })
                 .collect();

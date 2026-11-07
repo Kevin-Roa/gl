@@ -135,6 +135,21 @@ impl EmuConfig {
         Ok(c)
     }
 
+    /// Load from profile settings: `emu.config`, else the legacy `stores.emu.profiles` array
+    /// (a JSON array or a string holding one), else empty.
+    pub fn from_settings(get: &dyn Fn(&str) -> Option<serde_json::Value>) -> Result<Self> {
+        if let Some(v) = get(CONFIG_KEY)
+            && !v.is_null()
+        {
+            return Self::from_value(&v);
+        }
+        match get("stores.emu.profiles") {
+            Some(serde_json::Value::String(t)) if !t.trim().is_empty() => Self::from_legacy(&t),
+            Some(v @ serde_json::Value::Array(_)) => Self::from_legacy(&v.to_string()),
+            _ => Ok(Self::default()),
+        }
+    }
+
     pub fn to_value(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or_default()
     }
@@ -654,6 +669,20 @@ mod tests {
         assert_eq!(EmuConfig::from_value(&serde_json::json!("")).unwrap(), EmuConfig::default());
         assert!(EmuConfig::from_value(&serde_json::json!("{nope")).is_err());
         assert!(EmuConfig::from_value(&serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn settings_prefer_new_key_then_legacy() {
+        use serde_json::json;
+        let legacy = json!([{"preset":"dolphin","exe":"/d","rom_dirs":["/r"]}]);
+        let only_legacy = |k: &str| (k == "stores.emu.profiles").then(|| legacy.clone());
+        assert_eq!(EmuConfig::from_settings(&only_legacy).unwrap().emulators.len(), 1);
+        let both = |k: &str| match k {
+            CONFIG_KEY => Some(json!({"emulators":[]})),
+            _ => Some(legacy.clone()),
+        };
+        assert!(EmuConfig::from_settings(&both).unwrap().emulators.is_empty());
+        assert_eq!(EmuConfig::from_settings(&|_: &str| None).unwrap(), EmuConfig::default());
     }
 
     #[test]

@@ -99,7 +99,9 @@ impl Inner {
             .get_game_with_sources(id)
             .map_err(se)?
             .ok_or_else(|| Error::NotFound(id.to_string()))?;
-        let src = pick_source(&gws.sources, source)?;
+        let mut src = pick_source(&gws.sources, source)?;
+        // Emulator games resolve their command now, so overrides and defaults apply without a rescan.
+        crate::emu::refresh_launch(ctx, &mut src, &gws.game.title)?;
         let stored = load_options(ctx, id);
         let opts = CoreOpts {
             extra_args: split_args(&stored.args),

@@ -10,6 +10,7 @@
 
 mod art;
 mod blobcache;
+mod emu;
 mod net;
 mod play;
 mod secrets;
@@ -785,6 +786,35 @@ impl Backend for RealBackend {
 
     fn stage_update(&self) -> Result<String> {
         RealBackend::stage_update(self)
+    }
+
+    fn emu_config(&self) -> gl_providers::EmuConfig {
+        self.inner.ctx().and_then(|c| emu::load_config(&c).ok()).unwrap_or_default()
+    }
+
+    fn emu_games(&self) -> Vec<gl_ui::backend::EmuGame> {
+        let Some(ctx) = self.inner.ctx() else { return Vec::new() };
+        let db = ctx.db.lock().unwrap();
+        let titles: HashMap<GameId, String> = db
+            .list_games(&gl_store::GameFilter { hidden: gl_store::HiddenFilter::Include, ..Default::default() })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| (g.id, g.title))
+            .collect();
+        let mut out: Vec<_> = db
+            .all_sources()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.provider.as_str() == gl_providers::EMU_ID && s.installed)
+            .map(|s| gl_ui::backend::EmuGame {
+                title: titles.get(&s.game_id).cloned().unwrap_or_default(),
+                system: gl_providers::emulator::system_of(&s.external_id).to_string(),
+                external_id: s.external_id,
+                id: s.game_id,
+            })
+            .collect();
+        out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        out
     }
 
     fn update_available(&self) -> Option<String> {
