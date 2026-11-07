@@ -1477,6 +1477,7 @@ impl AppRoot {
                 dither: d.dither,
             });
             hero.accent = t.accent_rgb;
+            hero.ambient = d.ambient;
             {
                 let mut pl = self.particle_layer.borrow_mut();
                 pl.enabled = d.particles;
@@ -1764,6 +1765,7 @@ impl AppRoot {
         let controls = self.render_window_controls(&t, _window, t.target(44.0));
         div()
             .id("topbar")
+            .relative()
             .w_full()
             .h(t.target(44.0))
             .flex_none()
@@ -1823,12 +1825,6 @@ impl AppRoot {
                     .child(button("top-stop", "Stop", BtnKind::Ghost, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&rid, cx))))
             }))
             .child(
-                button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
-                    .font_family(FONT_MONO)
-                    .text_size(t.s(11.5))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
-            )
-            .child(
                 button("top-profile", initial, BtnKind::Ghost, &t)
                     .w(t.s(32.0))
                     .px(px(0.0))
@@ -1838,6 +1834,18 @@ impl AppRoot {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_profile_menu(cx))),
             )
             .children(controls.map(|c| div().ml(t.s(10.0)).child(c)))
+            // Search sits at the true centre of the window, independent of the side content. The
+            // palette grows out of this spot (see `render_palette`).
+            .child(
+                div().absolute().top_0().left_0().w_full().h_full().flex().items_center().justify_center().child(
+                    button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
+                        .w(crate::palette::search_button_w(&t))
+                        .justify_center()
+                        .font_family(FONT_MONO)
+                        .text_size(t.s(11.5))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
+                ),
+            )
             .into_any_element()
     }
 

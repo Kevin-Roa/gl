@@ -402,11 +402,20 @@ pub struct PaletteState {
     pub scroll: gpui::ScrollHandle,
     /// Detail of the highlighted game, cached for the preview card.
     pub preview: Option<(GameId, Option<crate::backend::GameDetail>)>,
+    /// When the palette opened; drives the grow-from-search-button animation.
+    pub opened: std::time::Instant,
 }
+
+/// Width of the centred top-bar search button, the size the palette grows from.
+pub fn search_button_w(t: &Theme) -> gpui::Pixels {
+    t.s(150.0)
+}
+
+const OPEN_SECS: f32 = 0.18;
 
 impl PaletteState {
     pub fn new(focus: FocusHandle) -> Self {
-        Self { input: InputState::new(focus), sel: 0, results: vec![], path: vec![], scroll: gpui::ScrollHandle::new(), preview: None }
+        Self { input: InputState::new(focus), sel: 0, results: vec![], path: vec![], scroll: gpui::ScrollHandle::new(), preview: None, opened: std::time::Instant::now() }
     }
 }
 
@@ -682,8 +691,23 @@ impl AppRoot {
                 }
             }
         }
+        // Grow out of the centred search button: width, vertical position and opacity ease from
+        // the button's box to the panel. Snaps open when Motion is off.
+        let motion = cx.global::<crate::style::Prefs>().d.motion;
+        let open_k = match (&self.palette, motion) {
+            (Some(p), true) => (p.opened.elapsed().as_secs_f32() / OPEN_SECS).min(1.0),
+            _ => 1.0,
+        };
+        let ease = 1.0 - (1.0 - open_k).powi(3);
+        if open_k < 1.0 {
+            window.request_animation_frame();
+        }
+        let start_w = f32::from(search_button_w(&t)).min(panel_w);
+        let shown_w = start_w + (panel_w - start_w) * ease;
+        let bar_mid = f32::from(t.target(44.0)) / 2.0;
+        let lift = (1.0 - ease) * (90.0 * t.scale - bar_mid).max(0.0);
         let preview_w = 250.0 * t.scale.min(1.2);
-        let room = (f32::from(vp.width) - panel_w) / 2.0 > preview_w + 16.0;
+        let room = open_k >= 1.0 && (f32::from(vp.width) - panel_w) / 2.0 > preview_w + 16.0;
         let preview_card: Option<AnyElement> = match (&hovered_game, self.palette.as_ref().and_then(|p| p.preview.as_ref())) {
             (Some(gid), Some((pid, Some(d)))) if room && pid == gid => Some(self.palette_preview(d, preview_w, &t, window, cx)),
             _ => None,
@@ -767,7 +791,10 @@ impl AppRoot {
                     .child(
                 div()
                     .id("palette-panel")
-                    .w(px(panel_w))
+                    .w(px(shown_w))
+                    .mt(px(-lift))
+                    .opacity((open_k * 2.5).min(1.0))
+                    .overflow_hidden()
                     .h_auto()
                     .max_h(px(f32::from(vp.height) - 140.0))
                     .flex()
