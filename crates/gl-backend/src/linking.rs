@@ -66,11 +66,19 @@ impl Inner {
             .into_iter()
             .filter_map(|k| self.secrets.get(&ctx.secret_name(&secret_key(provider, id, &k))).map(|v| (k, v)))
             .collect();
+        let mut config = row.config.get("settings").cloned().unwrap_or_else(|| json!({}));
+        if provider == "epic"
+            && let Some(m) = self.managed_legendary()
+            && config.get("legendary_path").and_then(Value::as_str).is_none_or(|p| p.is_empty() || p == "legendary")
+        {
+            // Accounts linked before the managed install stored the bare name.
+            config["legendary_path"] = json!(m.to_string_lossy());
+        }
         LinkedAccount {
             provider: provider.to_string(),
             id: id.clone(),
             label: info(row).label,
-            config: row.config.get("settings").cloned().unwrap_or_else(|| json!({})),
+            config,
             secrets,
         }
     }
@@ -118,7 +126,12 @@ impl Inner {
             .collect()
     }
 
-    pub(crate) fn link_account(&self, ctx: &Ctx, provider: &str, fields: BTreeMap<String, String>) -> Result<LinkedAccountInfo> {
+    pub(crate) fn link_account(&self, ctx: &Ctx, provider: &str, mut fields: BTreeMap<String, String>) -> Result<LinkedAccountInfo> {
+        if provider == "epic" && !fields.contains_key("legendary_path") {
+            if let Some(m) = self.managed_legendary() {
+                fields.insert("legendary_path".into(), m.to_string_lossy().into_owned());
+            }
+        }
         if ctx.offline() {
             return Err(Error::Unsupported("Offline mode is on; turn it off to link an account".into()));
         }

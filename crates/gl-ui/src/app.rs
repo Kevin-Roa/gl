@@ -327,6 +327,8 @@ pub struct AppRoot {
     writer: mpsc::Sender<WriteMsg>,
     pub last_change: u64,
     pub last_art: u64,
+    /// Legendary install is running; progress is polled while set.
+    pub helper_busy: bool,
     pub last_grids: u64,
     pub last_poll: Instant,
     pub sync_status: Option<String>,
@@ -426,6 +428,7 @@ impl AppRoot {
             writer,
             last_change,
             last_art: 0,
+            helper_busy: false,
             last_grids: 0,
             last_poll: Instant::now(),
             sync_status: None,
@@ -1090,6 +1093,9 @@ impl AppRoot {
         if c != self.last_change {
             self.last_change = c;
             self.on_data_changed(cx);
+        }
+        if self.helper_busy {
+            cx.notify(); // repaint the install progress
         }
         let st = self.backend.sync_status();
         if st != self.sync_status {

@@ -258,6 +258,17 @@ pub(crate) fn legendary_candidates(os: crate::HostOs, home: Option<&Path>) -> Ve
     }
 }
 
+/// Shown when the legendary binary cannot be found.
+pub const LEGENDARY_MISSING: &str = "Epic needs a small helper called Legendary, which is not installed yet. Open Settings > Stores & accounts > Epic and choose Install Legendary.";
+
+/// Replace the runner's raw "not found" with the actionable message.
+pub(crate) fn friendly_missing(e: Error) -> Error {
+    match e {
+        Error::Unsupported(_) => Error::Unsupported(LEGENDARY_MISSING.into()),
+        other => other,
+    }
+}
+
 fn find_on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -364,7 +375,8 @@ impl Provider for EpicProvider {
         let program = Self::legendary_path(cfg);
         let out = self
             .runner
-            .run(&program, &["list", "--json"], LEGENDARY_TIMEOUT)?;
+            .run(&program, &["list", "--json"], LEGENDARY_TIMEOUT)
+            .map_err(friendly_missing)?;
         if !out.success {
             let err = out.stderr.to_lowercase();
             if ["not logged in", "log in", "login", "logged in", "auth"]
