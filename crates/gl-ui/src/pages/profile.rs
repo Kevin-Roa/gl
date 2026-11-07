@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Route},
     focus::{add_scroller, click_node},
@@ -81,6 +83,8 @@ impl AppRoot {
             div().flex_1().min_w_0().flex().flex_col().gap(t.s(8.0)).child(eyebrow(title, &t)).children(body).into_any_element()
         };
 
+        let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Back, "Back")], &t, cx);
+        self.pin_hints(hints);
         div()
             .id("profile-scroll")
             .size_full()

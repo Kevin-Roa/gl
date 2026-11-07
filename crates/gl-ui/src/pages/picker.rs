@@ -225,6 +225,7 @@ impl AppRoot {
                 })
                 .child(button("pin-cancel", "Cancel", BtnKind::Subtle, &t).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.picker_nav(Nav::Back, window, cx))))
         });
+        self.pin_hints(hints);
         div()
             .size_full()
             .flex()
@@ -239,7 +240,6 @@ impl AppRoot {
                 div().flex().items_center().gap(t.s(8.0)).child(dither_bar(&t, 10, phase)).child(div().text_color(t.dim).child("Unlocking profile")).into_any_element()
             }))
             .children(self.picker.error.clone().filter(|_| pin_for.is_none()).map(|e| div().text_color(t.danger).child(SharedString::from(e))))
-            .child(div().mt(px(8.0)).child(hints))
             .into_any_element()
     }
 }

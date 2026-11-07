@@ -11,7 +11,7 @@ mod settings;
 use gl_art::Mask;
 pub use onboarding::Onboard;
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
 
 use std::sync::Arc;
 
@@ -113,6 +113,62 @@ impl AppRoot {
             );
         }
         c.into_any_element()
+    }
+
+    /// A cover with a Play button over it. The button shows while the card is selected or focused
+    /// (`selected`) and on hover; clicking it launches the game and does not open the game page
+    /// (the card's own click handler does that for everything else on the card).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cover_with_play(
+        &self,
+        row: &GameRow,
+        w: f32,
+        selected: bool,
+        group: &str,
+        t: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cover = self.cover(row, w, t, window, cx);
+        if !row.installed {
+            return cover;
+        }
+        let t = *t;
+        let key = format!("card-play:{}", row.id);
+        let (rid, rrow, k2) = (row.id.clone(), row.clone(), key.clone());
+        let mut pill = div()
+            .id(SharedString::from(format!("play-{group}-{}", row.id)))
+            .relative()
+            .h(t.target(24.0))
+            .px(t.s(12.0))
+            .flex()
+            .items_center()
+            .bg(t.accent)
+            .text_color(t.on_accent)
+            .border_1()
+            .border_color(t.accent_hi)
+            .shadow(t.glow(0.9))
+            .cursor_pointer()
+            .text_size(t.s(12.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .hover(move |s| s.bg(t.accent_hi))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.select_game(&rrow);
+                this.play_at(&rid, &k2, window, cx);
+            }))
+            .child("Play")
+            .child(crate::focus::bounds_probe(&key));
+        let g: SharedString = SharedString::from(group.to_string());
+        pill = if selected { pill } else { pill.opacity(0.0).group_hover(g, |s| s.opacity(1.0)) };
+        div()
+            .relative()
+            .w(px(w))
+            .h(px((w * 1.4).round()))
+            .flex_none()
+            .child(cover)
+            .child(div().absolute().left_0().bottom(t.s(26.0)).w_full().flex().justify_center().child(pill))
+            .into_any_element()
     }
 
     pub fn provider_tags(&self, row: &GameRow, t: &Theme) -> Vec<AnyElement> {

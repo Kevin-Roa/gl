@@ -324,8 +324,9 @@ impl AppRoot {
                             .child(div().text_color(t.dim).child(SharedString::from(blurb))),
                     ),
             )
-            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows))
-            .child(div().pt(t.s(12.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Left, "Adjust"), (UiAction::Confirm, "Toggle / select"), (UiAction::PageLeft, "Page"), (UiAction::Back, "Back")], &t, cx)));
+            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows));
+        let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Left, "Adjust"), (UiAction::Confirm, "Toggle / select"), (UiAction::PageLeft, "Page"), (UiAction::Back, "Back")], &t, cx);
+        self.pin_hints(hints);
 
         let kind = self
             .settings
