@@ -94,15 +94,11 @@ ROM titles are cleaned before metadata lookup. The sync adds a platform hint `{p
 
 ## Settings page
 
-Settings > Emulators, top to bottom:
+Settings > Emulators (rationale in EMULATORS-UX.md). A status header (library summary, problems, **Rescan ROMs**; a three step checklist while nothing is set up) over a segmented control with three views:
 
-1. A short explanation and the empty state: "gl runs games through emulators you set up. 1. Add an emulator. 2. Add a ROM folder and pick the system. 3. Rescan."
-2. **Detected on this computer**: presets found on disk with "Add".
-3. **Your emulators**: name, exe, systems; edit/remove. The editor asks for name, exe path, args template (with the placeholder list), systems (comma-separated ids) and cores. "Add from preset" lists all presets for machines where detection found nothing.
-4. **ROM folders**: path, system, game count per system; remove; an add form (path + system id or `auto`).
-5. **Default emulator per system** for systems that more than one emulator can run.
-6. **Per-game overrides**: list with "Clear", and an add form (search a game, pick an emulator).
-7. **Rescan** button (runs a library sync).
+1. **Systems**: master list of systems that have games or a folder (count, assigned emulator, status badge, problems first) and a detail pane with the emulator chips (sets the default for the system), presets that could run it when none can, and its ROM folders. Below: **Per-game exceptions** (list with "Clear", search a game, pick an emulator).
+2. **Emulators**: master list with Ready / Program missing / Not set up badges, "Found on this computer" with Add, and Add emulator. Detail pane: path, systems handled now and alternatives, Edit/Remove. The editor shows name, program and systems first; arguments, placeholders and cores are under Advanced.
+3. **ROM folders**: path, system, status (Scanning, No games found, Folder missing), Remove, and an add form with a collapsed system picker.
 
 The game page can call `Backend::emu_set_override`; the Emulators page is the always-available entry.
 
