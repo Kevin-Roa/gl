@@ -296,6 +296,8 @@ pub struct AppRoot {
     pub onboard: Option<crate::pages::Onboard>,
     pub game: GameState,
     pub palette: Option<PaletteState>,
+    /// Profile dropdown in the top bar.
+    pub menu: Option<crate::menu::MenuState>,
     pub pal_index: Option<((u64, bool, u64), PaletteIndex)>,
     pub pal_usage: UsageStats,
     /// Bumps whenever library data is reloaded (invalidates the palette's game index).
@@ -477,6 +479,7 @@ impl AppRoot {
             onboard: None,
             game: GameState::new(&mut || mk(cx)),
             palette: None,
+            menu: None,
             toast: None,
             session_started: None,
             pinned_hints: None,
@@ -700,6 +703,7 @@ impl AppRoot {
         if route == self.route {
             return;
         }
+        self.menu = None;
         let motion = cx.global::<Prefs>().d.motion;
         {
             let mut f = self.fx.borrow_mut();
@@ -1189,6 +1193,10 @@ impl AppRoot {
             }
             return;
         }
+        if self.menu.is_some() {
+            self.menu_nav(nav, window, cx);
+            return;
+        }
         if self.palette.is_some() {
             self.palette_nav(nav, window, cx);
             return;
@@ -1201,7 +1209,7 @@ impl AppRoot {
                 return;
             }
             Nav::PagePrev | Nav::PageNext => {
-                let order = [Route::Home, Route::Library, Route::Profile, Route::Settings];
+                let order = [Route::Home, Route::Library, Route::Profile];
                 let cur = order.iter().position(|r| r.same_page(&self.route)).unwrap_or(0);
                 let n = if nav == Nav::PageNext { (cur + 1) % order.len() } else { (cur + order.len() - 1) % order.len() };
                 if !matches!(self.route, Route::Profiles) {
@@ -1522,6 +1530,7 @@ impl Render for AppRoot {
                 this.toggle_pref("display.fullscreen", cx);
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.menu = None;
                 if this.palette.is_some() {
                     this.close_palette(window, cx);
                 } else if !matches!(this.route, Route::Profiles) {
@@ -1540,8 +1549,24 @@ impl Render for AppRoot {
             }));
         if top_h > 0.0 {
             root = root.child(self.render_topbar(&t, window, cx));
+        } else if let Some(c) = self.render_window_controls(&t, window, px(32.0)) {
+            // Profile picker: no top bar, but the frameless window still needs drag and controls.
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(32.0))
+                    .flex()
+                    .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
+                    .child(c),
+            );
         }
         root = root.child(body).children(footer);
+        if let Some(m) = self.render_profile_menu(&t, t.target(44.0), cx) {
+            root = root.child(m);
+        }
 
         if self.palette.is_some() {
             root = root.child(self.render_palette(&t, window, cx));
@@ -1638,22 +1663,27 @@ impl AppRoot {
         } else {
             None
         };
-        let tabs: [(&str, Route); 4] =
-            [("Home", Route::Home), ("Library", Route::Library), ("Profile", Route::Profile), ("Settings", Route::Settings)];
+        let tabs: [(&str, Route); 3] =
+            [("Home", Route::Home), ("Library", Route::Library), ("Profile", Route::Profile)];
         let running = self.backend.running();
         let running_title = running.as_ref().and_then(|id| {
             self.selected.as_ref().filter(|r| &r.id == id).map(|r| r.title.clone()).or_else(|| self.recent.iter().find(|r| &r.id == id).map(|r| r.title.clone())).or(Some(id.to_string()))
         });
         let hue = self.profile.as_ref().map(|p| p.hue).unwrap_or(190.0);
         let initial = self.profile.as_ref().and_then(|p| p.name.chars().next()).unwrap_or('?').to_uppercase().to_string();
+        let menu_open = self.menu.is_some();
+        let on_settings = matches!(self.route, Route::Settings);
+        let controls = self.render_window_controls(&t, _window, t.target(44.0));
         div()
+            .id("topbar")
             .w_full()
             .h(t.target(44.0))
             .flex_none()
             .flex()
             .items_center()
             .gap(t.s(6.0))
-            .px(t.s(16.0) + safe_x)
+            .pl(t.s(16.0) + safe_x + if cfg!(target_os = "macos") { px(70.0) } else { px(0.0) })
+            .pr(if controls.is_some() { px(0.0) } else { t.s(16.0) + safe_x })
             .bg(rgb_hsla(t.bg, 0.92))
             .border_b_1()
             .border_color(t.border)
@@ -1676,7 +1706,7 @@ impl AppRoot {
                     .border_color(if sel { t.accent } else { transparent() })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(r.clone(), cx)))
             }))
-            .child(div().flex_1())
+            .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
             .children(activity.map(|msg| {
                 div()
                     .flex()
@@ -1716,8 +1746,10 @@ impl AppRoot {
                     .px(px(0.0))
                     .bg(rgb_hsla(mix_hue(&t, hue), 1.0))
                     .text_color(t.on_accent)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lock(cx))),
+                    .border_color(if menu_open || on_settings { t.accent } else { t.border })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_profile_menu(cx))),
             )
+            .children(controls.map(|c| div().ml(t.s(10.0)).child(c)))
             .into_any_element()
     }
 
@@ -1822,7 +1854,7 @@ impl AppRoot {
     }
 }
 
-fn mix_hue(t: &Theme, hue: f32) -> gl_art::Rgb {
+pub(crate) fn mix_hue(t: &Theme, hue: f32) -> gl_art::Rgb {
     gl_art::Palette::for_theme(hue, 0.55, t.light).0[2]
 }
 

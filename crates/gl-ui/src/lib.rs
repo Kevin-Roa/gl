@@ -8,6 +8,7 @@ pub mod edit;
 pub mod focus;
 pub mod gridcache;
 pub mod input;
+pub mod menu;
 pub mod onboarding;
 pub mod pad;
 pub mod pages;

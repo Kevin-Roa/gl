@@ -59,6 +59,12 @@ Details come from IGDB (proxy or user keys) when configured, and otherwise from 
 
 Pages hand their hint bar to the root with `AppRoot::pin_hints`; the root draws it in a footer so it is always at the bottom of the window. The page background is `Theme::content_bg`, the neutral background pulled toward a dark shade of the current game's art colour, and the shared art layer uses the same colour so they blend. Home reserves `home_recent_height` for the pinned recently-played row and gives the rest to the selected game.
 
+## Window chrome and profile menu
+
+On Windows and macOS the OS title bar is hidden (`TitlebarOptions::appears_transparent`, `gl_ui::menu::CUSTOM_CHROME`) and the top bar is the app bar. Its spacer is a `WindowControlArea::Drag` region and `menu.rs` draws min/max/close with `Min`/`Max`/`Close` control areas, so Windows performs drag, double-click maximize, snap layouts and the button actions itself. The picker route (no top bar) gets a slim overlay strip with the same drag area and buttons. Other platforms keep native decorations.
+
+The profile button toggles `AppRoot::menu` (`menu.rs`): view profile, switch profile (sub-list), lock, Settings, Stores & accounts, Emulators, check for updates, quit. While open it takes over `dispatch_nav` like the palette; `top-profile` is a chrome focus node so a controller can reach it.
+
 ## Settings
 
 Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives the control, its live preview, the command palette entry and the search entry.
