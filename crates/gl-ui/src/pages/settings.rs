@@ -1627,6 +1627,7 @@ impl AppRoot {
                             year: None,
                             hue: (i * 47) as f32,
                             sat: 0.5,
+                            extra: Default::default(),
                         };
                         if mode == "grid" {
                             self.art_box(

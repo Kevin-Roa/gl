@@ -426,6 +426,7 @@ fn row_of(d: &crate::backend::GameDetail) -> GameRow {
         year: d.game.release_year,
         hue: d.hue,
         sat: d.sat,
+        extra: Default::default(),
     }
 }
 
@@ -893,6 +894,7 @@ mod tests {
             year: None,
             hue: 100.0,
             sat: 0.5,
+            extra: Default::default(),
         }
     }
 

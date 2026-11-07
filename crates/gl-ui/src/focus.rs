@@ -317,7 +317,12 @@ pub fn grid_step(sel: usize, n: usize, cols: usize, dir: Direction) -> Option<us
 
 impl AppRoot {
     fn fx_nodes(&self) -> Vec<Painted> {
-        self.fx.borrow().snapshot()
+        let mut nodes = self.fx.borrow().snapshot();
+        // The smart collection editor is modal: only its own controls (keys `re-*`) take focus.
+        if self.org.editor.is_some() {
+            nodes.retain(|n| n.key.starts_with("re-"));
+        }
+        nodes
     }
 
     /// Current focused node id, resynchronised with selection state that mouse clicks change.
@@ -332,6 +337,9 @@ impl AppRoot {
     }
 
     pub fn fx_default_keys(&self) -> Vec<String> {
+        if self.org.editor.is_some() {
+            return vec!["re-add-root".into(), "re-name".into()];
+        }
         match &self.route {
             Route::Home => vec!["home-play".into(), "home-stop".into(), "home-install".into(), home_key(self.home_sel)],
             Route::Library => vec![lib_key(self.lib.sel), "lib-search".into()],

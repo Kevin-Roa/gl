@@ -82,6 +82,29 @@ pub struct GameRow {
     /// Art hue (degrees) and saturation used to tint the UI for this game.
     pub hue: f32,
     pub sat: f32,
+    /// Less common facts that smart-collection rules can test.
+    pub extra: RowExtra,
+}
+
+/// Row facts beyond what lists and grids need. All optional so older data still loads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowExtra {
+    pub developers: Vec<String>,
+    pub publishers: Vec<String>,
+    /// Systems the game runs on ("Windows", "Switch", ...).
+    pub platforms: Vec<String>,
+    pub series: Option<String>,
+    pub themes: Vec<String>,
+    /// Gameplay features ("Co-op", "Controller support", ...).
+    pub features: Vec<String>,
+    /// One of `rules::AGE_RATINGS`.
+    pub age_rating: Option<String>,
+    /// Exact release date (unix seconds) when known; rules fall back to `GameRow::year`.
+    pub release_ts: Option<i64>,
+    /// When the game first appeared in this library (unix seconds).
+    pub added_at: Option<i64>,
+    /// Total size of the owned copies.
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

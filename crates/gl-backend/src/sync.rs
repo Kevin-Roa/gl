@@ -236,6 +236,7 @@ impl Inner {
             notes.push(format!("Could not save the library: {e}"));
             return;
         }
+        crate::extras::stamp_added(ctx, gl_ui::backend::now_unix());
 
         // Fuzzy matches are only suggestions.
         let sugg: Vec<_> = plan
@@ -333,16 +334,22 @@ impl Inner {
                 }
             };
             let mut changed = false;
+            let mut extras = Vec::new();
             {
                 let db = ctx.db.lock().unwrap();
                 for ((game, _), meta) in chunk.iter().zip(results) {
                     let Some(meta) = meta else { continue };
                     let mut g = game.clone();
                     apply_metadata(&mut g, &meta);
+                    extras.push((game.id.clone(), crate::extras::from_igdb(&meta)));
                     if g != *game && db.fill_game_details(&g).is_ok() {
                         changed = true;
                     }
                 }
+            }
+            // (After the lock is released: filling takes it again.)
+            for (id, fields) in extras {
+                changed |= crate::extras::fill_info(ctx, &id, fields);
             }
             if changed {
                 self.bump();

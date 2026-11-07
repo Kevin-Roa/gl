@@ -139,6 +139,7 @@ impl Inner {
             save_info(ctx, &game.id, |v| v["release_date"] = json!(d));
             changed = true;
         }
+        changed |= crate::extras::fill_info(ctx, &game.id, crate::extras::from_steam(&info));
         Ok(changed)
     }
 
@@ -156,17 +157,21 @@ impl Inner {
             let Ok(sources) = db.all_sources() else { return };
             games
                 .into_iter()
-                .filter(|g| needs_details(g))
                 .filter_map(|g| {
                     let s: Vec<Source> = sources.iter().filter(|s| s.game_id == g.id).cloned().collect();
                     s.iter().any(|x| x.provider.as_str() == ProviderId::STEAM).then_some((g, s))
                 })
                 .collect()
         };
-        // (The database lock is released: load_info takes it again.)
+        // (The database lock is released: load_info takes it again.) Games that are complete but
+        // were never asked for the rule extras (series, features, ...) get one pass too.
         let pending: Vec<(Game, Vec<Source>)> = pending
             .into_iter()
-            .filter(|(g, _)| now - load_info(ctx, &g.id).get("tried_at").and_then(Value::as_i64).unwrap_or(0) > RETRY_SECS)
+            .filter(|(g, _)| {
+                let info = load_info(ctx, &g.id);
+                (needs_details(g) || info.get(crate::extras::EXTRAS_KEY).is_none())
+                    && now - info.get("tried_at").and_then(Value::as_i64).unwrap_or(0) > RETRY_SECS
+            })
             .take(40)
             .collect();
         let mut failures = 0;
@@ -181,6 +186,7 @@ impl Inner {
                         let _ = ctx.db.lock().unwrap().fill_game_details(&g);
                         self.bump();
                     }
+                    let _ = crate::extras::mark_tried(ctx, &g.id);
                     save_info(ctx, &g.id, |v| v["tried_at"] = json!(now));
                 }
                 Err(e) => {
@@ -212,6 +218,7 @@ impl Inner {
         let mut game = gws.game.clone();
         let mut from: Vec<&str> = Vec::new();
         let mut err: Option<Error> = None;
+        let mut extras = Vec::new();
 
         let net = self.net(ctx);
         if net.has_meta && game.igdb_id.is_none() {
@@ -229,12 +236,14 @@ impl Inner {
                 Ok(mut r) => {
                     if let Some(m) = r.pop().flatten() {
                         apply_metadata(&mut game, &m);
+                        extras = crate::extras::from_igdb(&m);
                         from.push("IGDB");
                     }
                 }
                 Err(e) => err = Some(e),
             }
         }
+        crate::extras::fill_info(ctx, id, extras);
         if needs_details(&game) || load_info(ctx, id).get("release_date").is_none() {
             match self.steam_fill(ctx, &mut game, &gws.sources) {
                 Ok(true) => from.push("Steam"),

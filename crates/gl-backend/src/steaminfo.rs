@@ -16,10 +16,18 @@ pub(crate) struct SteamInfo {
     pub release_year: Option<i32>,
     /// Metacritic score, 0..=100.
     pub rating: Option<f32>,
+    /// Gameplay features worth filtering on ("Co-op", "Controller support", ...).
+    pub features: Vec<String>,
+    /// "Windows", "macOS", "Linux".
+    pub platforms: Vec<String>,
+    /// One of `gl_ui::rules::AGE_RATINGS`, from the store's required age.
+    pub age_rating: Option<String>,
+    /// Unix seconds of the release date.
+    pub release_ts: Option<i64>,
 }
 
 pub(crate) fn url(appid: &str) -> String {
-    format!("https://store.steampowered.com/api/appdetails?appids={appid}&l=english&filters=basic,genres,developers,publishers,release_date,metacritic")
+    format!("https://store.steampowered.com/api/appdetails?appids={appid}&l=english&filters=basic,genres,developers,publishers,release_date,metacritic,categories,platforms")
 }
 
 pub(crate) fn fetch(http: &dyn Http, appid: &str) -> Result<Option<SteamInfo>> {
@@ -60,10 +68,75 @@ pub(crate) fn parse_appdetails(body: &[u8], appid: &str) -> Option<SteamInfo> {
         developers: strings("developers"),
         publishers: strings("publishers"),
         release_year: release_date.as_deref().and_then(parse_year),
+        release_ts: release_date.as_deref().and_then(parse_date_ts),
         release_date,
+        features: features(d),
+        platforms: platforms(d),
+        age_rating: d.get("required_age").and_then(|a| a.as_u64().or_else(|| a.as_str().and_then(|s| s.parse().ok()))).and_then(|a| crate::extras::age_from_years(a as u32)).map(str::to_string),
         rating: d.get("metacritic").and_then(|m| m.get("score")).and_then(Value::as_f64).map(|s| s as f32),
     };
     Some(info)
+}
+
+/// Store categories mapped onto a few stable feature names.
+fn features(d: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in d.get("categories").and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = c.get("description").and_then(Value::as_str) else { continue };
+        let n = name.to_lowercase();
+        let f = if n == "single-player" {
+            "Single-player"
+        } else if n.contains("co-op") {
+            "Co-op"
+        } else if n == "multi-player" || n.starts_with("online pvp") || n.starts_with("lan pvp") {
+            "Multiplayer"
+        } else if n.contains("controller support") {
+            "Controller support"
+        } else if n.contains("steam cloud") {
+            "Cloud saves"
+        } else if n.contains("remote play together") || n.contains("shared/split screen") {
+            "Split screen"
+        } else if n.starts_with("vr ") || n.contains("vr support") {
+            "VR"
+        } else {
+            continue;
+        };
+        if !out.iter().any(|x| x == f) {
+            out.push(f.to_string());
+        }
+    }
+    out
+}
+
+fn platforms(d: &Value) -> Vec<String> {
+    let p = d.get("platforms");
+    [("windows", "Windows"), ("mac", "macOS"), ("linux", "Linux")]
+        .iter()
+        .filter(|(k, _)| p.and_then(|p| p.get(*k)).and_then(Value::as_bool) == Some(true))
+        .map(|(_, n)| n.to_string())
+        .collect()
+}
+
+/// Unix seconds of a store date like "Nov 8, 2023" or "16 Nov, 2004" (also "Nov 2023").
+pub(crate) fn parse_date_ts(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let mut month = None;
+    let mut day = None;
+    let mut year = None;
+    for t in s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()) {
+        if let Ok(n) = t.parse::<i32>() {
+            if t.len() == 4 {
+                year = Some(n);
+            } else if (1..=31).contains(&n) {
+                day = Some(n as u32);
+            }
+        } else if t.len() >= 3
+            && let Some(m) = MONTHS.iter().position(|m| t[..3].eq_ignore_ascii_case(m))
+        {
+            month = Some(m as u32 + 1);
+        }
+    }
+    gl_ui::rules::civil_ts(year?, month?, day.unwrap_or(1))
 }
 
 /// First plausible four-digit year in a free-form date.
@@ -108,6 +181,9 @@ mod tests {
         "genres":[{"id":"1","description":"Action"},{"id":"2","description":"Shooter"}],
         "developers":["Valve"],"publishers":["Valve"],
         "release_date":{"coming_soon":false,"date":"16 Nov, 2004"},
+        "required_age":"17",
+        "categories":[{"id":2,"description":"Single-player"},{"id":1,"description":"Multi-player"},{"id":9,"description":"Co-op"},{"id":28,"description":"Full controller support"},{"id":22,"description":"Steam Achievements"}],
+        "platforms":{"windows":true,"mac":false,"linux":true},
         "metacritic":{"score":96}}}}"#;
 
     #[test]
@@ -119,6 +195,20 @@ mod tests {
         assert_eq!(i.release_date.as_deref(), Some("16 Nov, 2004"));
         assert_eq!(i.release_year, Some(2004));
         assert_eq!(i.rating, Some(96.0));
+        assert_eq!(i.release_ts, Some(1_100_563_200));
+        assert_eq!(i.features, vec!["Single-player", "Multiplayer", "Co-op", "Controller support"]);
+        assert_eq!(i.platforms, vec!["Windows", "Linux"]);
+        assert_eq!(i.age_rating.as_deref(), Some("Mature 17+"));
+    }
+
+    #[test]
+    fn dates_in_store_formats() {
+        let nov8 = gl_ui::rules::civil_ts(2023, 11, 8);
+        assert_eq!(parse_date_ts("Nov 8, 2023"), nov8);
+        assert_eq!(parse_date_ts("8 Nov, 2023"), nov8);
+        assert_eq!(parse_date_ts("Nov 2023"), gl_ui::rules::civil_ts(2023, 11, 1));
+        assert_eq!(parse_date_ts("2023"), None);
+        assert_eq!(parse_date_ts("Coming soon"), None);
     }
 
     #[test]

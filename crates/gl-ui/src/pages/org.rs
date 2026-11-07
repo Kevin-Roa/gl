@@ -31,6 +31,33 @@ pub struct RuleOptions {
     pub stores: Vec<(String, String)>,
     pub genres: Vec<String>,
     pub collections: Vec<(i64, String)>,
+    pub themes: Vec<String>,
+    pub features: Vec<String>,
+    pub platforms: Vec<String>,
+}
+
+impl RuleOptions {
+    /// (stored value, label) choices for a list field. Empty for fields without a fixed set.
+    pub fn choices(&self, f: Field) -> Vec<(String, String)> {
+        let same = |v: &[String]| v.iter().map(|x| (x.clone(), x.clone())).collect();
+        match f {
+            Field::Tag => same(&self.tags),
+            Field::Genre => same(&self.genres),
+            Field::Theme => same(&self.themes),
+            Field::Feature => same(&self.features),
+            Field::Platform => same(&self.platforms),
+            Field::Store => self.stores.clone(),
+            Field::Collection => self.collections.iter().map(|(id, n)| (id.to_string(), n.clone())).collect(),
+            Field::AgeRating => same(&rules::AGE_RATINGS.map(String::from)),
+            Field::Status => same(&rules::STATUSES.map(String::from)),
+            _ => vec![],
+        }
+    }
+
+    /// Display text for a stored list token (collection ids and store ids become names).
+    pub fn label(&self, f: Field, token: &str) -> String {
+        self.choices(f).into_iter().find(|(v, _)| v.eq_ignore_ascii_case(token)).map(|(_, l)| l).unwrap_or_else(|| token.to_string())
+    }
 }
 
 pub struct RuleEditor {
@@ -43,6 +70,8 @@ pub struct RuleEditor {
     /// Games the live preview counts (visible games).
     pub pool: Vec<GameRow>,
     pub options: RuleOptions,
+    /// Chosen icon glyph (one of `rules::ICONS`).
+    pub icon: Option<String>,
 }
 
 impl RuleEditor {
@@ -404,7 +433,22 @@ impl AppRoot {
         let mut genres: Vec<String> = self.org.pool.iter().flat_map(|r| r.genres.iter().cloned()).collect();
         genres.sort_by_key(|g| g.to_lowercase());
         genres.dedup();
+        // The distinct values the library actually has, most common first.
+        let top = |f: &dyn Fn(&GameRow) -> Vec<String>| -> Vec<String> {
+            let mut n: HashMap<String, usize> = HashMap::new();
+            for r in &self.org.pool {
+                for v in f(r) {
+                    *n.entry(v).or_default() += 1;
+                }
+            }
+            let mut v: Vec<(String, usize)> = n.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+            v.into_iter().map(|(k, _)| k).collect()
+        };
         RuleOptions {
+            themes: top(&|r| r.extra.themes.clone()),
+            features: top(&|r| r.extra.features.clone()),
+            platforms: top(&|r| r.extra.platforms.clone()),
             tags: self.org.tags.clone(),
             stores: self.backend.providers().into_iter().map(|(id, name)| (id.clone(), crate::stores::store_info(&id).map(|s| s.name.to_string()).unwrap_or(name))).collect(),
             genres,
@@ -414,26 +458,20 @@ impl AppRoot {
 
     pub fn open_rule_editor(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         self.org_reload();
-        let (name, rules) = match id.and_then(|i| self.org.smart.iter().find(|s| s.id == i)) {
-            Some(s) => (s.name.clone(), s.rules.clone()),
-            None => (String::new(), RuleSet::new(Mode::All)),
+        let (name, mut rules, icon) = match id.and_then(|i| self.org.smart.iter().find(|s| s.id == i)) {
+            Some(s) => (s.name.clone(), s.rules.clone(), s.icon.clone()),
+            None => (String::new(), RuleSet::new(Mode::All), None),
         };
         self.org.name.set(&name);
-        let mut rules = rules;
-        if id.is_none() && rules.nodes.is_empty() {
-            rules.nodes.push(Node::Rule(Rule::new(Field::Tag)));
-        }
-        self.org.editor = Some(RuleEditor { id, rules, open: None, inputs: HashMap::new(), pool: self.org.pool.clone(), options: self.editor_options() });
+        rules.upgrade_legacy();
+        self.org.editor = Some(RuleEditor { id, rules, open: None, inputs: HashMap::new(), pool: self.org.pool.clone(), options: self.editor_options(), icon });
         cx.notify();
     }
 
     /// "Save current filters as smart collection": opens the editor pre-filled from the filter bar.
     pub fn save_filters_as_smart(&mut self, cx: &mut Context<Self>) {
         self.open_rule_editor(None, cx);
-        let mut rules = rules::from_filter(&self.lib.filter);
-        if rules.nodes.is_empty() {
-            rules.nodes.push(Node::Rule(Rule::new(Field::Tag)));
-        }
+        let rules = rules::from_filter(&self.lib.filter);
         if let Some(ed) = self.org.editor.as_mut() {
             ed.rules = rules;
         }
@@ -465,12 +503,13 @@ impl AppRoot {
                 if let Some(s) = list.iter_mut().find(|s| s.id == id) {
                     s.name = name;
                     s.rules = ed.rules;
+                    s.icon = ed.icon;
                 }
                 id
             }
             None => {
                 let id = rules::next_smart_id(&list);
-                list.push(SmartCollection { id, name, rules: ed.rules });
+                list.push(SmartCollection { id, name, rules: ed.rules, icon: ed.icon });
                 id
             }
         };
@@ -481,6 +520,11 @@ impl AppRoot {
             }
             Err(e) => self.toast(e.to_string(), cx),
         }
+    }
+
+    pub fn close_rule_editor(&mut self, cx: &mut Context<Self>) {
+        self.org.editor = None;
+        cx.notify();
     }
 
     pub fn delete_smart(&mut self, id: u64, cx: &mut Context<Self>) {
