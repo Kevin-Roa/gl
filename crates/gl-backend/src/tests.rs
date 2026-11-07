@@ -602,3 +602,4 @@ fn sync_requested_during_a_sync_runs_again() {
     r.be.sync(); // coalesced into a follow-up run, never dropped
     assert!(r.be.wait_idle(Duration::from_secs(10)));
 }
+include!("link_tests.inc.rs");

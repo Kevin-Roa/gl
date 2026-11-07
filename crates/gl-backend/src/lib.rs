@@ -10,6 +10,7 @@
 
 mod art;
 mod blobcache;
+mod linking;
 mod net;
 mod play;
 mod secrets;
@@ -25,7 +26,8 @@ use gl_platform::AppDirs;
 use gl_providers::ProviderRegistry;
 use gl_store::{BlobStore, GameSort, HiddenFilter, KdfParams, KeyStore, OsKeyStore, ProfileDb, ProfileManager};
 use gl_ui::backend::{
-    AccountInfo, ArtImage, ArtKind, Backend, GameDetail, GameFilter, GameRow, InstalledFilter, LaunchOptions, ProfileStats,
+    AccountInfo, ArtImage, ArtKind, Backend, GameDetail, GameFilter, GameRow, InstalledFilter, LaunchOptions, LinkMethod,
+    LinkedAccountInfo, ProfileStats,
     SortKey, now_unix,
 };
 use serde_json::{Value, json};
@@ -136,9 +138,23 @@ pub(crate) struct Inner {
     pub active: Mutex<Option<play::Active>>,
     /// Version string of the newest update the last check found.
     pub found_update: Mutex<Option<String>>,
+    /// Store account clients (replaceable in tests).
+    pub linkers: RwLock<Arc<gl_providers::link::LinkerRegistry>>,
+    /// Opens URIs and web pages (replaceable in tests).
+    pub opener: RwLock<UriOpener>,
 }
 
+pub type UriOpener = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
 impl Inner {
+    pub(crate) fn linkers(&self) -> Arc<gl_providers::link::LinkerRegistry> {
+        self.linkers.read().unwrap().clone()
+    }
+
+    pub(crate) fn opener(&self) -> UriOpener {
+        self.opener.read().unwrap().clone()
+    }
+
     /// The readable result, plus the updater and release when one is available.
     pub(crate) fn check_updates(&self) -> Result<(String, Option<(Updater, UpdateInfo)>)> {
         let ctx = self.ctx();
@@ -213,8 +229,20 @@ impl RealBackend {
             warning: Mutex::new(None),
             active: Mutex::new(None),
             found_update: Mutex::new(None),
+            linkers: RwLock::new(Arc::new(Default::default())),
+            opener: RwLock::new(Arc::new(|u: &str| gl_platform::open_uri(u))),
         };
         Ok(Self { inner: Arc::new(inner) })
+    }
+
+    /// Replace the store account clients (tests, custom builds).
+    pub fn set_linkers(&self, l: gl_providers::link::LinkerRegistry) {
+        *self.inner.linkers.write().unwrap() = Arc::new(l);
+    }
+
+    /// Replace how URIs and web pages are opened (tests).
+    pub fn set_uri_opener(&self, f: UriOpener) {
+        *self.inner.opener.write().unwrap() = f;
     }
 
     // ---- extras beyond the trait -------------------------------------------------------
@@ -737,7 +765,7 @@ impl Backend for RealBackend {
             .filter(|p| p.id().as_str() != ProviderId::MANUAL)
             .map(|p| {
                 let pid = p.id();
-                let row = rows.iter().find(|a| a.provider == pid);
+                let row = rows.iter().find(|a| a.provider == pid && !linking::is_linked(a));
                 let connected = row.is_some_and(|a| a.config.get("connected").and_then(Value::as_bool) != Some(false));
                 let account = row.and_then(|a| {
                     ctx.as_ref()
@@ -765,7 +793,7 @@ impl Backend for RealBackend {
             return Err(Error::NotFound(format!("provider {provider}")));
         }
         let db = ctx.db.lock().unwrap();
-        let existing = db.list_accounts().map_err(se)?.into_iter().find(|a| a.provider == pid);
+        let existing = db.list_accounts().map_err(se)?.into_iter().find(|a| a.provider == pid && !linking::is_linked(a));
         let name = existing
             .as_ref()
             .map(|a| a.name.clone())
@@ -777,6 +805,39 @@ impl Backend for RealBackend {
         drop(db);
         self.inner.bump();
         Ok(())
+    }
+
+    fn link_methods(&self) -> Vec<LinkMethod> {
+        self.inner.link_methods()
+    }
+
+    fn linked_accounts(&self) -> Vec<LinkedAccountInfo> {
+        let Some(ctx) = self.inner.ctx() else { return Vec::new() };
+        self.inner.linked_rows(&ctx).iter().map(linking::info).collect()
+    }
+
+    fn link_account(&self, provider: &str, fields: BTreeMap<String, String>) -> Result<LinkedAccountInfo> {
+        let ctx = self.require_ctx()?;
+        let info = self.inner.link_account(&ctx, provider, fields)?;
+        Backend::sync(self);
+        Ok(info)
+    }
+
+    fn unlink_account(&self, provider: &str, id: &str) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        self.inner.unlink_account(&ctx, provider, id)
+    }
+
+    fn open_url(&self, url: &str) -> Result<()> {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(Error::Unsupported("only web addresses can be opened".into()));
+        }
+        (self.inner.opener())(url)
+    }
+
+    fn install_game(&self, id: &GameId, source: Option<&SourceId>) -> Result<String> {
+        let ctx = self.require_ctx()?;
+        self.inner.install_game(&ctx, id, source)
     }
 
     fn check_updates(&self) -> Result<String> {

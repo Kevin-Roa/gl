@@ -145,6 +145,40 @@ pub struct AccountInfo {
     pub note: String,
 }
 
+/// One input of an account-linking form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkFieldInfo {
+    pub key: String,
+    pub label: String,
+    /// Mask the input.
+    pub secret: bool,
+    pub help: String,
+}
+
+/// How a store's accounts are linked: the form fields and an optional page to open first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkMethod {
+    pub provider: String,
+    pub fields: Vec<LinkFieldInfo>,
+    pub instructions: String,
+    pub auth_url: Option<String>,
+}
+
+/// A store account linked to the active profile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedAccountInfo {
+    pub provider: String,
+    /// Stable id within the provider; pass back to `unlink_account`.
+    pub id: String,
+    pub label: String,
+    /// Unix seconds of the last successful owned-game sync.
+    pub last_sync: Option<i64>,
+    /// Owned games found by the last sync.
+    pub games: usize,
+    /// Why the last sync failed, in plain words.
+    pub error: Option<String>,
+}
+
 /// A decoded image for the dithering pipeline (8-bit luma plus dominant hue).
 #[derive(Clone, Debug)]
 pub struct ArtImage {
@@ -218,6 +252,30 @@ pub trait Backend: Send + Sync {
     // Stores and maintenance
     fn accounts(&self) -> Vec<AccountInfo>;
     fn set_account_connected(&self, provider: &str, connected: bool) -> Result<()>;
+    // Linked store accounts (per active profile; several per store are allowed)
+    /// Stores that can link accounts, with their forms. Empty when unsupported.
+    fn link_methods(&self) -> Vec<LinkMethod> {
+        Vec::new()
+    }
+    fn linked_accounts(&self) -> Vec<LinkedAccountInfo> {
+        Vec::new()
+    }
+    /// Validate the fields against the store, save the account and start a sync. Blocking (network).
+    fn link_account(&self, _provider: &str, _fields: BTreeMap<String, String>) -> Result<LinkedAccountInfo> {
+        Err(gl_core::Error::Unsupported("account linking is not available in this build".into()))
+    }
+    fn unlink_account(&self, _provider: &str, _id: &str) -> Result<()> {
+        Err(gl_core::Error::Unsupported("account linking is not available in this build".into()))
+    }
+    /// Open a web page (account sign-in) in the system browser.
+    fn open_url(&self, _url: &str) -> Result<()> {
+        Err(gl_core::Error::Unsupported("cannot open a browser here".into()))
+    }
+    /// Open the store client's install prompt for an owned, uninstalled game. Returns a short message.
+    fn install_game(&self, _id: &GameId, _source: Option<&SourceId>) -> Result<String> {
+        Err(gl_core::Error::Unsupported("Installing is not available; use the store client".into()))
+    }
+
     fn check_updates(&self) -> Result<String>;
     /// Download and stage the update found by the last check. Blocking; call off the UI thread.
     fn stage_update(&self) -> Result<String> {
