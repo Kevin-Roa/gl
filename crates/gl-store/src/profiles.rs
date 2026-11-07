@@ -134,6 +134,25 @@ impl ProfileManager {
         })
     }
 
+    /// Renames a profile and/or changes its hue. Names are unique case-insensitively.
+    pub fn update(&self, id: &ProfileId, name: &str, hue: f32) -> Result<Profile> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Other("profile name is empty".into()));
+        }
+        let _g = self.lock.lock().unwrap();
+        let mut reg = self.load()?;
+        if reg.profiles.iter().any(|p| p.id != id.0 && p.name.trim().to_lowercase() == name.to_lowercase()) {
+            return Err(Error::Other(format!("a profile named \"{name}\" already exists")));
+        }
+        let entry = find_mut(&mut reg, id)?;
+        entry.name = name.to_string();
+        entry.hue = hue.rem_euclid(360.0);
+        let p = entry.profile();
+        self.save(&reg)?;
+        Ok(p)
+    }
+
     pub fn delete(&self, id: &ProfileId) -> Result<()> {
         let _g = self.lock.lock().unwrap();
         let mut reg = self.load()?;

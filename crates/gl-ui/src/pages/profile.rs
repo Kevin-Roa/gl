@@ -14,7 +14,7 @@ use crate::{
 };
 
 impl AppRoot {
-    pub fn render_profile(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_profile(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
         let s = self.backend.stats();
         let name = self.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -81,6 +81,7 @@ impl AppRoot {
             div().flex_1().min_w_0().flex().flex_col().gap(t.s(8.0)).child(eyebrow(title, &t)).children(body).into_any_element()
         };
 
+        let editor = self.profile_editor(&t, window, cx);
         div()
             .id("profile-scroll")
             .size_full()
@@ -126,6 +127,7 @@ impl AppRoot {
                             .child(stat("Total playtime", fmt_hours(s.total_secs)))
                             .child(stat("Last 30 days", fmt_hours(s.last_30_days_secs))),
                     )
+                    .child(editor)
                     .child(div().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Hours per week (last 12)", &t)).child(weeks))
                     .child(
                         div()

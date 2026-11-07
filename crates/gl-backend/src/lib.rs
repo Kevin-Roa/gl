@@ -621,6 +621,20 @@ impl Backend for RealBackend {
         Ok((c.profile, c.recovery_key))
     }
 
+    fn update_profile(&self, id: &ProfileId, name: &str, hue: f32) -> Result<Profile> {
+        let p = self.inner.mgr.update(id, name, hue).map_err(se)?;
+        self.inner.bump();
+        Ok(p)
+    }
+
+    fn set_profile_pin(&self, id: &ProfileId, current: Option<&str>, new_pin: &str) -> Result<Option<String>> {
+        self.set_pin(id, current, new_pin).map(Some)
+    }
+
+    fn remove_profile_pin(&self, id: &ProfileId, current: &str) -> Result<()> {
+        self.remove_pin(id, current)
+    }
+
     fn delete_profile(&self, id: &ProfileId) -> Result<()> {
         if self.inner.ctx().is_some_and(|c| &c.profile.id == id) {
             self.lock_profile();

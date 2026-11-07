@@ -231,6 +231,7 @@ pub struct AppRoot {
     pub detail: Option<GameDetail>,
     pub lib: LibState,
     pub settings: SettingsState,
+    pub pedit: crate::pages::ProfileEdit,
     pub picker: PickerState,
     /// First-run / add-profile wizard; replaces the picker while set.
     pub onboard: Option<crate::pages::Onboard>,
@@ -372,8 +373,9 @@ impl AppRoot {
                 list_scroll: gpui::UniformListScrollHandle::new(),
                 detail_cache: None,
             },
+            pedit: crate::pages::ProfileEdit::new(cx),
             settings: SettingsState {
-                section: Section::Theme,
+                section: Section::General,
                 search: mk(cx),
                 sliders: HashMap::new(),
                 hover_key: None,
@@ -973,6 +975,7 @@ impl AppRoot {
                 Some(ob) => (ob.wiz.hue, 0.5),
                 None => (self.profiles.get(self.picker.sel).map(|p| p.hue).unwrap_or(self.tint_hue), 0.5),
             },
+            (Route::Profile | Route::Settings, _, prof) => (prof.as_ref().map(|p| p.hue).unwrap_or(190.0), 0.5),
             (_, Some(r), _) => self.tint_of(r),
             _ => (190.0, 0.5),
         };
@@ -1093,6 +1096,7 @@ impl AppRoot {
         [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args, &self.picker.pin]
             .iter()
             .any(|i| i.focus.is_focused(window))
+            || self.pedit.inputs().iter().any(|i| i.focus.is_focused(window))
             || self.ob_text_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.focus.is_focused(window))
     }
@@ -1127,6 +1131,9 @@ impl AppRoot {
             self.picker.error = None;
         }
         self.ob_poll_inputs();
+        for i in self.pedit.inputs() {
+            i.take_external();
+        }
         for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args] {
             i.take_external();
         }
@@ -1204,6 +1211,10 @@ impl Render for AppRoot {
             hero.accent = t.accent_rgb;
             match (&self.route, &self.selected) {
                 (Route::Profiles, _) => hero.set_game("who", self.tint_hue, 0.5),
+                (Route::Profile | Route::Settings, _) => {
+                    let h = self.profile.as_ref().map(|p| p.hue).unwrap_or(190.0);
+                    hero.set_game("gl", h, 0.5);
+                }
                 (_, Some(r)) => {
                     let art = self.art_for(&r.id, ArtKind::Hero);
                     let (h, s) = art.as_ref().map(|a| (a.hue.0, a.hue.1.max(0.25))).unwrap_or((r.hue, r.sat.max(0.25)));
