@@ -133,6 +133,71 @@ impl GameEdit {
     }
 }
 
+/// The text fields of the metadata editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditForm {
+    pub title: String,
+    pub summary: String,
+    pub developers: String,
+    pub publishers: String,
+    pub genres: String,
+    pub year: String,
+}
+
+impl EditForm {
+    /// Prefill from the game as shown.
+    pub fn of(g: &Game) -> Self {
+        Self {
+            title: g.title.clone(),
+            summary: g.summary.clone().unwrap_or_default(),
+            developers: g.developers.join(", "),
+            publishers: g.publishers.join(", "),
+            genres: g.genres.join(", "),
+            year: g.release_year.map(|y| y.to_string()).unwrap_or_default(),
+        }
+    }
+}
+
+impl GameEdit {
+    /// Turn the editor's fields into an edit. A field that still matches what is shown keeps its
+    /// previous setting (so saving does not freeze fetched values), and an empty field goes back
+    /// to the fetched value.
+    pub fn from_form(prev: &GameEdit, shown: &Game, f: &EditForm) -> GameEdit {
+        fn text(prev: &Option<String>, shown: &str, new: &str) -> Option<String> {
+            let new = new.trim();
+            if new.is_empty() {
+                None
+            } else if new == shown.trim() {
+                prev.clone()
+            } else {
+                Some(new.to_string())
+            }
+        }
+        fn list(prev: &Option<Vec<String>>, shown: &[String], new: &str) -> Option<Vec<String>> {
+            let new = split_list(new);
+            if new.is_empty() {
+                None
+            } else if new == shown {
+                prev.clone()
+            } else {
+                Some(new)
+            }
+        }
+        let year = f.year.trim().parse::<i32>().ok().filter(|y| (1950..=2100).contains(y));
+        GameEdit {
+            title: text(&prev.title, &shown.title, &f.title),
+            summary: text(&prev.summary, shown.summary.as_deref().unwrap_or(""), &f.summary),
+            developers: list(&prev.developers, &shown.developers, &f.developers),
+            publishers: list(&prev.publishers, &shown.publishers, &f.publishers),
+            genres: list(&prev.genres, &shown.genres, &f.genres),
+            release_year: match year {
+                Some(y) if Some(y) == shown.release_year => prev.release_year,
+                other => other,
+            },
+        }
+    }
+}
+
 /// Split "a, b ; c" into trimmed, non-empty items.
 pub fn split_list(s: &str) -> Vec<String> {
     s.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
@@ -459,6 +524,33 @@ mod tests {
         assert_eq!(g.genres, vec!["RPG", "Indie"]);
         assert_eq!(g.developers, vec!["A"]);
         assert!(GameEdit::default().is_empty());
+    }
+
+    #[test]
+    fn saving_the_editor_only_overrides_what_changed() {
+        let shown = Game { title: "Fetched".into(), developers: vec!["A".into()], genres: vec!["RPG".into()], release_year: Some(2020), ..Default::default() };
+        let prev = GameEdit::default();
+        // Untouched form: nothing becomes an override.
+        assert!(GameEdit::from_form(&prev, &shown, &EditForm::of(&shown)).is_empty());
+        // Changed fields become overrides; a previous override stays while its text is unchanged.
+        let mut f = EditForm::of(&shown);
+        f.title = "Mine".into();
+        f.genres = "RPG, Indie".into();
+        let e = GameEdit::from_form(&prev, &shown, &f);
+        assert_eq!(e.title.as_deref(), Some("Mine"));
+        assert_eq!(e.genres, Some(vec!["RPG".to_string(), "Indie".to_string()]));
+        assert_eq!(e.developers, None);
+        let mut shown2 = shown.clone();
+        e.apply(&mut shown2);
+        let again = GameEdit::from_form(&e, &shown2, &EditForm::of(&shown2));
+        assert_eq!(again, e);
+        // Emptying a field reverts it; a bad year is ignored.
+        f = EditForm::of(&shown2);
+        f.title.clear();
+        f.year = "soon".into();
+        let e2 = GameEdit::from_form(&e, &shown2, &f);
+        assert_eq!(e2.title, None);
+        assert_eq!(e2.release_year, None);
     }
 
     #[test]

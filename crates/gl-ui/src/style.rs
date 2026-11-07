@@ -468,6 +468,18 @@ mod tests {
     }
 
     #[test]
+    fn content_background_is_a_dark_tint_of_the_art_colour() {
+        let bg = [11, 12, 15];
+        let warm = content_bg_for(bg, [220, 120, 40], false);
+        let cool = content_bg_for(bg, [40, 120, 220], false);
+        assert!(warm[0] > warm[2] && cool[2] > cool[0], "{warm:?} {cool:?}");
+        // Still dark.
+        assert!(warm.iter().all(|c| *c < 60) && cool.iter().all(|c| *c < 60));
+        // Light themes stay light.
+        assert!(content_bg_for([244, 242, 238], [220, 120, 40], true).iter().all(|c| *c > 190));
+    }
+
+    #[test]
     fn saver_modes() {
         assert!(saver_active("on", false));
         assert!(!saver_active("off", true));

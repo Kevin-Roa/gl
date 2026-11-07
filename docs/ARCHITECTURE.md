@@ -41,6 +41,14 @@ gl-launch: Source + settings layers -> gl-platform spawn -> session -> PlaySessi
 
 `gl-ui/src/onboarding.rs` is the pure wizard (steps, name/PIN validation, transitions, the settings the library step writes); `pages/onboarding.rs` renders it over the profile-picker route and calls `Backend::create_profile_full` (name, hue, optional PIN; returns the one-time recovery key), then `unlock_profile`, settings and `sync`. Library choices are held in the wizard and written after unlock because settings live in the profile database. `RealBackend::sync` coalesces a request made during a running sync into one follow-up run so those settings are picked up.
 
+## Game page data
+
+Details come from IGDB (proxy or user keys) when configured, and otherwise from the public Steam store API for games with a Steam copy (`gl-backend/src/steaminfo.rs`; only the app id is sent, and `general.offline` disables it). Fetched values only fill empty fields (`ProfileDb::fill_game_details`). User data lives apart from fetched rows so re-syncs never touch it: tags (the `Favorite` tag marks favourites), collections, notes (`game.<id>.notes`), metadata edits (`game.<id>.edit`, plus title and summary in the override table) and art overrides. Cover and header art are overridden independently (`game.<id>.art.cover|hero`: a local file, or a downloaded candidate kept in the blob store).
+
+## Page chrome
+
+Pages hand their hint bar to the root with `AppRoot::pin_hints`; the root draws it in a footer so it is always at the bottom of the window. The page background is `Theme::content_bg`, the neutral background pulled toward a dark shade of the current game's art colour, and the shared art layer uses the same colour so they blend. Home reserves `home_recent_height` for the pinned recently-played row and gives the rest to the selected game.
+
 ## Settings
 
 Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives the control, its live preview, the command palette entry and the search entry.

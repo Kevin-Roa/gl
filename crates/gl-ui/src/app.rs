@@ -208,7 +208,7 @@ pub struct GameState {
     /// The metadata editor is open.
     pub editing: bool,
     /// Fetched art options per kind and the one currently applied (index into the list).
-    pub cands: HashMap<ArtKind, (Vec<crate::backend::ArtCandidate>, usize)>,
+    pub cands: HashMap<ArtKind, (Vec<crate::backend::ArtCandidate>, Option<usize>)>,
     pub cands_loading: Option<ArtKind>,
     /// Game ids whose details were already refreshed this session (avoid refetch loops).
     pub refreshed: std::collections::HashSet<GameId>,
@@ -703,9 +703,8 @@ impl AppRoot {
             Route::Library => self.refresh_library(),
             Route::Game(id) => {
                 self.detail = self.backend.game_detail(id);
-                if let Some(d) = &self.detail {
-                    self.game.args.set(&d.launch_options.args);
-                }
+                self.load_game_fields();
+                self.maybe_auto_refresh(id, cx);
                 if let Some(row) = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| &r.id == id) {
                     self.select_game(&row);
                 }
@@ -759,6 +758,16 @@ impl AppRoot {
     }
 
     pub fn play(&mut self, id: &GameId, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_with(id, None, window, cx);
+    }
+
+    /// Launch one specific owned copy of the game.
+    pub fn play_source(&mut self, id: &GameId, source: gl_core::SourceId, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_key = Some(key.to_string());
+        self.play_with(id, Some(source), window, cx);
+    }
+
+    fn play_with(&mut self, id: &GameId, source: Option<gl_core::SourceId>, window: &mut Window, cx: &mut Context<Self>) {
         if self.launching.is_some() {
             return;
         }
@@ -770,7 +779,7 @@ impl AppRoot {
         self.run_bg(
             window,
             cx,
-            move |b| b.launch(&gid, None).map_err(|e| e.to_string()),
+            move |b| b.launch(&gid, source.as_ref()).map_err(|e| e.to_string()),
             move |this, res, window, cx| {
                 this.launching = None;
                 match res {
@@ -1736,5 +1745,20 @@ mod key_tests {
         assert_eq!(nav_for_key("space"), Some(Nav::Accept));
         assert_eq!(nav_for_key("escape"), Some(Nav::Back));
         assert_eq!(nav_for_key("x"), None);
+    }
+
+    #[test]
+    fn home_gives_the_selected_game_the_majority_of_the_page() {
+        for scale in [0.9_f32, 1.0, 1.25, 1.5] {
+            let content = 1080.0 * scale;
+            let hero = home_hero_height(content, scale);
+            let row = home_recent_height(scale);
+            assert!(hero > row * 1.5, "scale {scale}: hero {hero} row {row}");
+            assert!((hero + row - content).abs() < 0.5, "the two sections fill the body");
+            assert!(footer_height(scale) > 0.0);
+        }
+        // Tiny windows never collapse the selected section.
+        assert!(home_hero_height(300.0, 1.0) >= 220.0);
+        assert_eq!(hero_target(&Route::Home, 800.0, 1.0).0, home_hero_height(800.0, 1.0));
     }
 }
