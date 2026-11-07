@@ -700,6 +700,7 @@ impl AppRoot {
         if route == self.route {
             return;
         }
+        crate::decrypt::new_page();
         let motion = cx.global::<Prefs>().d.motion;
         {
             let mut f = self.fx.borrow_mut();
@@ -1350,6 +1351,17 @@ impl Focusable for AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::decrypt::set_enabled(cx.global::<Prefs>().d.motion);
+        let el = self.render_root(window, cx);
+        if crate::decrypt::take_active() {
+            window.request_animation_frame();
+        }
+        el
+    }
+}
+
+impl AppRoot {
+    fn render_root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Preference changes: drop cached covers (theme/scale may have changed).
         let pg = cx.global::<Prefs>().generation;
         if pg != self.prefs_gen {

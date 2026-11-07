@@ -125,7 +125,7 @@ pub fn header_art_url(appid: u64) -> String {
     format!("{CDN}/{appid}/header.jpg")
 }
 
-fn launch_uri(appid: u64) -> LaunchSpec {
+pub(crate) fn launch_uri(appid: u64) -> LaunchSpec {
     LaunchSpec::Uri(format!("steam://rungameid/{appid}"))
 }
 

@@ -115,7 +115,7 @@ impl AppRoot {
                     .rounded(t.s(10.0))
                     .bg(t.art_scrim)
                     .child(eyebrow(if is_continue { "Continue playing" } else { "Selected" }, &t))
-                    .child(div().text_size(t.s(48.0)).font_weight(FontWeight::BOLD).line_height(t.s(52.0)).child(SharedString::from(row.title.clone())))
+                    .child(div().text_size(t.s(48.0)).font_weight(FontWeight::BOLD).line_height(t.s(52.0)).child(crate::decrypt::decrypt("home.title", &row.title)))
                     .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(chapter)))
                     .children((!summary.is_empty()).then(|| {
                         div().max_h(t.s(66.0)).overflow_hidden().text_color(t.dim).line_height(t.s(22.0)).child(SharedString::from(summary))

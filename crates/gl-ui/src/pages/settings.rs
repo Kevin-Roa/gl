@@ -321,7 +321,7 @@ impl AppRoot {
                             .py(t.s(6.0))
                             .rounded(t.s(8.0))
                             .bg(t.art_scrim)
-                            .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(title)))
+                            .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("settings.title", &title)))
                             .child(div().text_color(t.dim).child(SharedString::from(blurb))),
                     ),
             )
@@ -515,7 +515,15 @@ impl AppRoot {
                     .pr(t.s(14.0))
                     .border_b_1()
                     .border_color(t.border)
-                    .child(button(SharedString::from(format!("add-acct-{provider}")), "Add account", BtnKind::Ghost, &t).h(t.target(26.0)).on_click(cx.listener(
+                    .flex()
+                    .gap(t.s(8.0))
+                    .children(method.browser_sign_in.then(|| {
+                        let p = method.provider.clone();
+                        button(SharedString::from(format!("signin-{provider}")), format!("Sign in with {}", crate::stores::store_name(&method.provider)), BtnKind::Primary, &t)
+                            .h(t.target(26.0))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.sign_in_browser(&p, cx)))
+                    }))
+                    .child(button(SharedString::from(format!("add-acct-{provider}")), if method.browser_sign_in { "Use an API key" } else { "Add account" }, BtnKind::Ghost, &t).h(t.target(26.0)).on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| this.open_link_form(m.clone(), window, cx),
                     )))
                     .into_any_element(),
@@ -580,6 +588,20 @@ impl AppRoot {
         );
         out.push(body.into_any_element());
         out
+    }
+
+    /// Sign in through the system browser and link the account (opens the store's page; waits for the callback).
+    pub(crate) fn sign_in_browser(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let provider = provider.to_string();
+        self.toast("Finish signing in in your browser...", cx);
+        self.run_bg_nowin(cx, move |b| b.link_account_browser(&provider).map_err(|e| e.to_string()), |this, res, cx| {
+            match res {
+                Ok(a) => this.toast(format!("Linked {}. Syncing your games...", a.label), cx),
+                Err(e) => this.toast(e, cx),
+            }
+            this.poll_backend(cx);
+            cx.notify();
+        });
     }
 
     fn open_link_form(&mut self, method: crate::backend::LinkMethod, window: &mut Window, cx: &mut Context<Self>) {

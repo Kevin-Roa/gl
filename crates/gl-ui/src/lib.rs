@@ -3,6 +3,7 @@ pub mod art;
 pub mod artstore;
 pub mod backend;
 pub mod components;
+pub mod decrypt;
 pub mod demo;
 pub mod edit;
 pub mod focus;

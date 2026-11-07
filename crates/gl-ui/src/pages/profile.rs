@@ -38,7 +38,7 @@ impl AppRoot {
                 .flex_col()
                 .gap(t.s(4.0))
                 .child(div().font_family(FONT_MONO).text_size(t.s(10.0)).text_color(t.faint).child(SharedString::from(k.to_uppercase())))
-                .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(v)))
+                .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt(&format!("profile.stat.{k}"), &v)))
                 .into_any_element()
         };
         let bar = |label: String, value: String, frac: f32, click: Option<gl_core::GameId>, i: usize, cx: &mut Context<Self>| -> AnyElement {
@@ -101,7 +101,7 @@ impl AppRoot {
                     .justify_between()
                     .pb(t.s(18.0))
                     .child(
-                        div().flex().flex_col().gap(t.s(4.0)).child(eyebrow("Profile", &t)).child(div().text_size(t.s(32.0)).font_weight(FontWeight::BOLD).child(SharedString::from(name))),
+                        div().flex().flex_col().gap(t.s(4.0)).child(eyebrow("Profile", &t)).child(div().text_size(t.s(32.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("profile.name", &name))),
                     )
                     .child(
                         div()
