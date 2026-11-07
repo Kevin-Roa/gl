@@ -41,6 +41,8 @@ pub struct GridKey {
     pub real: bool,
     /// Ordered dithering on (true) or flat banded levels.
     pub dither: bool,
+    /// Palette-banded levels (true) or smooth tone (real art only).
+    pub banded: bool,
 }
 
 fn mask_code(m: Mask) -> u8 {
@@ -82,7 +84,7 @@ pub fn art_sig(a: &ArtImage) -> u64 {
 pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> LevelGrid {
     let (gw, gh) = (key.gw as usize, key.gh as usize);
     match art {
-        Some(a) if key.real => real_grid(a, gw, gh, key.mask, 0.0, key.light, key.dither),
+        Some(a) if key.real => real_grid(a, gw, gh, key.mask, 0.0, key.light, key.dither, key.banded),
         _ => {
             let hash = gl_core::stable_hash(&key.id) ^ (key.variant as u64).wrapping_mul(0x9E37_79B9);
             let params = GenParams::from_hash(hash);
@@ -96,7 +98,7 @@ pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> L
 }
 
 fn file_for(dir: &Path, key: &GridKey) -> PathBuf {
-    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither);
+    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither, key.banded);
     dir.join(format!("{:016x}.lg", gl_core::stable_hash(&name)))
 }
 
@@ -108,7 +110,7 @@ fn encode(key: &GridKey, sig: u64, g: &LevelGrid) -> Vec<u8> {
     b.extend_from_slice(&key.gw.to_le_bytes());
     b.extend_from_slice(&key.gh.to_le_bytes());
     b.extend_from_slice(&key.variant.to_le_bytes());
-    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8]);
+    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8 | (!key.banded as u8) << 1]);
     b.extend_from_slice(&(id.len() as u16).to_le_bytes());
     b.extend_from_slice(id);
     b.extend_from_slice(&g.levels);
@@ -124,15 +126,16 @@ fn decode(b: &[u8]) -> Option<(GridKey, u64, LevelGrid)> {
     let gw = u32::from_le_bytes(b[12..16].try_into().ok()?);
     let gh = u32::from_le_bytes(b[16..20].try_into().ok()?);
     let variant = u32::from_le_bytes(b[20..24].try_into().ok()?);
-    let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, b[27] != 0);
+    let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, b[27] & 1 != 0);
+    let banded = b[27] & 2 == 0;
     let n = u16::from_le_bytes(b[28..30].try_into().ok()?) as usize;
     let id = String::from_utf8(b.get(30..30 + n)?.to_vec()).ok()?;
     let levels = b.get(30 + n..)?;
-    if gw == 0 || gh == 0 || levels.len() != gw as usize * gh as usize || levels.iter().any(|l| *l > 4) {
+    if gw == 0 || gh == 0 || levels.len() != gw as usize * gh as usize || (banded && levels.iter().any(|l| *l > 4)) {
         return None;
     }
-    let grid = LevelGrid { w: gw as usize, h: gh as usize, levels: levels.to_vec() };
-    Some((GridKey { id, variant, gw, gh, mask, light, real, dither }, sig, grid))
+    let grid = LevelGrid { w: gw as usize, h: gh as usize, levels: levels.to_vec(), smooth: !banded && real };
+    Some((GridKey { id, variant, gw, gh, mask, light, real, dither, banded }, sig, grid))
 }
 
 fn disk_read(dir: &Path, key: &GridKey) -> Option<(u64, LevelGrid)> {
@@ -240,6 +243,17 @@ impl GridCache {
         st.prefetch = dir.is_some();
         st.dir = dir;
         self.sh.cv.notify_one();
+    }
+
+    /// Forget every grid held in memory (the files were deleted); textures built from them
+    /// are rebuilt and grids are recomputed on demand.
+    pub fn clear_memory(&self) {
+        let mut st = self.sh.st.lock().unwrap();
+        st.mem.clear();
+        st.queued.clear();
+        st.queue.clear();
+        st.epoch += 1;
+        self.sh.done.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn dir(&self) -> Option<PathBuf> {
@@ -435,7 +449,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(real: bool) -> GridKey {
-        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true }
+        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true, banded: true }
     }
 
     fn art(v: u8) -> Arc<ArtImage> {

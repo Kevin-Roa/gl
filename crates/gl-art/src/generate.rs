@@ -95,6 +95,7 @@ impl Generator {
         mu: f32,
     ) {
         out.resize(w, h);
+        out.smooth = false;
         if self.mask_key != Some((w, h, mask)) {
             self.mask = mask.bake(w, h);
             self.mask_key = Some((w, h, mask));

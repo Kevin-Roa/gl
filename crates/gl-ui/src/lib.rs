@@ -2,6 +2,7 @@ pub mod app;
 pub mod art;
 pub mod artstore;
 pub mod backend;
+pub mod cache_ui;
 pub mod components;
 pub mod decrypt;
 pub mod demo;

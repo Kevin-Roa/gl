@@ -116,6 +116,11 @@ pub struct Derived {
     pub art_scale: u32,
     pub particles: bool,
     pub dither: bool,
+    /// Reduce art to the palette's levels (true) or keep a smooth tone range.
+    pub banded: bool,
+    /// Text decryption effect on, and its speed multiplier (1.0 is normal).
+    pub decrypt: bool,
+    pub decrypt_speed: f32,
     pub density: f32,
     pub motion: bool,
     pub battery_saver: bool,
@@ -156,6 +161,9 @@ impl Prefs {
                 art_scale: 2,
                 particles: true,
                 dither: true,
+                banded: true,
+                decrypt: true,
+                decrypt_speed: 1.0,
                 density: 520.0,
                 motion: true,
                 battery_saver: false,
@@ -184,6 +192,11 @@ impl Prefs {
             Some(Dv::S(s)) => Value::String(s.to_string()),
             None => Value::Null,
         }
+    }
+
+    /// Whether a settings row should be shown given the current values of its dependencies.
+    pub fn visible(&self, def: &crate::schema::Def) -> bool {
+        def.visible(&|k| self.get(k))
     }
 
     pub fn bool(&self, key: &str) -> bool {
@@ -239,6 +252,9 @@ impl Prefs {
             art_scale: self.num("theme.art_scale").round().clamp(1.0, 6.0) as u32,
             particles: self.bool("theme.particles") && !saver,
             dither: self.bool("theme.dither"),
+            banded: self.bool("theme.banded"),
+            decrypt: self.bool("theme.decrypt"),
+            decrypt_speed: crate::decrypt::speed_factor(&self.string("theme.decrypt_speed")),
             density: self.num("theme.density") as f32,
             motion: !reduced && !saver,
             battery_saver: saver,

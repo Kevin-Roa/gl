@@ -12,11 +12,12 @@ pub enum Section {
     Display,
     Power,
     Theme,
+    Cache,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::General,
         Section::Library,
         Section::Stores,
@@ -26,6 +27,7 @@ impl Section {
         Section::Display,
         Section::Power,
         Section::Theme,
+        Section::Cache,
         Section::Updates,
     ];
 
@@ -40,6 +42,7 @@ impl Section {
             Section::Display => "Display mode",
             Section::Power => "Power",
             Section::Theme => "Theme",
+            Section::Cache => "Cache",
             Section::Updates => "Updates",
         }
     }
@@ -55,6 +58,7 @@ impl Section {
             Section::Display => "Desktop, handheld and TV are density, scale and focus presets.",
             Section::Power => "Battery saver lowers frame rate and turns off particles, drift and dissolves.",
             Section::Theme => "Dark or light, art scale, particles, motion.",
+            Section::Cache => "Local art, metadata and image caches. Safe to clear: everything is rebuilt on demand.",
             Section::Updates => "Update channel and checks. gl never sends telemetry.",
         }
     }
@@ -103,6 +107,36 @@ pub struct Def {
     pub default: Dv,
     pub preview: Preview,
     pub keywords: &'static str,
+    /// Shown only while another setting has a given value (see [`Def::visible`]).
+    pub when: Option<Dep>,
+}
+
+/// A dependency on another setting: the dependent row is visible only while `key == eq`.
+#[derive(Clone, Copy, Debug)]
+pub struct Dep {
+    pub key: &'static str,
+    pub eq: Dv,
+}
+
+impl Def {
+    /// Make this setting depend on `key` having value `eq`.
+    pub const fn when(mut self, key: &'static str, eq: Dv) -> Def {
+        self.when = Some(Dep { key, eq });
+        self
+    }
+
+    /// Whether the row should be shown, given a way to read current values. A dependency on
+    /// a missing value keeps the row visible. Dependencies are not chained, so a row only
+    /// reacts to the one setting it names.
+    pub fn visible(&self, value_of: &dyn Fn(&str) -> serde_json::Value) -> bool {
+        let Some(dep) = self.when else { return true };
+        let v = value_of(dep.key);
+        match dep.eq {
+            Dv::B(b) => v.as_bool().is_none_or(|x| x == b),
+            Dv::N(n) => v.as_f64().is_none_or(|x| (x - n).abs() < 1e-9),
+            Dv::S(s) => v.as_str().is_none_or(|x| x == s),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -116,7 +150,7 @@ const fn d(
     preview: Preview,
     keywords: &'static str,
 ) -> Def {
-    Def { key, section, label, help, kind, default, preview, keywords }
+    Def { key, section, label, help, kind, default, preview, keywords, when: None }
 }
 
 use Dv::{B, N, S};
@@ -145,16 +179,22 @@ pub static DEFS: &[Def] = &[
     d("display.tv_safe", Sec::Display, "TV safe area", "Inset on every edge in TV mode.", Range { min: 0.0, max: 10.0, step: 1.0, unit: "%" }, N(3.0), P::TvSafe, "overscan margin"),
     d("display.fullscreen", Sec::Display, "Fullscreen shell mode", "For handheld and TV: hides window chrome.", Toggle, B(false), P::Display, "fullscreen shell kiosk"),
     d("theme.mode", Sec::Theme, "Theme", "Light inverts the art palette's lightness.", Choice(&[("dark", "Dark"), ("light", "Light")]), S("dark"), P::Theme, "dark light appearance color"),
-    d("theme.art_scale", Sec::Theme, "Art scale", "Size of each dither cell. Default 2.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(2.0), P::ArtScale, "dither pixel size"),
-    d("theme.dither", Sec::Theme, "Dithering", "Ordered dither pattern on art. Off renders flat, banded levels.", Toggle, B(true), P::ArtScale, "dither pattern flat bands smooth"),
+    d("theme.art_scale", Sec::Theme, "Art scale", "Size of each dither cell. Default 2.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(2.0), P::ArtScale, "dither pixel size").when("theme.dither", B(true)),
+    d("theme.dither", Sec::Theme, "Dithering", "Ordered dither pattern on art. Off renders flat, banded levels.", Toggle, B(true), P::ArtScale, "dither pattern flat bands smooth").when("theme.banded", B(true)),
+    d("theme.banded", Sec::Theme, "Palette quantization", "Reduces art to the palette's five levels. Off blends art smoothly across the palette for a full tone range, with no banding or dithering.", Toggle, B(true), P::ArtScale, "color colour space compression banding palette levels full smooth gradient"),
     d("theme.particles", Sec::Theme, "Particles", "Drifting specks over the hero. Burst on Play.", Toggle, B(true), P::Particles, "sparkle dots effects"),
     d("theme.density", Sec::Theme, "Particle density", "Cells per particle. Lower is denser.", Range { min: 200.0, max: 1400.0, step: 20.0, unit: "" }, N(520.0), P::Density, "particles count amount"),
     d("theme.parallax", Sec::Theme, "Mouse parallax", "Hero ridges shift with the cursor.", Toggle, B(true), P::Motion, "mouse hero depth"),
+    d("theme.decrypt", Sec::Theme, "Text decryption effect", "Titles and headings scramble, then resolve left to right. Also off with reduced motion.", Toggle, B(true), P::Motion, "scramble text animation titles hacker glitch"),
+    d("theme.decrypt_speed", Sec::Theme, "Decryption speed", "How quickly scrambled text resolves.", Choice(&[("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]), S("normal"), P::Motion, "scramble text animation duration").when("theme.decrypt", B(true)),
     d("theme.glow", Sec::Theme, "Glow", "Used sparingly on the primary action.", Toggle, B(true), P::Theme, "shadow bloom"),
     d("power.battery_saver", Sec::Power, "Battery saver", "Auto turns on at the threshold while unplugged. Low fps, no particles, no drift, no dissolve.", Choice(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]), S("auto"), P::Power, "power low fps battery"),
     d("power.threshold", Sec::Power, "Auto threshold", "Battery level at or below which saver turns on in Auto.", Range { min: 5.0, max: 50.0, step: 5.0, unit: "%" }, N(20.0), P::Power, "battery percent level"),
     d("theme.density_mode", Sec::Theme, "Spacing", "", Choice(&[("comfortable", "Comfortable"), ("compact", "Compact")]), S("comfortable"), P::Display, "compact comfortable padding"),
     d("theme.reduced_motion", Sec::Theme, "Reduced motion", "No drift, parallax, dissolves or transitions.", Toggle, B(false), P::Motion, "animation accessibility"),
+    d("cache.auto_prune", Sec::Cache, "Prune automatically", "On start and when these limits change, delete the oldest cached files over the limits below. Off keeps only the built-in per-cache limits.", Toggle, B(true), P::None, "cache clean limit evict"),
+    d("cache.max_mb", Sec::Cache, "Cache size limit", "Total for art, processed grids, metadata and downloaded images. Oldest entries go first.", Range { min: 256.0, max: 8192.0, step: 256.0, unit: " MB" }, N(2048.0), P::None, "cache size disk space limit maximum").when("cache.auto_prune", B(true)),
+    d("cache.max_age", Sec::Cache, "Discard cached files older than", "Cached art and grids not rewritten for this long are removed. They are rebuilt when needed.", Choice(&[("0", "Never"), ("30", "30 days"), ("90", "90 days"), ("180", "180 days")]), S("0"), P::None, "cache age days expire old").when("cache.auto_prune", B(true)),
     d("updates.channel", Sec::Updates, "Channel", "", Choice(&[("stable", "Stable"), ("beta", "Beta")]), S("stable"), P::None, "release"),
     d("updates.auto_check", Sec::Updates, "Check automatically", "", Toggle, B(true), P::None, "auto"),
 ];
@@ -243,6 +283,23 @@ mod tests {
         let off = find_def("general.offline").expect("offline setting");
         assert!(matches!((off.kind, off.default, off.preview), (Kind::Toggle, Dv::B(false), Preview::Offline)));
         assert!(off.help.len() > 40, "needs explanatory text");
+    }
+
+    #[test]
+    fn dependencies_point_at_real_settings_and_hide_rows() {
+        use serde_json::json;
+        for d in DEFS {
+            if let Some(dep) = d.when {
+                assert!(find_def(dep.key).is_some(), "{} depends on unknown {}", d.key, dep.key);
+                assert_ne!(dep.key, d.key);
+            }
+        }
+        let scale = find_def("theme.art_scale").unwrap();
+        assert!(scale.visible(&|_| json!(true)));
+        assert!(!scale.visible(&|_| json!(false)));
+        assert!(scale.visible(&|_| serde_json::Value::Null), "unknown values keep the row visible");
+        let speed = find_def("theme.decrypt_speed").unwrap();
+        assert!(!speed.visible(&|_| json!(false)));
     }
 
     #[test]

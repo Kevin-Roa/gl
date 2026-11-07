@@ -10,6 +10,7 @@
 
 mod art;
 mod blobcache;
+mod cachectl;
 mod linking;
 mod emu;
 mod meta;
@@ -436,6 +437,25 @@ impl Backend for RealBackend {
 
     fn art_counter(&self) -> u64 {
         self.inner.art_counter.load(Ordering::Relaxed)
+    }
+
+    fn cache_usage(&self) -> gl_ui::backend::CacheUsage {
+        match self.inner.ctx() {
+            Some(ctx) => cachectl::usage(&self.inner.data_dir, &ctx),
+            None => Default::default(),
+        }
+    }
+
+    fn cache_clear(&self, kind: gl_ui::backend::CacheKind) -> Result<u64> {
+        let ctx = self.inner.ctx().ok_or_else(|| Error::Other("No profile is unlocked".into()))?;
+        let freed = cachectl::clear(&self.inner.data_dir, &ctx, kind);
+        // Art decodes again on demand; the UI refreshes when this ticks.
+        self.inner.art_counter.fetch_add(1, Ordering::Relaxed);
+        Ok(freed)
+    }
+
+    fn cache_prune(&self, policy: gl_ui::backend::CachePolicy) -> u64 {
+        self.inner.ctx().map_or(0, |ctx| cachectl::prune(&self.inner.data_dir, &ctx, policy))
     }
 
     fn art_cache_dir(&self) -> Option<std::path::PathBuf> {

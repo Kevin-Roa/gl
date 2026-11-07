@@ -21,6 +21,7 @@ gl-merge = { path = "../gl-merge" }
 gl-metadata = { path = "../gl-metadata" }
 gl-ui = { path = "../gl-ui" }
 serde_json = "1"
+tracing = "0.1"
 sha2 = "0.10"
 ureq = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

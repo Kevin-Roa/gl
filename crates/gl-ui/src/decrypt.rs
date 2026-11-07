@@ -22,7 +22,16 @@ const MAX_MS: f32 = 900.0;
 /// How often the scramble glyphs change.
 const TICK_MS: f32 = 55.0;
 
-/// Total duration for `chars` characters.
+/// Speed multiplier for a `theme.decrypt_speed` choice value.
+pub fn speed_factor(choice: &str) -> f32 {
+    match choice {
+        "slow" => 0.55,
+        "fast" => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// Total duration for `chars` characters at normal speed.
 pub fn duration_ms(chars: usize) -> f32 {
     (LEAD_MS + STEP_MS * chars as f32).min(MAX_MS)
 }
@@ -69,16 +78,22 @@ struct State {
     entries: HashMap<String, Entry>,
     epoch: u64,
     enabled: bool,
+    speed: f32,
     active: bool,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { enabled: true, ..State::default() });
+    static STATE: RefCell<State> = RefCell::new(State { enabled: true, speed: 1.0, ..State::default() });
 }
 
 /// Turn the effect on or off (the Motion preference). Off shows text as-is.
 pub fn set_enabled(on: bool) {
     STATE.with(|s| s.borrow_mut().enabled = on);
+}
+
+/// Set the playback speed multiplier (1.0 is normal; larger resolves faster).
+pub fn set_speed(speed: f32) {
+    STATE.with(|s| s.borrow_mut().speed = speed.clamp(0.1, 10.0));
 }
 
 /// A new page was entered: every key replays its effect the next time it is drawn.
@@ -107,7 +122,7 @@ pub fn decrypt(key: &str, text: &str) -> SharedString {
             st.entries.insert(key.to_string(), Entry { target: text.to_string(), start: now, epoch });
         }
         let e = &st.entries[key];
-        let ms = now.duration_since(e.start).as_secs_f32() * 1000.0;
+        let ms = now.duration_since(e.start).as_secs_f32() * 1000.0 * st.speed;
         if ms >= duration_ms(text.chars().count()) {
             return SharedString::from(text.to_string());
         }
@@ -153,11 +168,19 @@ mod tests {
     }
 
     #[test]
+    fn speed_factors_order() {
+        assert!(speed_factor("slow") < speed_factor("normal"));
+        assert!(speed_factor("normal") < speed_factor("fast"));
+        assert_eq!(speed_factor("bogus"), 1.0);
+    }
+
+    #[test]
     fn disabled_and_replay() {
         set_enabled(false);
         assert_eq!(decrypt("k", "Hello").as_ref(), "Hello");
         assert!(!take_active());
         set_enabled(true);
+        set_speed(1.0);
         let first = decrypt("k", "Hello");
         assert_ne!(first.as_ref(), "Hello");
         assert!(take_active());

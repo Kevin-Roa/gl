@@ -27,8 +27,26 @@ pub fn quantize_luma_opt(
     shift: f32,
     dither: bool,
 ) -> LevelGrid {
+    quantize_luma_mode(luma, sw, sh, w, h, mask, shift, dither, true)
+}
+
+/// Like [`quantize_luma_opt`]; `banded` false skips palette quantization entirely: the grid
+/// keeps a smooth 0..=255 tone (`LevelGrid::smooth`) blended across the palette when rendered.
+#[allow(clippy::too_many_arguments)]
+pub fn quantize_luma_mode(
+    luma: &[u8],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    mask: Mask,
+    shift: f32,
+    dither: bool,
+    banded: bool,
+) -> LevelGrid {
     assert_eq!(luma.len(), sw * sh);
     let mut grid = LevelGrid::new(w, h);
+    grid.smooth = !banded;
     if w == 0 || h == 0 || sw == 0 || sh == 0 {
         return grid;
     }
@@ -74,7 +92,7 @@ pub fn quantize_luma_opt(
         for x in 0..w {
             let i = y * w + x;
             let val = ((small[i] - lo) / span).clamp(0.0, 1.0) * mask[i];
-            grid.levels[i] = quantize_opt(val, x, y, dither);
+            grid.levels[i] = if banded { quantize_opt(val, x, y, dither) } else { (val * 255.0).round() as u8 };
         }
     }
     grid
@@ -136,6 +154,22 @@ mod tests {
         let g = quantize_luma(&luma, sw, sh, 32, 8, Mask::None, 0.0);
         assert!(g.levels.contains(&0));
         assert!(g.levels.contains(&4));
+    }
+
+    #[test]
+    fn smooth_mode_keeps_full_tone_range() {
+        let (sw, sh) = (64, 8);
+        let luma: Vec<u8> = (0..sh).flat_map(|_| (0..sw).map(|x| (x * 4) as u8)).collect();
+        let g = quantize_luma_mode(&luma, sw, sh, 64, 8, Mask::None, 0.0, true, false);
+        assert!(g.smooth);
+        let mut distinct: Vec<u8> = g.levels.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert!(distinct.len() > 5, "{distinct:?}");
+        let pal = crate::Palette::dark(200.0, 0.5);
+        let mut out = vec![0u8; 64 * 8 * 4];
+        g.to_rgba(&pal, [10, 10, 10], &mut out);
+        assert_eq!(&out[..3], &[10, 10, 10]);
     }
 
     #[test]

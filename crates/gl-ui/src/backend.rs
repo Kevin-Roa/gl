@@ -404,7 +404,58 @@ pub enum ArtKind {
     Cover,
 }
 
+/// How much disk the local caches use (active profile), in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    /// Decoded art images.
+    pub art: u64,
+    /// Processed (dithered) art grids.
+    pub grids: u64,
+    /// Cached store/metadata responses.
+    pub metadata: u64,
+    /// Downloaded images (covers, screenshots) kept in the blob store.
+    pub blobs: u64,
+    /// Folder holding the file caches, when there is one.
+    pub location: Option<std::path::PathBuf>,
+}
+
+impl CacheUsage {
+    pub fn total(&self) -> u64 {
+        self.art + self.grids + self.metadata + self.blobs
+    }
+}
+
+/// Which cache to clear. Everything cached is rebuilt on demand; user data is never touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheKind {
+    Art,
+    Grids,
+    Metadata,
+    Blobs,
+    All,
+}
+
+/// Auto-prune limits. A zero field means "no limit".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CachePolicy {
+    pub max_bytes: u64,
+    pub max_age_days: u32,
+}
+
 pub trait Backend: Send + Sync {
+    /// Disk used by each local cache for the active profile.
+    fn cache_usage(&self) -> CacheUsage {
+        CacheUsage::default()
+    }
+    /// Delete one cache (or all). Returns the number of bytes freed.
+    fn cache_clear(&self, _kind: CacheKind) -> Result<u64> {
+        Ok(0)
+    }
+    /// Enforce size and age limits, oldest first. Returns the number of bytes freed.
+    fn cache_prune(&self, _policy: CachePolicy) -> u64 {
+        0
+    }
+
     /// Increments whenever library data changes in the background (sync finished, playtime
     /// updated, metadata arrived, ...). The UI polls this cheaply and refreshes when it moves.
     fn change_counter(&self) -> u64 {

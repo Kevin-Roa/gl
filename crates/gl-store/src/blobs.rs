@@ -128,6 +128,40 @@ impl BlobStore {
         Ok(self.len()? == 0)
     }
 
+    /// Stored (encrypted) bytes of entries whose key starts with `prefix`.
+    pub fn bytes_with_prefix(&self, prefix: &str) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM blobs WHERE substr(key, 1, ?1) = ?2",
+            params![prefix.chars().count() as i64, prefix],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
+    }
+
+    /// Delete entries whose key starts with `prefix`. Returns how many were removed.
+    pub fn remove_prefix(&mut self, prefix: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM blobs WHERE substr(key, 1, ?1) = ?2",
+            params![prefix.chars().count() as i64, prefix],
+        )?)
+    }
+
+    /// Delete every entry whose key starts with none of `keep`. Returns how many were removed.
+    pub fn remove_except_prefixes(&mut self, keep: &[&str]) -> Result<usize> {
+        let mut n = 0;
+        let keys: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT key FROM blobs")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for k in keys {
+            if !keep.iter().any(|p| k.starts_with(p)) {
+                n += self.conn.execute("DELETE FROM blobs WHERE key = ?1", [k])?;
+            }
+        }
+        Ok(n)
+    }
+
     pub fn max_bytes(&self) -> u64 {
         self.max_bytes
     }
@@ -184,6 +218,21 @@ mod tests {
         assert!(!s.contains("b").unwrap());
         s.clear().unwrap();
         assert!(s.is_empty().unwrap());
+    }
+
+    #[test]
+    fn prefix_accounting_and_removal() {
+        let mut s = BlobStore::open_in_memory(&Key::random(), 100_000).unwrap();
+        s.put("mc/a", &[1; 100]).unwrap();
+        s.put("mc/b", &[1; 40]).unwrap();
+        s.put("art/x", &[1; 10]).unwrap();
+        s.put("art-override/y", &[1; 10]).unwrap();
+        assert_eq!(s.bytes_with_prefix("mc/").unwrap(), 140 + 2 * OVERHEAD);
+        assert_eq!(s.bytes_with_prefix("art/").unwrap(), 10 + OVERHEAD);
+        assert_eq!(s.remove_except_prefixes(&["mc/", "art-override/"]).unwrap(), 1);
+        assert!(!s.contains("art/x").unwrap());
+        assert_eq!(s.remove_prefix("mc/").unwrap(), 2);
+        assert_eq!(s.len().unwrap(), 1);
     }
 
     #[test]

@@ -148,6 +148,7 @@ pub struct SettingsState {
     pub link_b: InputState,
     pub emu: crate::pages::emulators::EmuUi,
     pub update: crate::update_ui::UpdateUi,
+    pub cache: crate::cache_ui::CacheUi,
     pub scroll: gpui::ScrollHandle,
 }
 
@@ -494,6 +495,7 @@ impl AppRoot {
                 link_b: mk(cx),
                 emu: crate::pages::emulators::EmuUi::new(&mut || mk(cx)),
                 update: Default::default(),
+                cache: Default::default(),
                 scroll: gpui::ScrollHandle::new(),
             },
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
@@ -537,7 +539,74 @@ impl AppRoot {
     pub fn set_pref(&mut self, key: &str, v: Value, cx: &mut Context<Self>) {
         cx.global_mut::<Prefs>().set(key, v.clone());
         let _ = self.writer.send(WriteMsg::Set(key.to_string(), v));
+        if key.starts_with("cache.") {
+            self.auto_prune_cache(cx);
+        }
         cx.notify();
+    }
+
+    /// Enforce the cache limits from preferences on the background executor.
+    pub fn auto_prune_cache(&mut self, cx: &mut Context<Self>) {
+        let policy = crate::cache_ui::policy_from(cx.global::<Prefs>());
+        self.run_bg_nowin(
+            cx,
+            move |b| b.cache_prune(policy),
+            |this, freed, cx| {
+                if freed > 0 {
+                    this.settings.cache.fresh = false;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Measure the caches off-thread for the Cache pane.
+    pub fn measure_cache(&mut self, cx: &mut Context<Self>) {
+        if self.settings.cache.measuring {
+            return;
+        }
+        self.settings.cache.measuring = true;
+        self.settings.cache.fresh = true;
+        self.run_bg_nowin(
+            cx,
+            |b| b.cache_usage(),
+            |this, usage, cx| {
+                this.settings.cache.measuring = false;
+                this.settings.cache.usage = Some(usage);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Clear one cache (the caller already confirmed), then refresh the numbers.
+    pub fn clear_cache(&mut self, kind: crate::backend::CacheKind, cx: &mut Context<Self>) {
+        if self.settings.cache.working {
+            return;
+        }
+        self.settings.cache.working = true;
+        self.settings.cache.confirm = None;
+        cx.notify();
+        self.run_bg_nowin(
+            cx,
+            move |b| b.cache_clear(kind),
+            move |this, res, cx| {
+                this.settings.cache.working = false;
+                match res {
+                    Ok(freed) => {
+                        if matches!(kind, crate::backend::CacheKind::Grids | crate::backend::CacheKind::All) {
+                            this.covers.borrow().grids.clear_memory();
+                        }
+                        if matches!(kind, crate::backend::CacheKind::Art | crate::backend::CacheKind::All) {
+                            this.art.borrow_mut().invalidate();
+                        }
+                        this.toast(format!("Cleared {} ({} freed)", kind.label(), crate::cache_ui::format_bytes(freed)), cx);
+                    }
+                    Err(e) => this.toast(format!("Could not clear {}: {e}", kind.label()), cx),
+                }
+                this.settings.cache.fresh = false;
+                cx.notify();
+            },
+        );
     }
 
     /// Persist a value that does not affect appearance (usage history, bindings).
@@ -641,9 +710,11 @@ impl AppRoot {
         match res {
             Ok(d) => {
                 self.profile = d.profile;
+                self.settings.cache = Default::default();
                 let auto = cx.global::<Prefs>().power_auto();
                 cx.set_global(Prefs::new(d.settings.clone()));
                 cx.global_mut::<Prefs>().set_power_auto(auto);
+                self.auto_prune_cache(cx);
                 self.pal_usage = d.settings.get(crate::palette::USAGE_KEY).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.pal_index = None;
                 self.pad.bindings = d.settings.get(crate::pad::BINDINGS_KEY).map(crate::pad::bindings_from_json).unwrap_or_default();
@@ -1397,7 +1468,11 @@ impl Focusable for AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::decrypt::set_enabled(cx.global::<Prefs>().d.motion);
+        {
+            let d = cx.global::<Prefs>().d;
+            crate::decrypt::set_enabled(d.motion && d.decrypt);
+            crate::decrypt::set_speed(d.decrypt_speed);
+        }
         let el = self.render_root(window, cx);
         if crate::decrypt::take_active() {
             window.request_animation_frame();
@@ -1451,6 +1526,7 @@ impl AppRoot {
                 density: d.density,
                 parallax: d.parallax,
                 dither: d.dither,
+                banded: d.banded,
             });
             hero.accent = t.accent_rgb;
             {
@@ -1488,6 +1564,7 @@ impl AppRoot {
                 density: d.density,
                 parallax: d.parallax,
                 dither: d.dither,
+                banded: d.banded,
             });
             pv.accent = t.accent_rgb;
             if let Some(r) = &self.selected {
@@ -1860,7 +1937,7 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" => {
+            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" | "settings-cache" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-profiles" => Section::Profiles,
@@ -1871,6 +1948,7 @@ impl AppRoot {
                     "settings-library" => Section::Library,
                     "settings-emulators" => Section::Emulators,
                     "settings-updates" => Section::Updates,
+                    "settings-cache" => Section::Cache,
                     _ => Section::Theme,
                 };
                 self.go(Route::Settings, cx);
