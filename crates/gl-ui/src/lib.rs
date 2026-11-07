@@ -13,6 +13,7 @@ pub mod pages;
 pub mod palette;
 pub mod particles;
 pub mod schema;
+pub mod scrollbar;
 pub mod stores;
 pub mod style;
 pub mod update_ui;
