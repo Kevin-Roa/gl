@@ -35,6 +35,7 @@ impl AppRoot {
         let installed = d.installed();
         let id_a = id.clone();
         let id_b = id.clone();
+        let id_i = id.clone();
         let hero_h = 420.0 * t.scale.min(1.15);
         let pad = t.pad(44.0);
         add_scroller(&self.game.scroll);
@@ -51,8 +52,9 @@ impl AppRoot {
         } else if installed {
             button("g-play", "Another game is running", BtnKind::Ghost, &t).into_any_element()
         } else {
-            button("g-install", "Install", BtnKind::Ghost, &t)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toast("Installing is not part of v1; use the store client", cx)))
+            button("g-install", "Install", BtnKind::Primary, &t)
+                .w(t.s(120.0))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.install(&id_i, window, cx)))
                 .into_any_element()
         };
         let hidden = d.game.hidden;

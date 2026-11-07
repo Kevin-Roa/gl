@@ -399,7 +399,7 @@ impl AppRoot {
         } else if row.installed {
             button("dp-play", if launching { "Launching..." } else { "Play" }, BtnKind::Primary, &t).w(t.s(100.0)).disabled(launching).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id, window, cx))).into_any_element()
         } else {
-            button("dp-inst", "Not installed", BtnKind::Ghost, &t).into_any_element()
+            button("dp-inst", "Install", BtnKind::Primary, &t).w(t.s(100.0)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.install(&id, window, cx))).into_any_element()
         };
         div()
             .id("detail-panel")
