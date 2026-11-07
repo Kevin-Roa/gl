@@ -1,4 +1,4 @@
-//! Profile dropdown (top right) and the custom window controls that replace the OS title bar.
+﻿//! Profile dropdown (top right) and the custom window controls that replace the OS title bar.
 //!
 //! The menu is an overlay that owns navigation while open (like the palette): Up/Down move,
 //! Accept runs, Right opens the profile switcher, Left/Back steps out, Menu closes. It is
@@ -305,9 +305,20 @@ impl AppRoot {
         let maxed = window.is_maximized();
         let w = t.s(46.0);
         let ink = t.dim;
+        // Every glyph is built from 1px pieces in a shared 10x10 box so the three buttons have the
+        // same optical size and centre, and follow the cell's hover colour through a group.
+        let piece = |group: &'static str, danger: bool| {
+            let hover = if danger { t.on_accent } else { t.text };
+            div().absolute().bg(ink).group_hover(group, move |s| s.bg(hover))
+        };
+        let outline = |group: &'static str| {
+            let hover = t.text;
+            div().absolute().border_1().border_color(ink).group_hover(group, move |s| s.border_color(hover))
+        };
         let cell = |id: &'static str, area: WindowControlArea, glyph: AnyElement, danger: bool| {
             div()
                 .id(id)
+                .group(id)
                 .w(w)
                 .h(h)
                 .flex_none()
@@ -315,23 +326,28 @@ impl AppRoot {
                 .items_center()
                 .justify_center()
                 .window_control_area(area)
-                .text_color(ink)
-                .hover(move |s| if danger { s.bg(t.danger).text_color(t.on_accent) } else { s.bg(t.tinted(0.14)).text_color(t.text) })
-                .child(glyph)
+                .hover(move |s| if danger { s.bg(t.danger) } else { s.bg(t.tinted(0.14)) })
+                .child(div().relative().flex_none().w(px(10.0)).h(px(10.0)).child(glyph))
         };
-        let line = div().w(px(10.0)).h(px(1.0)).bg(ink).into_any_element();
+        let line = piece("wc-min", false).left_0().top(px(5.0)).w(px(10.0)).h(px(1.0)).into_any_element();
         let boxed = if maxed {
             div()
-                .relative()
-                .w(px(10.0))
-                .h(px(10.0))
-                .child(div().absolute().top_0().right_0().w(px(7.0)).h(px(7.0)).border_1().border_color(ink))
-                .child(div().absolute().bottom_0().left_0().w(px(7.0)).h(px(7.0)).border_1().border_color(ink).bg(t.bg_hsla()))
+                .absolute()
+                .size_full()
+                .child(outline("wc-max").top_0().right_0().w(px(8.0)).h(px(8.0)))
+                .child(outline("wc-max").bottom_0().left_0().w(px(8.0)).h(px(8.0)).bg(t.bg_hsla()))
                 .into_any_element()
         } else {
-            div().w(px(10.0)).h(px(10.0)).border_1().border_color(ink).into_any_element()
+            outline("wc-max").size_full().into_any_element()
         };
-        let cross = div().text_size(px(16.0)).child("\u{d7}").into_any_element();
+        let mut cross = div().absolute().size_full();
+        for i in 0..10 {
+            let f = i as f32;
+            cross = cross
+                .child(piece("wc-close", true).left(px(f)).top(px(f)).w(px(1.0)).h(px(1.0)))
+                .child(piece("wc-close", true).left(px(9.0 - f)).top(px(f)).w(px(1.0)).h(px(1.0)));
+        }
+        let cross = cross.into_any_element();
         Some(
             div()
                 .flex()

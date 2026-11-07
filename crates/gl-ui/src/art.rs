@@ -194,6 +194,9 @@ pub struct HeroArt {
     pub cursor: Option<(f32, f32)>,
     /// When false the art holds its current time (unfocused / hidden).
     pub running: bool,
+    /// Slow time-driven pan on top of the cursor parallax (the "Ambient drift" setting).
+    pub ambient: bool,
+    last_step: i32,
     pub accent: Rgb,
     version: u64,
     /// Frozen preview mode: fixed time, no cursor interaction.
@@ -224,6 +227,8 @@ impl HeroArt {
             style: ArtStyle::default(),
             cursor: None,
             running: true,
+            ambient: true,
+            last_step: 0,
             accent: [255, 255, 255],
             version: 0,
             fixed_time: None,
@@ -323,16 +328,30 @@ impl HeroArt {
                 f32::from(mp.y - bounds.origin.y) / f32::from(bounds.size.height),
             )
         });
-        let mu_target = match (self.cursor, st.parallax && st.motion) {
+        let cursor_mu = match (self.cursor, st.parallax && st.motion) {
             (Some((u, _)), true) => u - 0.5,
             _ => 0.0,
         };
+        // Ambient drift: a slow, time-driven pan (two incommensurate sines, a few cells at most).
+        // `t` only advances while running, so it stops when the window is unfocused.
+        let ambient_mu = if self.ambient && st.motion { 0.2 * (self.t * 0.13).sin() + 0.07 * (self.t * 0.31 + 1.3).sin() } else { 0.0 };
+        let mu_target = cursor_mu + ambient_mu;
         let before = self.mu;
         self.mu += (mu_target - self.mu) * (1.0 - (-dt * 7.0).exp());
         if (self.mu - mu_target).abs() < 0.0005 {
             self.mu = mu_target;
         }
-        let parallax_moved = (self.mu - before).abs() > 1e-5;
+        // Real art is quantized per whole-cell step, so only a step change needs a new frame;
+        // generated art takes `mu` continuously.
+        let step = parallax_step(self.mu, gw);
+        let parallax_moved = if self.cur.real.is_some() && self.prev.is_none() {
+            let moved = step != self.last_step;
+            self.last_step = step;
+            moved
+        } else {
+            self.last_step = step;
+            (self.mu - before).abs() > 1e-5
+        };
 
         // Dissolve progress.
         let mut k = None;
