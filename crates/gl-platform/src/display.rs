@@ -17,29 +17,49 @@ impl DisplayMode {
     }
 }
 
-const HANDHELD_MODELS: &[&str] =
-    &["rog ally", "legion go", "steam deck", "jupiter", "galileo", "msi claw", "onexplayer", "ayaneo", "gpd win"];
+const HANDHELD_MODELS: &[&str] = &[
+    "rog ally",
+    "legion go",
+    "steam deck",
+    "jupiter",
+    "galileo",
+    "msi claw",
+    "onexplayer",
+    "ayaneo",
+    "gpd win",
+];
 
 pub(crate) fn classify_product(name: &str) -> DisplayMode {
     let n = name.to_ascii_lowercase();
-    if HANDHELD_MODELS.iter().any(|m| n.contains(m)) { DisplayMode::Handheld } else { DisplayMode::Desktop }
+    if HANDHELD_MODELS.iter().any(|m| n.contains(m)) {
+        DisplayMode::Handheld
+    } else {
+        DisplayMode::Desktop
+    }
 }
 
 /// Best-effort guess. `GL_DISPLAY_MODE` overrides; otherwise hardware model heuristics.
 pub fn display_hint() -> DisplayMode {
-    if let Some(m) = std::env::var("GL_DISPLAY_MODE").ok().and_then(|v| DisplayMode::parse(&v)) {
+    if let Some(m) = std::env::var("GL_DISPLAY_MODE")
+        .ok()
+        .and_then(|v| DisplayMode::parse(&v))
+    {
         return m;
     }
     if std::env::var_os("SteamDeck").is_some() {
         return DisplayMode::Handheld;
     }
-    product_name().map(|n| classify_product(&n)).unwrap_or_default()
+    product_name()
+        .map(|n| classify_product(&n))
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]
 fn product_name() -> Option<String> {
     use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
-    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS").ok()?;
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS")
+        .ok()?;
     k.get_value("SystemProductName").ok()
 }
 

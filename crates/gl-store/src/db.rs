@@ -4,7 +4,9 @@ use crate::{
     error::{Error, Result},
     types::*,
 };
-use gl_core::{Game, GameId, LaunchSpec, PlaySession, ProviderId, Source, SourceId, normalize_title};
+use gl_core::{
+    Game, GameId, LaunchSpec, PlaySession, ProviderId, Source, SourceId, normalize_title,
+};
 use rusqlite::{
     Connection, OptionalExtension, Row, params, params_from_iter,
     types::{Type, Value},
@@ -20,8 +22,7 @@ const BLOB_FILE: &str = "blobs.db";
 const WEEK_SECS: i64 = 7 * 24 * 3600;
 
 /// Each entry upgrades the schema by one version (stored in `PRAGMA user_version`).
-const MIGRATIONS: &[&str] = &[
-    "
+const MIGRATIONS: &[&str] = &["
     CREATE TABLE games (
         id           TEXT PRIMARY KEY,
         title        TEXT NOT NULL,
@@ -109,8 +110,7 @@ const MIGRATIONS: &[&str] = &[
         kind TEXT NOT NULL CHECK (kind IN ('merge', 'split')),
         PRIMARY KEY (a, b)
     ) WITHOUT ROWID;
-    ",
-];
+    "];
 
 /// An unlocked per-profile library database. Dropping or [`lock`](Self::lock)ing it closes the
 /// connection and zeroizes the key.
@@ -122,7 +122,9 @@ pub struct ProfileDb {
 
 impl std::fmt::Debug for ProfileDb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProfileDb").field("dir", &self.dir).finish_non_exhaustive()
+        f.debug_struct("ProfileDb")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
     }
 }
 
@@ -144,8 +146,14 @@ impl ProfileDb {
             conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", &*key.hex()))?;
         }
         // Fails here when the key is wrong or the file is not a database.
-        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-            .map_err(|e| Error::Crypto(format!("cannot read database (wrong key or corrupt file): {e}")))?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| {
+            Error::Crypto(format!(
+                "cannot read database (wrong key or corrupt file): {e}"
+            ))
+        })?;
         if file {
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -164,7 +172,9 @@ impl ProfileDb {
     }
 
     pub fn schema_version(&self) -> Result<u32> {
-        Ok(self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
 
     /// The encrypted blob cache that lives beside this database.
@@ -207,35 +217,50 @@ impl ProfileDb {
     }
 
     pub fn delete_game(&self, id: &GameId) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM games WHERE id = ?1", [id.as_str()])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM games WHERE id = ?1", [id.as_str()])?
+            > 0)
     }
 
     pub fn delete_source(&self, id: &SourceId) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM sources WHERE id = ?1", [id.as_str()])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM sources WHERE id = ?1", [id.as_str()])?
+            > 0)
     }
 
     pub fn get_game(&self, id: &GameId) -> Result<Option<Game>> {
-        let mut f = GameFilter { hidden: HiddenFilter::Include, ..Default::default() };
+        let mut f = GameFilter {
+            hidden: HiddenFilter::Include,
+            ..Default::default()
+        };
         f.limit = Some(1);
         let mut games = self.query_games(&f, Some(id))?;
         Ok(games.pop())
     }
 
     pub fn get_game_with_sources(&self, id: &GameId) -> Result<Option<GameWithSources>> {
-        let Some(game) = self.get_game(id)? else { return Ok(None) };
+        let Some(game) = self.get_game(id)? else {
+            return Ok(None);
+        };
         let sources = self.sources_for_game(id)?;
         Ok(Some(GameWithSources { game, sources }))
     }
 
     pub fn sources_for_game(&self, id: &GameId) -> Result<Vec<Source>> {
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT {SOURCE_COLS} FROM sources WHERE game_id = ?1 ORDER BY id"))?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SOURCE_COLS} FROM sources WHERE game_id = ?1 ORDER BY id"
+        ))?;
         let rows = stmt.query_map([id.as_str()], source_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every source in the library, for sync and merge passes.
     pub fn all_sources(&self) -> Result<Vec<Source>> {
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT {SOURCE_COLS} FROM sources ORDER BY id"))?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("SELECT {SOURCE_COLS} FROM sources ORDER BY id"))?;
         let rows = stmt.query_map([], source_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -267,7 +292,8 @@ impl ProfileDb {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM tags WHERE game_id = ?1", [id.as_str()])?;
         {
-            let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO tags(game_id, tag) VALUES(?1, ?2)")?;
+            let mut ins =
+                tx.prepare_cached("INSERT OR IGNORE INTO tags(game_id, tag) VALUES(?1, ?2)")?;
             for t in tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
                 ins.execute(params![id.as_str(), t])?;
             }
@@ -277,9 +303,9 @@ impl ProfileDb {
 
     /// All tags in use with their game counts, most used first.
     pub fn all_tags(&self) -> Result<Vec<(String, usize)>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT tag, COUNT(*) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT tag, COUNT(*) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag",
+        )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -320,7 +346,12 @@ impl ProfileDb {
     // ---- sessions and stats ------------------------------------------------------------
 
     /// Starts a play session at `started_at` (unix seconds) and returns its id.
-    pub fn record_session_start(&self, game: &GameId, source: &SourceId, started_at: i64) -> Result<i64> {
+    pub fn record_session_start(
+        &self,
+        game: &GameId,
+        source: &SourceId,
+        started_at: i64,
+    ) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO play_sessions(game_id, source_id, started_at) VALUES(?1, ?2, ?3)",
             params![game.as_str(), source.as_str(), started_at],
@@ -344,7 +375,10 @@ impl ProfileDb {
         };
         let ended_at = ended_at.max(started);
         let secs = ended_at - started;
-        tx.execute("UPDATE play_sessions SET ended_at = ?2 WHERE id = ?1", params![session, ended_at])?;
+        tx.execute(
+            "UPDATE play_sessions SET ended_at = ?2 WHERE id = ?1",
+            params![session, ended_at],
+        )?;
         tx.execute(
             "UPDATE sources SET playtime_secs = playtime_secs + ?2,
                     last_played = COALESCE(MAX(last_played, ?3), ?3)
@@ -371,13 +405,22 @@ impl ProfileDb {
     }
 
     pub fn stats(&self) -> Result<Stats> {
-        let total: i64 = self.conn.query_row("SELECT COALESCE(SUM(playtime_secs), 0) FROM sources", [], |r| r.get(0))?;
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(playtime_secs), 0) FROM sources",
+            [],
+            |r| r.get(0),
+        )?;
 
         let mut stmt = self.conn.prepare_cached(
             "SELECT provider, SUM(playtime_secs) AS t FROM sources GROUP BY provider ORDER BY t DESC, provider",
         )?;
         let by_provider = stmt
-            .query_map([], |r| Ok((ProviderId::new(r.get::<_, String>(0)?), r.get::<_, i64>(1)? as u64)))?
+            .query_map([], |r| {
+                Ok((
+                    ProviderId::new(r.get::<_, String>(0)?),
+                    r.get::<_, i64>(1)? as u64,
+                ))
+            })?
             .collect::<rusqlite::Result<_>>()?;
 
         let mut stmt = self.conn.prepare_cached(
@@ -385,26 +428,42 @@ impl ProfileDb {
              FROM play_sessions WHERE ended_at IS NOT NULL GROUP BY w ORDER BY w",
         )?;
         let by_week = stmt
-            .query_map([WEEK_SECS], |r| Ok(WeekStat { week_start: r.get(0)?, secs: r.get::<_, i64>(1)? as u64 }))?
+            .query_map([WEEK_SECS], |r| {
+                Ok(WeekStat {
+                    week_start: r.get(0)?,
+                    secs: r.get::<_, i64>(1)? as u64,
+                })
+            })?
             .collect::<rusqlite::Result<_>>()?;
 
-        Ok(Stats { total_playtime_secs: total as u64, by_provider, by_week })
+        Ok(Stats {
+            total_playtime_secs: total as u64,
+            by_provider,
+            by_week,
+        })
     }
 
     // ---- collections -------------------------------------------------------------------
 
     pub fn create_collection(&self, name: &str) -> Result<i64> {
-        self.conn.execute("INSERT INTO collections(name) VALUES(?1)", [name.trim()])?;
+        self.conn
+            .execute("INSERT INTO collections(name) VALUES(?1)", [name.trim()])?;
         Ok(self.conn.last_insert_rowid())
     }
 
     pub fn rename_collection(&self, id: i64, name: &str) -> Result<()> {
-        self.conn.execute("UPDATE collections SET name = ?2 WHERE id = ?1", params![id, name.trim()])?;
+        self.conn.execute(
+            "UPDATE collections SET name = ?2 WHERE id = ?1",
+            params![id, name.trim()],
+        )?;
         Ok(())
     }
 
     pub fn delete_collection(&self, id: i64) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM collections WHERE id = ?1", [id])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM collections WHERE id = ?1", [id])?
+            > 0)
     }
 
     pub fn list_collections(&self) -> Result<Vec<Collection>> {
@@ -414,7 +473,11 @@ impl ProfileDb {
              GROUP BY c.id ORDER BY c.name",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(Collection { id: r.get(0)?, name: r.get(1)?, game_count: r.get::<_, i64>(2)? as usize })
+            Ok(Collection {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                game_count: r.get::<_, i64>(2)? as usize,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -436,9 +499,9 @@ impl ProfileDb {
     }
 
     pub fn collections_for_game(&self, game: &GameId) -> Result<Vec<i64>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT collection_id FROM collection_games WHERE game_id = ?1 ORDER BY collection_id")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT collection_id FROM collection_games WHERE game_id = ?1 ORDER BY collection_id",
+        )?;
         let rows = stmt.query_map([game.as_str()], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -446,9 +509,15 @@ impl ProfileDb {
     // ---- settings, accounts, merge overrides ---------------------------------------------
 
     pub fn get_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let raw: Option<String> =
-            self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?;
-        raw.map(|s| serde_json::from_str(&s)).transpose().map_err(Into::into)
+        let raw: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        raw.map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(Into::into)
     }
 
     pub fn set_setting<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
@@ -461,37 +530,47 @@ impl ProfileDb {
     }
 
     pub fn delete_setting(&self, key: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM settings WHERE key = ?1", [key])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?
+            > 0)
     }
 
     pub fn upsert_account(&self, account: &Account) -> Result<()> {
         self.conn.execute(
             "INSERT INTO accounts(provider, name, config) VALUES(?1, ?2, ?3)
              ON CONFLICT(provider, name) DO UPDATE SET config = excluded.config",
-            params![account.provider.as_str(), account.name, serde_json::to_string(&account.config)?],
+            params![
+                account.provider.as_str(),
+                account.name,
+                serde_json::to_string(&account.config)?
+            ],
         )?;
         Ok(())
     }
 
     pub fn list_accounts(&self) -> Result<Vec<Account>> {
-        let mut stmt = self.conn.prepare_cached("SELECT provider, name, config FROM accounts ORDER BY provider, name")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT provider, name, config FROM accounts ORDER BY provider, name",
+        )?;
         let rows = stmt.query_map([], |r| {
             let config: String = r.get(2)?;
             Ok(Account {
                 provider: ProviderId::new(r.get::<_, String>(0)?),
                 name: r.get(1)?,
-                config: serde_json::from_str(&config)
-                    .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e)))?,
+                config: serde_json::from_str(&config).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e))
+                })?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn delete_account(&self, provider: &ProviderId, name: &str) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM accounts WHERE provider = ?1 AND name = ?2", params![provider.as_str(), name])?
-            > 0)
+        Ok(self.conn.execute(
+            "DELETE FROM accounts WHERE provider = ?1 AND name = ?2",
+            params![provider.as_str(), name],
+        )? > 0)
     }
 
     /// Records a forced merge or split between two sources, replacing any earlier decision.
@@ -507,16 +586,25 @@ impl ProfileDb {
 
     pub fn clear_merge_override(&self, a: &SourceId, b: &SourceId) -> Result<bool> {
         let (a, b) = ordered(a, b);
-        Ok(self.conn.execute("DELETE FROM merge_overrides WHERE a = ?1 AND b = ?2", params![a.as_str(), b.as_str()])? > 0)
+        Ok(self.conn.execute(
+            "DELETE FROM merge_overrides WHERE a = ?1 AND b = ?2",
+            params![a.as_str(), b.as_str()],
+        )? > 0)
     }
 
     pub fn list_merge_overrides(&self) -> Result<Vec<MergeOverride>> {
-        let mut stmt = self.conn.prepare_cached("SELECT a, b, kind FROM merge_overrides ORDER BY a, b")?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT a, b, kind FROM merge_overrides ORDER BY a, b")?;
         let rows = stmt.query_map([], |r| {
             Ok(MergeOverride {
                 a: SourceId::new(r.get::<_, String>(0)?),
                 b: SourceId::new(r.get::<_, String>(1)?),
-                kind: if r.get::<_, String>(2)? == "split" { MergeKind::Split } else { MergeKind::Merge },
+                kind: if r.get::<_, String>(2)? == "split" {
+                    MergeKind::Split
+                } else {
+                    MergeKind::Merge
+                },
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -525,8 +613,11 @@ impl ProfileDb {
     // ---- query internals -----------------------------------------------------------------
 
     fn query_games(&self, f: &GameFilter, only_id: Option<&GameId>) -> Result<Vec<Game>> {
-        let needs_agg = f.only_played || matches!(f.sort, GameSort::LastPlayed | GameSort::Playtime);
-        let mut sql = format!("SELECT {GAME_COLS} FROM games g LEFT JOIN game_overrides o ON o.game_id = g.id");
+        let needs_agg =
+            f.only_played || matches!(f.sort, GameSort::LastPlayed | GameSort::Playtime);
+        let mut sql = format!(
+            "SELECT {GAME_COLS} FROM games g LEFT JOIN game_overrides o ON o.game_id = g.id"
+        );
         if needs_agg {
             sql.push_str(
                 " LEFT JOIN (SELECT game_id, SUM(playtime_secs) AS pt, MAX(last_played) AS lp
@@ -554,7 +645,10 @@ impl ProfileDb {
         if let Some(text) = f.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             let norm = normalize_title(text);
             let pat = |s: &str| {
-                let esc = s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                let esc = s
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
                 Value::Text(format!("%{esc}%"))
             };
             let n2 = arg(pat(&text.to_lowercase()));
@@ -566,7 +660,10 @@ impl ProfileDb {
             conds.push(c);
         }
         if let Some(p) = &f.provider {
-            let mut c = format!("EXISTS (SELECT 1 FROM sources s WHERE s.game_id = g.id AND s.provider = ?{}", arg(Value::Text(p.0.clone())));
+            let mut c = format!(
+                "EXISTS (SELECT 1 FROM sources s WHERE s.game_id = g.id AND s.provider = ?{}",
+                arg(Value::Text(p.0.clone()))
+            );
             if f.installed == Some(true) {
                 c.push_str(" AND s.installed = 1");
             }
@@ -600,12 +697,18 @@ impl ProfileDb {
         }
 
         let title = "COALESCE(o.title, g.title) COLLATE NOCASE";
-        let (asc, desc) = if f.reverse { ("DESC", "ASC") } else { ("ASC", "DESC") };
+        let (asc, desc) = if f.reverse {
+            ("DESC", "ASC")
+        } else {
+            ("ASC", "DESC")
+        };
         let order = match f.sort {
             GameSort::Title => format!("{title} {asc}"),
             GameSort::LastPlayed => format!("a.lp IS NULL, a.lp {desc}, {title}"),
             GameSort::Playtime => format!("COALESCE(a.pt, 0) {desc}, {title}"),
-            GameSort::ReleaseYear => format!("g.release_year IS NULL, g.release_year {desc}, {title}"),
+            GameSort::ReleaseYear => {
+                format!("g.release_year IS NULL, g.release_year {desc}, {title}")
+            }
             GameSort::Rating => format!("g.rating IS NULL, g.rating {desc}, {title}"),
         };
         sql.push_str(&format!(" ORDER BY {order}, g.id"));
@@ -613,8 +716,9 @@ impl ProfileDb {
         sql.push_str(&format!(" LIMIT {limit} OFFSET {}", f.offset));
 
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut games: Vec<Game> =
-            stmt.query_map(params_from_iter(args.iter()), game_from_row)?.collect::<rusqlite::Result<_>>()?;
+        let mut games: Vec<Game> = stmt
+            .query_map(params_from_iter(args.iter()), game_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
         self.attach_tags(&mut games)?;
         Ok(games)
     }
@@ -624,14 +728,20 @@ impl ProfileDb {
             return Ok(());
         }
         if games.len() <= 32 {
-            let mut stmt = self.conn.prepare_cached("SELECT tag FROM tags WHERE game_id = ?1 ORDER BY tag")?;
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT tag FROM tags WHERE game_id = ?1 ORDER BY tag")?;
             for g in games {
-                g.tags = stmt.query_map([g.id.as_str()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                g.tags = stmt
+                    .query_map([g.id.as_str()], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
             }
             return Ok(());
         }
         let mut by_game: HashMap<String, Vec<String>> = HashMap::new();
-        let mut stmt = self.conn.prepare_cached("SELECT game_id, tag FROM tags ORDER BY tag")?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT game_id, tag FROM tags ORDER BY tag")?;
         for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (id, tag) = row?;
             by_game.entry(id).or_default().push(tag);
@@ -652,7 +762,8 @@ const SOURCE_COLS: &str = "id, game_id, provider, account, external_id, install_
                            playtime_secs, last_played, size_bytes, art_url";
 
 fn migrate(conn: &Connection) -> Result<()> {
-    let current: usize = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
+    let current: usize =
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if current > MIGRATIONS.len() {
         return Err(Error::Other(format!(
             "database schema v{current} is newer than this build (v{})",
@@ -780,7 +891,11 @@ mod tests {
     use std::{collections::BTreeMap, time::Instant};
 
     fn game(id: &str, title: &str) -> Game {
-        Game { id: GameId::new(id), title: title.into(), ..Default::default() }
+        Game {
+            id: GameId::new(id),
+            title: title.into(),
+            ..Default::default()
+        }
     }
 
     fn source(id: &str, game: &str, provider: &str, installed: bool) -> Source {
@@ -835,8 +950,14 @@ mod tests {
     #[test]
     fn wrong_key_cannot_open_encrypted_db() {
         let tmp = tempfile::tempdir().unwrap();
-        ProfileDb::open(tmp.path(), &Key::random()).unwrap().upsert_game(&game("a", "A")).unwrap();
-        assert!(matches!(ProfileDb::open(tmp.path(), &Key::random()), Err(Error::Crypto(_))));
+        ProfileDb::open(tmp.path(), &Key::random())
+            .unwrap()
+            .upsert_game(&game("a", "A"))
+            .unwrap();
+        assert!(matches!(
+            ProfileDb::open(tmp.path(), &Key::random()),
+            Err(Error::Crypto(_))
+        ));
         let bytes = std::fs::read(tmp.path().join(DB_FILE)).unwrap();
         assert!(!bytes.starts_with(b"SQLite format 3"));
     }
@@ -853,9 +974,20 @@ mod tests {
         g.summary = Some("bugs".into());
         d.upsert_game(&g).unwrap();
         d.set_hidden(&g.id, true).unwrap();
-        d.set_tags(&g.id, &["Fav".into(), "fav".into(), " ".into(), "Indie".into()]).unwrap();
-        d.set_override(&g.id, &GameOverride { title: Some("HK".into()), custom_art: Some("a.png".into()), ..Default::default() })
-            .unwrap();
+        d.set_tags(
+            &g.id,
+            &["Fav".into(), "fav".into(), " ".into(), "Indie".into()],
+        )
+        .unwrap();
+        d.set_override(
+            &g.id,
+            &GameOverride {
+                title: Some("HK".into()),
+                custom_art: Some("a.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         g.rating = Some(95.0);
         g.title = "Hollow Knight (fetched v2)".into();
@@ -872,7 +1004,10 @@ mod tests {
         assert_eq!(got.igdb_id, Some(1234));
 
         d.set_override(&g.id, &GameOverride::default()).unwrap();
-        assert_eq!(d.get_game(&g.id).unwrap().unwrap().title, "Hollow Knight (fetched v2)");
+        assert_eq!(
+            d.get_game(&g.id).unwrap().unwrap().title,
+            "Hollow Knight (fetched v2)"
+        );
         assert!(d.get_game(&GameId::new("nope")).unwrap().is_none());
     }
 
@@ -895,9 +1030,15 @@ mod tests {
         s.installed = false;
         d.upsert_source(&s).unwrap();
         let got = &d.sources_for_game(&GameId::new("g")).unwrap()[0];
-        assert_eq!((got.playtime_secs, got.last_played, got.installed), (100, Some(50), false));
+        assert_eq!(
+            (got.playtime_secs, got.last_played, got.installed),
+            (100, Some(50), false)
+        );
 
-        assert!(d.upsert_source(&source("orphan", "missing", "steam", false)).is_err());
+        assert!(
+            d.upsert_source(&source("orphan", "missing", "steam", false))
+                .is_err()
+        );
         assert!(d.delete_source(&SourceId::new("s2")).unwrap());
         assert_eq!(d.all_sources().unwrap().len(), 1);
     }
@@ -919,44 +1060,157 @@ mod tests {
         let mut sb = source("sb", "b", "epic", false);
         sb.playtime_secs = 500;
         sb.last_played = Some(200);
-        d.upsert_sources(&[sa, sb, source("sc", "c", "steam", false)]).unwrap();
+        d.upsert_sources(&[sa, sb, source("sc", "c", "steam", false)])
+            .unwrap();
         d.set_tags(&GameId::new("a"), &["coop".into()]).unwrap();
         d.set_hidden(&GameId::new("c"), true).unwrap();
         let col = d.create_collection("Backlog").unwrap();
         d.add_to_collection(col, &GameId::new("b")).unwrap();
         d.add_to_collection(col, &GameId::new("b")).unwrap();
 
-        let list = |f: GameFilter| ids(&d.list_games(&f).unwrap()).into_iter().map(String::from).collect::<Vec<_>>();
+        let list = |f: GameFilter| {
+            ids(&d.list_games(&f).unwrap())
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(list(GameFilter::default()), ["a", "b"]);
-        assert_eq!(list(GameFilter { hidden: HiddenFilter::Include, ..Default::default() }), ["a", "b", "c"]);
-        assert_eq!(list(GameFilter { hidden: HiddenFilter::Only, ..Default::default() }), ["c"]);
-        assert_eq!(list(GameFilter { text: Some("BETA".into()), ..Default::default() }), ["b"]);
-        assert_eq!(list(GameFilter { text: Some("bet".into()), ..Default::default() }), ["b"]);
         assert_eq!(
-            list(GameFilter { text: Some("100%".into()), hidden: HiddenFilter::Include, ..Default::default() }),
+            list(GameFilter {
+                hidden: HiddenFilter::Include,
+                ..Default::default()
+            }),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                hidden: HiddenFilter::Only,
+                ..Default::default()
+            }),
             ["c"]
         );
-        assert!(list(GameFilter { text: Some("%".into()), ..Default::default() }).is_empty());
-        assert_eq!(list(GameFilter { provider: Some(ProviderId::new("epic")), ..Default::default() }), ["b"]);
-        assert_eq!(list(GameFilter { installed: Some(true), ..Default::default() }), ["a"]);
-        assert_eq!(list(GameFilter { installed: Some(false), ..Default::default() }), ["b"]);
         assert_eq!(
-            list(GameFilter { provider: Some(ProviderId::new("steam")), installed: Some(true), ..Default::default() }),
+            list(GameFilter {
+                text: Some("BETA".into()),
+                ..Default::default()
+            }),
+            ["b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                text: Some("bet".into()),
+                ..Default::default()
+            }),
+            ["b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                text: Some("100%".into()),
+                hidden: HiddenFilter::Include,
+                ..Default::default()
+            }),
+            ["c"]
+        );
+        assert!(
+            list(GameFilter {
+                text: Some("%".into()),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        assert_eq!(
+            list(GameFilter {
+                provider: Some(ProviderId::new("epic")),
+                ..Default::default()
+            }),
+            ["b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                installed: Some(true),
+                ..Default::default()
+            }),
             ["a"]
         );
-        assert_eq!(list(GameFilter { tag: Some("COOP".into()), ..Default::default() }), ["a"]);
-        assert_eq!(list(GameFilter { collection: Some(col), ..Default::default() }), ["b"]);
-        assert_eq!(list(GameFilter { sort: GameSort::Playtime, ..Default::default() }), ["b", "a"]);
-        assert_eq!(list(GameFilter { sort: GameSort::LastPlayed, reverse: true, ..Default::default() }), ["a", "b"]);
-        assert_eq!(list(GameFilter { sort: GameSort::ReleaseYear, ..Default::default() }), ["b", "a"]);
-        assert_eq!(list(GameFilter { sort: GameSort::Rating, reverse: true, ..Default::default() }), ["a", "b"]);
-        assert_eq!(list(GameFilter { limit: Some(1), offset: 1, ..Default::default() }), ["b"]);
+        assert_eq!(
+            list(GameFilter {
+                installed: Some(false),
+                ..Default::default()
+            }),
+            ["b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                provider: Some(ProviderId::new("steam")),
+                installed: Some(true),
+                ..Default::default()
+            }),
+            ["a"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                tag: Some("COOP".into()),
+                ..Default::default()
+            }),
+            ["a"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                collection: Some(col),
+                ..Default::default()
+            }),
+            ["b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                sort: GameSort::Playtime,
+                ..Default::default()
+            }),
+            ["b", "a"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                sort: GameSort::LastPlayed,
+                reverse: true,
+                ..Default::default()
+            }),
+            ["a", "b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                sort: GameSort::ReleaseYear,
+                ..Default::default()
+            }),
+            ["b", "a"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                sort: GameSort::Rating,
+                reverse: true,
+                ..Default::default()
+            }),
+            ["a", "b"]
+        );
+        assert_eq!(
+            list(GameFilter {
+                limit: Some(1),
+                offset: 1,
+                ..Default::default()
+            }),
+            ["b"]
+        );
         assert_eq!(d.list_collections().unwrap()[0].game_count, 1);
         assert_eq!(d.collections_for_game(&GameId::new("b")).unwrap(), [col]);
         assert_eq!(d.all_tags().unwrap(), [("coop".to_string(), 1)]);
 
         d.remove_from_collection(col, &GameId::new("b")).unwrap();
-        assert!(list(GameFilter { collection: Some(col), ..Default::default() }).is_empty());
+        assert!(
+            list(GameFilter {
+                collection: Some(col),
+                ..Default::default()
+            })
+            .is_empty()
+        );
         d.delete_collection(col).unwrap();
         assert!(d.list_collections().unwrap().is_empty());
     }
@@ -964,31 +1218,61 @@ mod tests {
     #[test]
     fn sessions_playtime_recent_and_stats() {
         let mut d = db();
-        d.upsert_games(&[game("a", "A"), game("b", "B"), game("n", "Never")]).unwrap();
-        d.upsert_sources(&[source("sa", "a", "steam", true), source("sb", "b", "epic", true)]).unwrap();
+        d.upsert_games(&[game("a", "A"), game("b", "B"), game("n", "Never")])
+            .unwrap();
+        d.upsert_sources(&[
+            source("sa", "a", "steam", true),
+            source("sb", "b", "epic", true),
+        ])
+        .unwrap();
         let week = WEEK_SECS;
 
-        let s1 = d.record_session_start(&GameId::new("a"), &SourceId::new("sa"), 1000).unwrap();
+        let s1 = d
+            .record_session_start(&GameId::new("a"), &SourceId::new("sa"), 1000)
+            .unwrap();
         assert_eq!(d.record_session_end(s1, 1600).unwrap(), 600);
         assert_eq!(d.record_session_end(s1, 9999).unwrap(), 0);
-        let s2 = d.record_session_start(&GameId::new("b"), &SourceId::new("sb"), 2 * week + 5).unwrap();
+        let s2 = d
+            .record_session_start(&GameId::new("b"), &SourceId::new("sb"), 2 * week + 5)
+            .unwrap();
         d.record_session_end(s2, 2 * week + 105).unwrap();
-        let s3 = d.record_session_start(&GameId::new("a"), &SourceId::new("sa"), 2 * week + 500).unwrap();
+        let s3 = d
+            .record_session_start(&GameId::new("a"), &SourceId::new("sa"), 2 * week + 500)
+            .unwrap();
         d.record_session_end(s3, 2 * week + 800).unwrap();
-        d.record_session_start(&GameId::new("a"), &SourceId::new("sa"), 3 * week).unwrap();
+        d.record_session_start(&GameId::new("a"), &SourceId::new("sa"), 3 * week)
+            .unwrap();
 
         let a = &d.sources_for_game(&GameId::new("a")).unwrap()[0];
-        assert_eq!((a.playtime_secs, a.last_played), (900, Some(2 * week + 800)));
+        assert_eq!(
+            (a.playtime_secs, a.last_played),
+            (900, Some(2 * week + 800))
+        );
         assert_eq!(ids(&d.recent_games(10).unwrap()), ["a", "b"]);
         assert_eq!(ids(&d.recent_games(1).unwrap()), ["a"]);
         assert_eq!(d.sessions_for_game(&GameId::new("a")).unwrap().len(), 3);
 
         let st = d.stats().unwrap();
         assert_eq!(st.total_playtime_secs, 1000);
-        assert_eq!(st.by_provider, [(ProviderId::new("steam"), 900), (ProviderId::new("epic"), 100)]);
+        assert_eq!(
+            st.by_provider,
+            [
+                (ProviderId::new("steam"), 900),
+                (ProviderId::new("epic"), 100)
+            ]
+        );
         assert_eq!(
             st.by_week,
-            [WeekStat { week_start: 0, secs: 600 }, WeekStat { week_start: 2 * week, secs: 400 }]
+            [
+                WeekStat {
+                    week_start: 0,
+                    secs: 600
+                },
+                WeekStat {
+                    week_start: 2 * week,
+                    secs: 400
+                }
+            ]
         );
     }
 
@@ -1000,13 +1284,24 @@ mod tests {
         d.set_setting("dirs", &vec!["C:/a", "D:/b"]).unwrap();
         d.set_setting("scale", &3u32).unwrap();
         assert_eq!(d.get_setting::<u32>("scale").unwrap(), Some(3));
-        assert_eq!(d.get_setting::<Vec<String>>("dirs").unwrap().unwrap().len(), 2);
+        assert_eq!(
+            d.get_setting::<Vec<String>>("dirs").unwrap().unwrap().len(),
+            2
+        );
         assert!(d.get_setting::<String>("scale").is_err());
         assert!(d.delete_setting("scale").unwrap());
 
-        let acc = Account { provider: ProviderId::new("steam"), name: "kev".into(), config: serde_json::json!({"id": "7656"}) };
+        let acc = Account {
+            provider: ProviderId::new("steam"),
+            name: "kev".into(),
+            config: serde_json::json!({"id": "7656"}),
+        };
         d.upsert_account(&acc).unwrap();
-        d.upsert_account(&Account { config: serde_json::json!({"id": "1"}), ..acc.clone() }).unwrap();
+        d.upsert_account(&Account {
+            config: serde_json::json!({"id": "1"}),
+            ..acc.clone()
+        })
+        .unwrap();
         assert_eq!(d.list_accounts().unwrap().len(), 1);
         assert_eq!(d.list_accounts().unwrap()[0].config["id"], "1");
         assert!(d.delete_account(&acc.provider, "kev").unwrap());
@@ -1015,7 +1310,14 @@ mod tests {
         d.set_merge_override(&y, &x, MergeKind::Merge).unwrap();
         d.set_merge_override(&x, &y, MergeKind::Split).unwrap();
         let l = d.list_merge_overrides().unwrap();
-        assert_eq!(l, [MergeOverride { a: x.clone(), b: y.clone(), kind: MergeKind::Split }]);
+        assert_eq!(
+            l,
+            [MergeOverride {
+                a: x.clone(),
+                b: y.clone(),
+                kind: MergeKind::Split
+            }]
+        );
         assert!(d.clear_merge_override(&y, &x).unwrap());
         assert!(d.list_merge_overrides().unwrap().is_empty());
     }
@@ -1027,7 +1329,8 @@ mod tests {
         d.upsert_source(&source("s", "g", "steam", true)).unwrap();
         d.set_tags(&GameId::new("g"), &["t".into()]).unwrap();
         d.set_hidden(&GameId::new("g"), true).unwrap();
-        d.record_session_start(&GameId::new("g"), &SourceId::new("s"), 1).unwrap();
+        d.record_session_start(&GameId::new("g"), &SourceId::new("s"), 1)
+            .unwrap();
         assert!(d.delete_game(&GameId::new("g")).unwrap());
         assert!(d.all_sources().unwrap().is_empty());
         assert!(d.all_tags().unwrap().is_empty());
@@ -1059,7 +1362,12 @@ mod tests {
             .collect();
         let sources: Vec<Source> = (0..5000)
             .map(|i| {
-                let mut s = source(&format!("s{i}"), &format!("g{i}"), if i % 2 == 0 { "steam" } else { "epic" }, i % 3 == 0);
+                let mut s = source(
+                    &format!("s{i}"),
+                    &format!("g{i}"),
+                    if i % 2 == 0 { "steam" } else { "epic" },
+                    i % 3 == 0,
+                );
                 s.playtime_secs = i as u64;
                 s.last_played = Some(i as i64);
                 s
@@ -1070,7 +1378,8 @@ mod tests {
         d.upsert_sources(&sources).unwrap();
         let insert = t.elapsed();
         for i in (0..5000).step_by(5) {
-            d.set_tags(&GameId::new(format!("g{i}")), &["fav".into()]).unwrap();
+            d.set_tags(&GameId::new(format!("g{i}")), &["fav".into()])
+                .unwrap();
         }
 
         let mut best = std::time::Duration::MAX;
@@ -1081,7 +1390,13 @@ mod tests {
             assert_eq!(all.len(), 5000);
         }
         let t = Instant::now();
-        let recent = d.list_games(&GameFilter { sort: GameSort::LastPlayed, limit: Some(50), ..Default::default() }).unwrap();
+        let recent = d
+            .list_games(&GameFilter {
+                sort: GameSort::LastPlayed,
+                limit: Some(50),
+                ..Default::default()
+            })
+            .unwrap();
         let filtered = d
             .list_games(&GameFilter {
                 text: Some("number 4".into()),
@@ -1090,7 +1405,12 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let tagged = d.list_games(&GameFilter { tag: Some("fav".into()), ..Default::default() }).unwrap();
+        let tagged = d
+            .list_games(&GameFilter {
+                tag: Some("fav".into()),
+                ..Default::default()
+            })
+            .unwrap();
         let other = t.elapsed();
         eprintln!("insert {insert:?}, list-all {best:?}, recent+filtered+tagged {other:?}");
         assert_eq!(recent.len(), 50);

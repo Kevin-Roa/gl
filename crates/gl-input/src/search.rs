@@ -133,7 +133,11 @@ impl Searcher {
             .map(|(i, score)| {
                 let item = &self.items[i];
                 buf.clear();
-                pattern.indices(Utf32Str::Unicode(&item.text_chars), &mut self.matcher, &mut buf);
+                pattern.indices(
+                    Utf32Str::Unicode(&item.text_chars),
+                    &mut self.matcher,
+                    &mut buf,
+                );
                 buf.sort_unstable();
                 buf.dedup();
                 Hit {
@@ -146,7 +150,10 @@ impl Searcher {
     }
 
     pub fn text_of(&self, id: &str) -> Option<&str> {
-        self.items.iter().find(|i| i.id == id).map(|i| i.text.as_str())
+        self.items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.text.as_str())
     }
 }
 
@@ -241,14 +248,29 @@ mod tests {
         assert_eq!(
             segs,
             vec![
-                Segment { text: "Ha".into(), hit: true },
-                Segment { text: "de".into(), hit: false },
-                Segment { text: "s".into(), hit: true },
+                Segment {
+                    text: "Ha".into(),
+                    hit: true
+                },
+                Segment {
+                    text: "de".into(),
+                    hit: false
+                },
+                Segment {
+                    text: "s".into(),
+                    hit: true
+                },
             ]
         );
         assert!(segments("", &[]).is_empty());
         let plain = segments("abc", &[]);
-        assert_eq!(plain, vec![Segment { text: "abc".into(), hit: false }]);
+        assert_eq!(
+            plain,
+            vec![Segment {
+                text: "abc".into(),
+                hit: false
+            }]
+        );
     }
 
     #[test]
@@ -257,7 +279,11 @@ mod tests {
         s.add("x", "Pokémon Arceus", &[]);
         let h = s.search("arc", 1);
         let segs = segments(s.text_of("x").unwrap(), &h[0].match_indices);
-        let hit: String = segs.iter().filter(|g| g.hit).map(|g| g.text.as_str()).collect();
+        let hit: String = segs
+            .iter()
+            .filter(|g| g.hit)
+            .map(|g| g.text.as_str())
+            .collect();
         assert_eq!(hit, "Arc");
     }
 

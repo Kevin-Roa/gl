@@ -1,8 +1,11 @@
 pub mod app;
 pub mod art;
+pub mod artstore;
 pub mod backend;
 pub mod components;
 pub mod demo;
+pub mod focus;
+pub mod pad;
 pub mod pages;
 pub mod palette;
 pub mod particles;

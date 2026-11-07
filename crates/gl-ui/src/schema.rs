@@ -9,18 +9,20 @@ pub enum Section {
     Profiles,
     Controller,
     Display,
+    Power,
     Theme,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::General,
         Section::Library,
         Section::Stores,
         Section::Profiles,
         Section::Controller,
         Section::Display,
+        Section::Power,
         Section::Theme,
         Section::Updates,
     ];
@@ -33,6 +35,7 @@ impl Section {
             Section::Profiles => "Profiles",
             Section::Controller => "Controller",
             Section::Display => "Display mode",
+            Section::Power => "Power",
             Section::Theme => "Theme",
             Section::Updates => "Updates",
         }
@@ -46,6 +49,7 @@ impl Section {
             Section::Profiles => "Each profile has its own library data, settings, and optional PIN.",
             Section::Controller => "Glyphs, deadzones and repeat rate. Navigation works without a controller too.",
             Section::Display => "Desktop, handheld and TV are density, scale and focus presets.",
+            Section::Power => "Battery saver lowers frame rate and turns off particles, drift and dissolves.",
             Section::Theme => "Dark or light, art scale, particles, motion.",
             Section::Updates => "Update channel and checks. gl never sends telemetry.",
         }
@@ -63,6 +67,7 @@ pub enum Preview {
     Motion,
     Display,
     TvSafe,
+    Power,
     Controller,
     LibraryView,
 }
@@ -122,7 +127,7 @@ pub static DEFS: &[Def] = &[
     d("library.view", Sec::Library, "Default view", "Grid, list or detail.", Choice(&[("grid", "Grid"), ("list", "List"), ("detail", "Detail")]), S("grid"), P::LibraryView, "grid list detail layout"),
     d("library.sort", Sec::Library, "Default sort", "", Choice(&[("title", "Title"), ("last_played", "Last played"), ("playtime", "Playtime"), ("rating", "Rating"), ("year", "Year")]), S("title"), P::None, "order"),
     d("library.show_hidden", Sec::Library, "Show hidden games", "Hidden games can also be excluded from search and the palette.", Toggle, B(false), P::None, "hidden"),
-    d("library.hidden_in_search", Sec::Library, "Hidden games appear in search", "Off excludes them from search, the palette and stats.", Toggle, B(false), P::None, "hidden search palette"),
+    d("search.exclude_hidden", Sec::Library, "Exclude hidden games from search", "Applies to library search, the command palette and stats. Off lets hidden games appear.", Toggle, B(true), P::None, "hidden search palette stats"),
     d("library.cover_width", Sec::Library, "Cover size", "Width of grid covers.", Range { min: 120.0, max: 240.0, step: 10.0, unit: " px" }, N(160.0), P::LibraryView, "cover size grid"),
     d("stores.auto_sync", Sec::Stores, "Sync on start", "Local scans run after the library paints from cache.", Toggle, B(true), P::None, "sync refresh"),
     d("controller.glyphs", Sec::Controller, "Button glyphs", "Auto detects the controller family.", Choice(&[("auto", "Auto"), ("xbox", "Xbox"), ("ps", "PlayStation"), ("nintendo", "Nintendo")]), S("auto"), P::Controller, "xbox playstation nintendo glyph buttons"),
@@ -138,9 +143,10 @@ pub static DEFS: &[Def] = &[
     d("theme.density", Sec::Theme, "Particle density", "Cells per particle. Lower is denser.", Range { min: 200.0, max: 1400.0, step: 20.0, unit: "" }, N(520.0), P::Density, "particles count amount"),
     d("theme.parallax", Sec::Theme, "Mouse parallax", "Hero ridges shift with the cursor.", Toggle, B(true), P::Motion, "mouse hero depth"),
     d("theme.glow", Sec::Theme, "Glow", "Used sparingly on the primary action.", Toggle, B(true), P::Theme, "shadow bloom"),
+    d("power.battery_saver", Sec::Power, "Battery saver", "Auto turns on at the threshold while unplugged. Low fps, no particles, no drift, no dissolve.", Choice(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]), S("auto"), P::Power, "power low fps battery"),
+    d("power.threshold", Sec::Power, "Auto threshold", "Battery level at or below which saver turns on in Auto.", Range { min: 5.0, max: 50.0, step: 5.0, unit: "%" }, N(20.0), P::Power, "battery percent level"),
     d("theme.density_mode", Sec::Theme, "Spacing", "", Choice(&[("comfortable", "Comfortable"), ("compact", "Compact")]), S("comfortable"), P::Display, "compact comfortable padding"),
     d("theme.reduced_motion", Sec::Theme, "Reduced motion", "No drift, parallax, dissolves or transitions.", Toggle, B(false), P::Motion, "animation accessibility"),
-    d("theme.battery_saver", Sec::Theme, "Battery saver", "Low fps, no particles, no drift, no dissolve.", Toggle, B(false), P::Motion, "power low fps"),
     d("updates.channel", Sec::Updates, "Channel", "", Choice(&[("stable", "Stable"), ("beta", "Beta")]), S("stable"), P::None, "release"),
     d("updates.auto_check", Sec::Updates, "Check automatically", "", Toggle, B(true), P::None, "auto"),
 ];
@@ -176,5 +182,63 @@ pub fn palette_entries(def: &'static Def) -> Vec<(String, Option<serde_json::Val
             }
         }
         Kind::Folders => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn keys_are_unique_and_sectioned() {
+        let mut seen = HashSet::new();
+        for d in DEFS {
+            assert!(seen.insert(d.key), "duplicate key {}", d.key);
+            assert!(d.key.starts_with(|c: char| c.is_ascii_lowercase()));
+            assert!(Section::ALL.contains(&d.section));
+        }
+        for s in Section::ALL {
+            // Sections without schema rows must have a custom pane (stores, profiles, updates).
+            if defs_in(s).count() == 0 {
+                assert!(matches!(s, Section::Stores | Section::Profiles | Section::Updates), "{s:?} is empty");
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_are_valid_for_their_kind() {
+        for d in DEFS {
+            match (d.kind, d.default) {
+                (Kind::Toggle, Dv::B(_)) => {}
+                (Kind::Choice(opts), Dv::S(v)) => assert!(opts.iter().any(|(o, _)| *o == v), "{} default {v}", d.key),
+                (Kind::Range { min, max, .. }, Dv::N(n)) => assert!((min..=max).contains(&n), "{} default {n}", d.key),
+                (Kind::Folders, _) => {}
+                (k, dv) => panic!("{}: kind {k:?} does not match default {dv:?}", d.key),
+            }
+        }
+    }
+
+    #[test]
+    fn palette_entries_cover_every_control() {
+        for d in DEFS {
+            let e = palette_entries(d);
+            match d.kind {
+                Kind::Folders => assert!(e.is_empty()),
+                Kind::Toggle => assert_eq!(e.len(), 1),
+                Kind::Choice(opts) => assert_eq!(e.len(), opts.len()),
+                Kind::Range { .. } => assert!(!e.is_empty()),
+            }
+        }
+        assert!(find_def("search.exclude_hidden").is_some_and(|d| matches!(d.default, Dv::B(true))));
+        assert!(find_def("power.battery_saver").is_some());
+    }
+
+    #[test]
+    fn small_ranges_list_every_step() {
+        let d = find_def("theme.art_scale").unwrap();
+        let titles: Vec<_> = palette_entries(d).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(titles.len(), 5);
+        assert!(titles[1].contains('2'));
     }
 }

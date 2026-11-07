@@ -6,7 +6,8 @@
 
 use crate::sanitize_text;
 use gl_core::{
-    Capability, DiscoveredGame, Error, LaunchSpec, Provider, ProviderConfig, ProviderId, Result, ScanOptions,
+    Capability, DiscoveredGame, Error, LaunchSpec, Provider, ProviderConfig, ProviderId, Result,
+    ScanOptions,
 };
 use serde_json::Value;
 use std::{
@@ -39,7 +40,10 @@ pub struct ProcessRunner;
 impl LegendaryRunner for ProcessRunner {
     fn run(&self, program: &Path, args: &[&str], timeout: Duration) -> Result<RunOutput> {
         let mut cmd = Command::new(program);
-        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -83,11 +87,16 @@ impl LegendaryRunner for ProcessRunner {
 }
 
 pub fn epic_launch_uri(namespace: &str, catalog_item_id: &str, app_name: &str) -> String {
-    format!("com.epicgames.launcher://apps/{namespace}%3A{catalog_item_id}%3A{app_name}?action=launch&silent=true")
+    format!(
+        "com.epicgames.launcher://apps/{namespace}%3A{catalog_item_id}%3A{app_name}?action=launch&silent=true"
+    )
 }
 
 fn valid_app_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 fn str_field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -95,7 +104,10 @@ fn str_field<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 
 fn uri_part(s: &str) -> Option<&str> {
-    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))).then_some(s)
+    (!s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
+    .then_some(s)
 }
 
 fn xrefs(app: &str, ns: &str, item: &str) -> Vec<(String, String)> {
@@ -126,7 +138,11 @@ pub fn parse_manifest(text: &str) -> Option<DiscoveredGame> {
     let loc = str_field(&v, "InstallLocation");
     Some(DiscoveredGame {
         external_id: app.to_string(),
-        title: if title.is_empty() { app.to_string() } else { title },
+        title: if title.is_empty() {
+            app.to_string()
+        } else {
+            title
+        },
         install_path: (!loc.is_empty()).then(|| PathBuf::from(loc)),
         installed: true,
         launch: LaunchSpec::Provider,
@@ -134,7 +150,11 @@ pub fn parse_manifest(text: &str) -> Option<DiscoveredGame> {
         last_played: None,
         size_bytes: v.get("InstallSize").and_then(Value::as_u64),
         art_url: None,
-        xrefs: xrefs(app, str_field(&v, "CatalogNamespace"), str_field(&v, "CatalogItemId")),
+        xrefs: xrefs(
+            app,
+            str_field(&v, "CatalogNamespace"),
+            str_field(&v, "CatalogItemId"),
+        ),
     })
 }
 
@@ -147,7 +167,9 @@ pub fn parse_legendary_list(stdout: &str) -> Result<Vec<DiscoveredGame>> {
             _ => Err(first),
         })
         .map_err(|e| Error::Other(format!("legendary: unparseable output: {e}")))?;
-    let list = json.as_array().ok_or_else(|| Error::Other("legendary: expected a JSON array".into()))?;
+    let list = json
+        .as_array()
+        .ok_or_else(|| Error::Other("legendary: expected a JSON array".into()))?;
     let mut out = Vec::new();
     for g in list {
         let app = str_field(g, "app_name");
@@ -166,9 +188,13 @@ pub fn parse_legendary_list(stdout: &str) -> Result<Vec<DiscoveredGame>> {
             .get("keyImages")
             .and_then(Value::as_array)
             .and_then(|imgs| {
-                ["DieselGameBoxTall", "DieselGameBox", "Thumbnail"].iter().find_map(|want| {
-                    imgs.iter().find(|i| str_field(i, "type") == *want).map(|i| str_field(i, "url").to_string())
-                })
+                ["DieselGameBoxTall", "DieselGameBox", "Thumbnail"]
+                    .iter()
+                    .find_map(|want| {
+                        imgs.iter()
+                            .find(|i| str_field(i, "type") == *want)
+                            .map(|i| str_field(i, "url").to_string())
+                    })
             })
             .filter(|u| u.starts_with("https://"));
         out.push(DiscoveredGame {
@@ -188,13 +214,22 @@ pub fn parse_legendary_list(stdout: &str) -> Result<Vec<DiscoveredGame>> {
 }
 
 fn default_manifests_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("ProgramData").map(PathBuf::from).or_else(|| cfg!(windows).then(|| PathBuf::from(r"C:\ProgramData")))?;
-    Some(base.join("Epic").join("EpicGamesLauncher").join("Data").join("Manifests"))
+    let base = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .or_else(|| cfg!(windows).then(|| PathBuf::from(r"C:\ProgramData")))?;
+    Some(
+        base.join("Epic")
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests"),
+    )
 }
 
 fn find_on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+    std::env::split_paths(&path)
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
 }
 
 pub struct EpicProvider {
@@ -210,7 +245,10 @@ impl Default for EpicProvider {
 
 impl EpicProvider {
     pub fn new() -> Self {
-        Self { manifests_dir: default_manifests_dir(), runner: Arc::new(ProcessRunner) }
+        Self {
+            manifests_dir: default_manifests_dir(),
+            runner: Arc::new(ProcessRunner),
+        }
     }
 
     pub fn with_manifests_dir(mut self, dir: impl Into<PathBuf>) -> Self {
@@ -232,15 +270,25 @@ impl EpicProvider {
     }
 
     fn scan_manifest_dir(dir: &Path, out: &mut Vec<DiscoveredGame>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut files: Vec<PathBuf> =
-            rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("item"))).collect();
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("item"))
+            })
+            .collect();
         files.sort();
         for f in files {
-            if let Some(g) = std::fs::read_to_string(&f).ok().and_then(|t| parse_manifest(&t)) {
-                if !out.iter().any(|o| o.external_id == g.external_id) {
-                    out.push(g);
-                }
+            if let Some(g) = std::fs::read_to_string(&f)
+                .ok()
+                .and_then(|t| parse_manifest(&t))
+                && !out.iter().any(|o| o.external_id == g.external_id)
+            {
+                out.push(g);
             }
         }
     }
@@ -256,7 +304,11 @@ impl Provider for EpicProvider {
     }
 
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::ScanInstalled, Capability::ListOwned, Capability::Launch]
+        vec![
+            Capability::ScanInstalled,
+            Capability::ListOwned,
+            Capability::Launch,
+        ]
     }
 
     /// `extra_dirs` are treated as additional manifest directories.
@@ -270,16 +322,26 @@ impl Provider for EpicProvider {
 
     fn list_owned(&self, cfg: &ProviderConfig) -> Result<Vec<DiscoveredGame>> {
         let program = Self::legendary_path(cfg);
-        let out = self.runner.run(&program, &["list", "--json"], LEGENDARY_TIMEOUT)?;
+        let out = self
+            .runner
+            .run(&program, &["list", "--json"], LEGENDARY_TIMEOUT)?;
         if !out.success {
             let err = out.stderr.to_lowercase();
-            if ["not logged in", "log in", "login", "logged in", "auth"].iter().any(|k| err.contains(k)) {
+            if ["not logged in", "log in", "login", "logged in", "auth"]
+                .iter()
+                .any(|k| err.contains(k))
+            {
                 return Err(Error::Auth("legendary is not logged in".into()));
             }
-            return Err(Error::Other(format!("legendary failed: {}", sanitize_text(&out.stderr, 200))));
+            return Err(Error::Other(format!(
+                "legendary failed: {}",
+                sanitize_text(&out.stderr, 200)
+            )));
         }
         if out.stdout.trim().is_empty() {
-            return Err(Error::Auth("legendary returned no data; log in first".into()));
+            return Err(Error::Auth(
+                "legendary returned no data; log in first".into(),
+            ));
         }
         let mut owned = parse_legendary_list(&out.stdout)?;
         for g in &mut owned {
@@ -309,13 +371,19 @@ mod tests {
 
     impl Fake {
         fn new(r: Result<RunOutput>) -> Arc<Self> {
-            Arc::new(Self { result: Mutex::new(Some(r)), seen: Mutex::new(vec![]) })
+            Arc::new(Self {
+                result: Mutex::new(Some(r)),
+                seen: Mutex::new(vec![]),
+            })
         }
     }
 
     impl LegendaryRunner for Fake {
         fn run(&self, program: &Path, args: &[&str], _t: Duration) -> Result<RunOutput> {
-            self.seen.lock().unwrap().push((program.to_path_buf(), args.iter().map(|s| s.to_string()).collect()));
+            self.seen.lock().unwrap().push((
+                program.to_path_buf(),
+                args.iter().map(|s| s.to_string()).collect(),
+            ));
             self.result.lock().unwrap().take().unwrap()
         }
     }
@@ -339,9 +407,24 @@ mod tests {
 
     #[test]
     fn manifest_rejects_dlc_incomplete_and_bad_names() {
-        assert!(parse_manifest(&ITEM.replace(r#""MainGameAppName":"Fortnite""#, r#""MainGameAppName":"Other""#)).is_none());
-        assert!(parse_manifest(&ITEM.replace("\"bIsIncompleteInstall\":false", "\"bIsIncompleteInstall\":true")).is_none());
-        assert!(parse_manifest(&ITEM.replace("\"AppName\":\"Fortnite\"", "\"AppName\":\"a b/../c\"")).is_none());
+        assert!(
+            parse_manifest(&ITEM.replace(
+                r#""MainGameAppName":"Fortnite""#,
+                r#""MainGameAppName":"Other""#
+            ))
+            .is_none()
+        );
+        assert!(
+            parse_manifest(&ITEM.replace(
+                "\"bIsIncompleteInstall\":false",
+                "\"bIsIncompleteInstall\":true"
+            ))
+            .is_none()
+        );
+        assert!(
+            parse_manifest(&ITEM.replace("\"AppName\":\"Fortnite\"", "\"AppName\":\"a b/../c\""))
+                .is_none()
+        );
         assert!(parse_manifest("{nope").is_none());
     }
 
@@ -356,7 +439,12 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert!(g[0].installed);
         let missing = EpicProvider::new().with_manifests_dir(tmp.path().join("none"));
-        assert!(missing.scan_installed(&ScanOptions::default()).unwrap().is_empty());
+        assert!(
+            missing
+                .scan_installed(&ScanOptions::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     const LIST: &str = r#"Some log line
@@ -380,10 +468,17 @@ mod tests {
     fn list_owned_runs_legendary_and_marks_installed() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("A.item"), ITEM).unwrap();
-        let fake = Fake::new(Ok(RunOutput { success: true, stdout: LIST.into(), stderr: String::new() }));
-        let p = EpicProvider::new().with_manifests_dir(tmp.path()).with_runner(fake.clone());
+        let fake = Fake::new(Ok(RunOutput {
+            success: true,
+            stdout: LIST.into(),
+            stderr: String::new(),
+        }));
+        let p = EpicProvider::new()
+            .with_manifests_dir(tmp.path())
+            .with_runner(fake.clone());
         let mut cfg = ProviderConfig::default();
-        cfg.options.insert("legendary_path".into(), "/opt/legendary".into());
+        cfg.options
+            .insert("legendary_path".into(), "/opt/legendary".into());
         let g = p.list_owned(&cfg).unwrap();
         assert!(g[0].installed && g[0].size_bytes == Some(123_456_789));
         assert!(!g[1].installed);
@@ -394,23 +489,48 @@ mod tests {
 
     #[test]
     fn not_logged_in_is_auth() {
-        let fake = Fake::new(Ok(RunOutput { success: false, stdout: String::new(), stderr: "[cli] ERROR: Not logged in".into() }));
+        let fake = Fake::new(Ok(RunOutput {
+            success: false,
+            stdout: String::new(),
+            stderr: "[cli] ERROR: Not logged in".into(),
+        }));
         let p = EpicProvider::new().with_runner(fake);
-        assert!(matches!(p.list_owned(&ProviderConfig::default()), Err(Error::Auth(_))));
+        assert!(matches!(
+            p.list_owned(&ProviderConfig::default()),
+            Err(Error::Auth(_))
+        ));
     }
 
     #[test]
     fn missing_binary_is_unsupported() {
         let p = EpicProvider::new().with_runner(Fake::new(Err(Error::Unsupported("x".into()))));
-        assert!(matches!(p.list_owned(&ProviderConfig::default()), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            p.list_owned(&ProviderConfig::default()),
+            Err(Error::Unsupported(_))
+        ));
         let mut cfg = ProviderConfig::default();
-        cfg.options.insert("legendary_path".into(), "/definitely/not/here/legendary".into());
-        assert!(matches!(EpicProvider::new().list_owned(&cfg), Err(Error::Unsupported(_))));
+        cfg.options.insert(
+            "legendary_path".into(),
+            "/definitely/not/here/legendary".into(),
+        );
+        assert!(matches!(
+            EpicProvider::new().list_owned(&cfg),
+            Err(Error::Unsupported(_))
+        ));
     }
 
     #[test]
     fn other_failure_is_other() {
-        let fake = Fake::new(Ok(RunOutput { success: false, stdout: String::new(), stderr: "boom".into() }));
-        assert!(matches!(EpicProvider::new().with_runner(fake).list_owned(&ProviderConfig::default()), Err(Error::Other(_))));
+        let fake = Fake::new(Ok(RunOutput {
+            success: false,
+            stdout: String::new(),
+            stderr: "boom".into(),
+        }));
+        assert!(matches!(
+            EpicProvider::new()
+                .with_runner(fake)
+                .list_owned(&ProviderConfig::default()),
+            Err(Error::Other(_))
+        ));
     }
 }

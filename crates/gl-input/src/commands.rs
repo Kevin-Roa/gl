@@ -221,7 +221,11 @@ impl Registry {
             self.rebuild();
         }
         for c in &self.commands {
-            let b = if c.is_enabled(ctx) { self.usage.boost(&c.id) } else { i64::MIN / 4 };
+            let b = if c.is_enabled(ctx) {
+                self.usage.boost(&c.id)
+            } else {
+                i64::MIN / 4
+            };
             self.searcher.set_boost(&c.id, b);
         }
         let hits: Vec<Hit> = self.searcher.search(query, self.commands.len());
@@ -262,23 +266,37 @@ mod tests {
 
     fn registry() -> Registry {
         let mut r = Registry::new();
-        r.register(Command::new("nav.home", "Go to Home", Action::Navigate(Page::Home)).group("Navigate"));
         r.register(
-            Command::new("nav.settings", "Open Settings", Action::Navigate(Page::Settings))
-                .keywords(&["preferences", "options"])
-                .shortcut("Ctrl+,"),
+            Command::new("nav.home", "Go to Home", Action::Navigate(Page::Home)).group("Navigate"),
         );
         r.register(
-            Command::new("game.stop", "Stop Game", Action::StopGame).enabled_when(|c| c.game_running),
+            Command::new(
+                "nav.settings",
+                "Open Settings",
+                Action::Navigate(Page::Settings),
+            )
+            .keywords(&["preferences", "options"])
+            .shortcut("Ctrl+,"),
         );
-        r.register(Command::new("theme.toggle", "Toggle Theme", Action::ToggleTheme).keywords(&["dark", "light"]));
+        r.register(
+            Command::new("game.stop", "Stop Game", Action::StopGame)
+                .enabled_when(|c| c.game_running),
+        );
+        r.register(
+            Command::new("theme.toggle", "Toggle Theme", Action::ToggleTheme)
+                .keywords(&["dark", "light"]),
+        );
         r
     }
 
     #[test]
     fn empty_query_lists_enabled_in_order() {
         let mut r = registry();
-        let ids: Vec<_> = r.search("", &CommandContext::default(), 10).into_iter().map(|h| h.id).collect();
+        let ids: Vec<_> = r
+            .search("", &CommandContext::default(), 10)
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
         assert_eq!(ids, ["nav.home", "nav.settings", "theme.toggle"]);
     }
 
@@ -343,11 +361,21 @@ mod tests {
     fn register_replaces_and_unregister_removes() {
         let mut r = registry();
         let n = r.len();
-        r.register(Command::new("nav.home", "Home Renamed", Action::Navigate(Page::Home)));
+        r.register(Command::new(
+            "nav.home",
+            "Home Renamed",
+            Action::Navigate(Page::Home),
+        ));
         assert_eq!(r.len(), n);
-        assert_eq!(r.search("renamed", &CommandContext::default(), 3)[0].id, "nav.home");
+        assert_eq!(
+            r.search("renamed", &CommandContext::default(), 3)[0].id,
+            "nav.home"
+        );
         assert!(r.unregister("nav.home"));
         assert!(!r.unregister("nav.home"));
-        assert!(r.search("renamed", &CommandContext::default(), 3).is_empty());
+        assert!(
+            r.search("renamed", &CommandContext::default(), 3)
+                .is_empty()
+        );
     }
 }

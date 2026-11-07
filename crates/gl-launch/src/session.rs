@@ -37,7 +37,10 @@ impl Default for Timings {
 }
 
 enum Backing {
-    Process { proc: Box<dyn ProcessHandle>, killed: bool },
+    Process {
+        proc: Box<dyn ProcessHandle>,
+        killed: bool,
+    },
     Detected {
         provider: ProviderId,
         external_id: String,
@@ -67,7 +70,10 @@ impl Session {
         Self {
             game_id,
             source_id,
-            started_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
+            started_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
             started: Instant::now(),
             state: SessionState::Starting,
             backing,
@@ -79,8 +85,21 @@ impl Session {
         }
     }
 
-    pub(crate) fn for_process(g: GameId, s: SourceId, proc: Box<dyn ProcessHandle>, t: Timings) -> Self {
-        let mut me = Self::new(g, s, Backing::Process { proc, killed: false }, t);
+    pub(crate) fn for_process(
+        g: GameId,
+        s: SourceId,
+        proc: Box<dyn ProcessHandle>,
+        t: Timings,
+    ) -> Self {
+        let mut me = Self::new(
+            g,
+            s,
+            Backing::Process {
+                proc,
+                killed: false,
+            },
+            t,
+        );
         me.running_since = Some(me.started);
         me
     }
@@ -93,7 +112,13 @@ impl Session {
         providers: Arc<dyn Providers>,
         t: Timings,
     ) -> Self {
-        let b = Backing::Detected { provider, external_id, providers, first_seen: None, gone_since: None };
+        let b = Backing::Detected {
+            provider,
+            external_id,
+            providers,
+            first_seen: None,
+            gone_since: None,
+        };
         Self::new(g, s, b, t)
     }
 
@@ -119,8 +144,14 @@ impl Session {
 
     /// Playtime so far in seconds. Once exited, this excludes detection debounce tails.
     pub fn elapsed_secs(&self, now: Instant) -> u64 {
-        let Some(start) = self.running_since else { return 0 };
-        let end = if self.is_finished() { self.last_alive.unwrap_or(start) } else { now };
+        let Some(start) = self.running_since else {
+            return 0;
+        };
+        let end = if self.is_finished() {
+            self.last_alive.unwrap_or(start)
+        } else {
+            now
+        };
         end.saturating_duration_since(start).as_secs()
     }
 
@@ -136,14 +167,22 @@ impl Session {
 
     /// Graceful close now; the process is killed on a later poll if it outlives the grace period.
     pub fn stop_at(&mut self, now: Instant) {
-        if matches!(self.state, SessionState::Stopping | SessionState::Exited { .. }) {
+        if matches!(
+            self.state,
+            SessionState::Stopping | SessionState::Exited { .. }
+        ) {
             return;
         }
         match &mut self.backing {
             Backing::Process { proc, .. } => {
                 let _ = proc.request_close();
             }
-            Backing::Detected { provider, external_id, providers, .. } => {
+            Backing::Detected {
+                provider,
+                external_id,
+                providers,
+                ..
+            } => {
                 let _ = providers.stop_via_provider(provider, external_id);
             }
         }
@@ -188,41 +227,49 @@ impl Session {
                     exit = Some(proc.exit_code());
                 }
             }
-            Backing::Detected { provider, external_id, providers, first_seen, gone_since } => {
-                match providers.is_running(provider, external_id) {
-                    Ok(true) => {
-                        *gone_since = None;
-                        if self.running_since.is_some() {
+            Backing::Detected {
+                provider,
+                external_id,
+                providers,
+                first_seen,
+                gone_since,
+            } => match providers.is_running(provider, external_id) {
+                Ok(true) => {
+                    *gone_since = None;
+                    if self.running_since.is_some() {
+                        alive_now = true;
+                    } else {
+                        let s = *first_seen.get_or_insert(now);
+                        if now.saturating_duration_since(s) >= t.start_debounce {
+                            self.running_since = Some(s);
                             alive_now = true;
-                        } else {
-                            let s = *first_seen.get_or_insert(now);
-                            if now.saturating_duration_since(s) >= t.start_debounce {
-                                self.running_since = Some(s);
-                                alive_now = true;
-                                if !stopping {
-                                    next = SessionState::Running;
-                                }
+                            if !stopping {
+                                next = SessionState::Running;
                             }
-                        }
-                    }
-                    Ok(false) => {
-                        *first_seen = None;
-                        if self.running_since.is_some() {
-                            let g = *gone_since.get_or_insert(now);
-                            if now.saturating_duration_since(g) >= t.stop_debounce {
-                                exit = Some(None);
-                            }
-                        } else if stopping || now.saturating_duration_since(self.started) >= t.start_timeout {
-                            exit = Some(None);
-                        }
-                    }
-                    Err(_) => {
-                        if self.running_since.is_none() && now.saturating_duration_since(self.started) >= t.start_timeout {
-                            exit = Some(None);
                         }
                     }
                 }
-            }
+                Ok(false) => {
+                    *first_seen = None;
+                    if self.running_since.is_some() {
+                        let g = *gone_since.get_or_insert(now);
+                        if now.saturating_duration_since(g) >= t.stop_debounce {
+                            exit = Some(None);
+                        }
+                    } else if stopping
+                        || now.saturating_duration_since(self.started) >= t.start_timeout
+                    {
+                        exit = Some(None);
+                    }
+                }
+                Err(_) => {
+                    if self.running_since.is_none()
+                        && now.saturating_duration_since(self.started) >= t.start_timeout
+                    {
+                        exit = Some(None);
+                    }
+                }
+            },
         }
 
         if alive_now {

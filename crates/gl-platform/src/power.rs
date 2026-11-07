@@ -49,10 +49,16 @@ fn from_windows(ac_line: u8, battery_flag: u8, percent: u8) -> PowerState {
 
 #[cfg(target_os = "linux")]
 fn system_state() -> PowerState {
-    let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else { return PowerState::default() };
+    let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else {
+        return PowerState::default();
+    };
     for e in rd.flatten() {
         let p = e.path();
-        let read = |f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_string());
+        let read = |f: &str| {
+            std::fs::read_to_string(p.join(f))
+                .ok()
+                .map(|s| s.trim().to_string())
+        };
         if read("type").as_deref() != Some("Battery") {
             continue;
         }
@@ -60,7 +66,9 @@ fn system_state() -> PowerState {
         return PowerState {
             has_battery: true,
             on_battery: status == "Discharging",
-            percent: read("capacity").and_then(|c| c.parse::<u8>().ok()).map(|c| c.min(100)),
+            percent: read("capacity")
+                .and_then(|c| c.parse::<u8>().ok())
+                .map(|c| c.min(100)),
         };
     }
     PowerState::default()
@@ -84,18 +92,35 @@ mod tests {
 
     #[test]
     fn recommendation() {
-        let low = PowerState { has_battery: true, on_battery: true, percent: Some(15) };
+        let low = PowerState {
+            has_battery: true,
+            on_battery: true,
+            percent: Some(15),
+        };
         assert!(Fake(low).state().battery_saver_recommended(20));
         assert!(!low.battery_saver_recommended(10));
-        let plugged = PowerState { on_battery: false, ..low };
+        let plugged = PowerState {
+            on_battery: false,
+            ..low
+        };
         assert!(!plugged.battery_saver_recommended(50));
-        let unknown = PowerState { percent: None, ..low };
+        let unknown = PowerState {
+            percent: None,
+            ..low
+        };
         assert!(!unknown.battery_saver_recommended(50));
     }
 
     #[test]
     fn windows_mapping() {
-        assert_eq!(from_windows(1, 128, 255), PowerState { has_battery: false, on_battery: false, percent: None });
+        assert_eq!(
+            from_windows(1, 128, 255),
+            PowerState {
+                has_battery: false,
+                on_battery: false,
+                percent: None
+            }
+        );
         let s = from_windows(0, 1, 42);
         assert!(s.on_battery && s.percent == Some(42));
     }

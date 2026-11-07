@@ -9,7 +9,10 @@ use gpui_base::{
     Button, Slider, SliderIndicator, SliderThumb, SliderTrack, Switch, slider::SliderState,
 };
 
-use crate::style::{FONT_MONO, FONT_UI, Theme, transparent};
+use crate::{
+    focus::{NodeKind, tracker},
+    style::{FONT_MONO, FONT_UI, Theme, transparent},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
@@ -23,15 +26,18 @@ pub enum BtnKind {
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: BtnKind, t: &Theme) -> Button {
     let label: SharedString = label.into();
     let t = *t;
+    let id: ElementId = id.into();
+    let key = id.to_string();
     let b = Button::new(id)
-        .h(t.s(32.0))
+        .h(t.target(32.0))
         .px(t.s(14.0))
         .border_1()
         .border_color(transparent())
         .cursor_pointer()
         .font_family(FONT_UI)
         .text_size(t.s(13.0))
-        .child(label);
+        .child(label)
+        .child(tracker(&key, NodeKind::Click, None, None));
     match kind {
         BtnKind::Primary => b
             .bg(t.accent)
@@ -62,7 +68,7 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, t: &Theme) -> Button {
     let t = *t;
     Button::new(id)
         .w_full()
-        .min_h(t.s(36.0))
+        .min_h(t.target(36.0))
         .px(t.s(12.0))
         .gap(t.s(10.0))
         .justify_start()
@@ -82,14 +88,17 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, t: &Theme) -> Button {
 /// Small tag / filter chip.
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool, t: &Theme) -> Button {
     let t = *t;
+    let id: ElementId = id.into();
+    let key = id.to_string();
     let b = Button::new(id)
-        .h(t.s(22.0))
+        .h(t.target(22.0))
         .px(t.s(8.0))
         .border_1()
         .cursor_pointer()
         .font_family(FONT_MONO)
         .text_size(t.s(11.0))
-        .child(label.into());
+        .child(label.into())
+        .child(tracker(&key, NodeKind::Click, None, None));
     if active {
         b.border_color(t.accent).bg(t.accent_dim).text_color(t.accent_hi)
     } else {
@@ -125,6 +134,8 @@ pub fn toggle(
     let w = t.s(36.0);
     let h = t.s(18.0);
     let thumb = h - px(6.0);
+    let id: ElementId = id.into();
+    let key = id.to_string();
     Switch::new(id)
         .checked(on)
         .w(w)
@@ -137,6 +148,7 @@ pub fn toggle(
         .items_center()
         .focus_visible(move |s| s.border_color(t.accent_hi))
         .on_change(on_change)
+        .child(tracker(&key, NodeKind::Click, None, None))
         .child(
             div()
                 .w(thumb)
@@ -159,9 +171,10 @@ where
         .children(options.iter().enumerate().map(|(i, label)| {
             let sel = i == current;
             let cb = on_select.clone();
-            let id: ElementId = SharedString::from(format!("{id_prefix}-{i}")).into();
+            let key = format!("{id_prefix}-{i}");
+            let id: ElementId = SharedString::from(key.clone()).into();
             Button::new(id)
-                .h(tt.s(28.0))
+                .h(tt.target(28.0))
                 .px(tt.s(12.0))
                 .cursor_pointer()
                 .font_family(FONT_UI)
@@ -173,6 +186,7 @@ where
                 .selected(sel)
                 .on_click(move |_, w, cx| cb(i, w, cx))
                 .child(SharedString::from(label.to_string()))
+                .child(tracker(&key, NodeKind::Click, None, None))
         }))
         .into_any_element()
 }
@@ -315,6 +329,8 @@ impl InputState {
 /// Render a text field. Wire key events with `.on_key_down(...)` on the returned element.
 pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, focused: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let t = *t;
+    let id: ElementId = id.into();
+    let node = tracker(&id.to_string(), NodeKind::Input, None, Some(st.focus.clone()));
     let shown: String = if st.masked { "\u{2022}".repeat(st.text.chars().count()) } else { st.text.clone() };
     let split = shown.char_indices().nth(st.cursor).map(|(i, _)| i).unwrap_or(shown.len());
     let (a, b) = (shown[..split].to_string(), shown[split..].to_string());
@@ -323,7 +339,8 @@ pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, f
     let mut d = div()
         .id(id)
         .track_focus(&st.focus)
-        .h(t.s(32.0))
+        .relative()
+        .h(t.target(32.0))
         .px(t.s(10.0))
         .flex()
         .items_center()
@@ -333,7 +350,8 @@ pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, f
         .font_family(FONT_UI)
         .text_size(t.s(13.0))
         .text_color(t.text)
-        .overflow_hidden();
+        .overflow_hidden()
+        .child(node);
     if empty {
         if focused {
             d = d.child(caret());
@@ -362,4 +380,23 @@ pub fn eyebrow(label: &str, t: &Theme) -> AnyElement {
 /// 1px hairline.
 pub fn hairline(t: &Theme) -> AnyElement {
     div().w_full().h(px(1.0)).bg(t.border).into_any_element()
+}
+
+/// Dithered indeterminate progress: a row of cells whose lit pattern marches along.
+pub fn dither_bar(t: &Theme, cells: usize, phase: usize) -> AnyElement {
+    let t = *t;
+    div()
+        .flex()
+        .gap(px(1.0))
+        .children((0..cells).map(move |i| {
+            // 4-step ordered pattern: two lit, one half, one dark.
+            let lvl = (i + cells * 4 - phase % (cells * 4)) % 4;
+            let c = match lvl {
+                0 | 1 => t.accent_hi,
+                2 => t.accent,
+                _ => t.accent_dim,
+            };
+            div().w(px(5.0)).h(px(8.0)).bg(c)
+        }))
+        .into_any_element()
 }

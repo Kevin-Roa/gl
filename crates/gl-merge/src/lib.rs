@@ -18,7 +18,11 @@ pub struct SourceKey {
 
 impl SourceKey {
     pub fn of(s: &Source) -> Self {
-        Self { provider: s.provider.clone(), account: s.account.clone(), external_id: s.external_id.clone() }
+        Self {
+            provider: s.provider.clone(),
+            account: s.account.clone(),
+            external_id: s.external_id.clone(),
+        }
     }
 }
 
@@ -84,7 +88,10 @@ pub struct MergeConfig {
 
 impl Default for MergeConfig {
     fn default() -> Self {
-        Self { suggest_threshold: 0.88, max_suggestions_per_game: 3 }
+        Self {
+            suggest_threshold: 0.88,
+            max_suggestions_per_game: 3,
+        }
     }
 }
 
@@ -146,7 +153,12 @@ impl MergePlan {
 
 /// Deterministic id for a game created from a first source.
 pub fn new_game_id(title: &str, provider: &ProviderId, external_id: &str) -> GameId {
-    let seed = format!("{}|{}:{}", gl_core::normalize_title(title), provider, external_id);
+    let seed = format!(
+        "{}|{}:{}",
+        gl_core::normalize_title(title),
+        provider,
+        external_id
+    );
     GameId(format!("g{:016x}", stable_hash(&seed)))
 }
 
@@ -165,7 +177,12 @@ pub fn split(source: &Source, title: &str) -> SplitOutcome {
     let mut moved = source.clone();
     moved.game_id = game_id.clone();
     SplitOutcome {
-        new_game: NewGame { game_id, title: title.to_string(), release_year: None, igdb_id: None },
+        new_game: NewGame {
+            game_id,
+            title: title.to_string(),
+            release_year: None,
+            igdb_id: None,
+        },
         source: moved,
         rule: SourceKey::of(source),
     }
@@ -229,7 +246,11 @@ pub fn plan(
     cfg: &MergeConfig,
 ) -> MergePlan {
     let split_keys: HashSet<&SourceKey> = overrides.split.iter().collect();
-    let forced: HashMap<&SourceKey, &GameId> = overrides.force_merge.iter().map(|f| (&f.source, &f.game)).collect();
+    let forced: HashMap<&SourceKey, &GameId> = overrides
+        .force_merge
+        .iter()
+        .map(|f| (&f.source, &f.game))
+        .collect();
 
     let mut targets: Vec<Target> = games
         .iter()
@@ -262,17 +283,33 @@ pub fn plan(
             }
         })
         .collect();
-    let mut index: HashMap<GameId, usize> = targets.iter().enumerate().map(|(i, t)| (t.id.clone(), i)).collect();
-    let known: HashMap<SourceKey, GameId> = sources.iter().map(|s| (SourceKey::of(s), s.game_id.clone())).collect();
+    let mut index: HashMap<GameId, usize> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id.clone(), i))
+        .collect();
+    let known: HashMap<SourceKey, GameId> = sources
+        .iter()
+        .map(|s| (SourceKey::of(s), s.game_id.clone()))
+        .collect();
 
     let mut entries: Vec<Entry> = batches
         .iter()
         .flat_map(|b| {
             b.items.iter().map(move |d| {
-                let mut xrefs: HashSet<Xref> = d.xrefs.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("year")).map(|(k, v)| xref(k, v)).collect();
+                let mut xrefs: HashSet<Xref> = d
+                    .xrefs
+                    .iter()
+                    .filter(|(k, _)| !k.eq_ignore_ascii_case("year"))
+                    .map(|(k, v)| xref(k, v))
+                    .collect();
                 xrefs.insert(xref(b.provider.as_str(), &d.external_id));
                 Entry {
-                    key: SourceKey { provider: b.provider.clone(), account: b.account.clone(), external_id: d.external_id.clone() },
+                    key: SourceKey {
+                        provider: b.provider.clone(),
+                        account: b.account.clone(),
+                        external_id: d.external_id.clone(),
+                    },
                     mkey: titles::match_key(&d.title),
                     year: entry_year(d),
                     xrefs,
@@ -286,11 +323,25 @@ pub fn plan(
     let mut out = MergePlan::default();
     let mut pending = Vec::new();
 
-    let attach = |targets: &mut Vec<Target>, ti: usize, e: &Entry, reason: MatchReason, out: &mut MergePlan| {
+    let attach = |targets: &mut Vec<Target>,
+                  ti: usize,
+                  e: &Entry,
+                  reason: MatchReason,
+                  out: &mut MergePlan| {
         let t = &mut targets[ti];
-        t.xrefs.extend(e.xrefs.iter().filter(|_| !split_keys.contains(&e.key)).cloned());
+        t.xrefs.extend(
+            e.xrefs
+                .iter()
+                .filter(|_| !split_keys.contains(&e.key))
+                .cloned(),
+        );
         t.keys.push(e.key.clone());
-        out.attachments.push(Attachment { key: e.key.clone(), game_id: t.id.clone(), reason, discovered: e.discovered.clone() });
+        out.attachments.push(Attachment {
+            key: e.key.clone(),
+            game_id: t.id.clone(),
+            reason,
+            discovered: e.discovered.clone(),
+        });
     };
 
     // Pass 1: sources we already know, and user force-merges.
@@ -326,7 +377,11 @@ pub fn plan(
         let is_split = split_keys.contains(&e.key);
         let mut hit: Option<(usize, MatchReason)> = None;
         if !is_split {
-            let pick = |cands: Vec<usize>, targets: &[Target]| cands.into_iter().min_by_key(|&i| (targets[i].is_new, targets[i].id.clone()));
+            let pick = |cands: Vec<usize>, targets: &[Target]| {
+                cands
+                    .into_iter()
+                    .min_by_key(|&i| (targets[i].is_new, targets[i].id.clone()))
+            };
             let by_xref = targets
                 .iter()
                 .enumerate()
@@ -335,13 +390,20 @@ pub fn plan(
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
             if let Some(i) = pick(by_xref, &targets) {
-                let x = targets[i].xrefs.intersection(&e.xrefs).min().cloned().unwrap_or_default();
+                let x = targets[i]
+                    .xrefs
+                    .intersection(&e.xrefs)
+                    .min()
+                    .cloned()
+                    .unwrap_or_default();
                 hit = Some((i, MatchReason::Xref(x.0, x.1)));
             } else {
                 let by_title = targets
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| t.eligible && t.key == e.mkey && !years_conflict(t.year, e.year))
+                    .filter(|(_, t)| {
+                        t.eligible && t.key == e.mkey && !years_conflict(t.year, e.year)
+                    })
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>();
                 if let Some(i) = pick(by_title, &targets) {
@@ -356,8 +418,17 @@ pub fn plan(
             None => {
                 let id = new_game_id(&e.discovered.title, &e.key.provider, &e.key.external_id);
                 let (clean, _) = titles::split_year(&e.discovered.title);
-                let igdb_id = e.xrefs.iter().find(|(k, _)| k == "igdb").and_then(|(_, v)| v.parse().ok());
-                out.new_games.push(NewGame { game_id: id.clone(), title: clean.trim().to_string(), release_year: e.year, igdb_id });
+                let igdb_id = e
+                    .xrefs
+                    .iter()
+                    .find(|(k, _)| k == "igdb")
+                    .and_then(|(_, v)| v.parse().ok());
+                out.new_games.push(NewGame {
+                    game_id: id.clone(),
+                    title: clean.trim().to_string(),
+                    release_year: e.year,
+                    igdb_id,
+                });
                 index.insert(id.clone(), targets.len());
                 targets.push(Target {
                     id,
@@ -376,7 +447,11 @@ pub fn plan(
     }
 
     // Suggestions for new games only; they never change the plan above.
-    let dismissed: HashSet<(&SourceKey, &GameId)> = overrides.dismissed.iter().map(|d| (&d.source, &d.game)).collect();
+    let dismissed: HashSet<(&SourceKey, &GameId)> = overrides
+        .dismissed
+        .iter()
+        .map(|d| (&d.source, &d.game))
+        .collect();
     for t in targets.iter().filter(|t| t.is_new && t.eligible) {
         let mut found: Vec<(f64, &Target)> = targets
             .iter()
@@ -394,7 +469,13 @@ pub fn plan(
                 candidate: c.id.clone(),
                 candidate_title: c.title.clone(),
                 score,
-                sources: t.keys.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect(),
+                sources: t
+                    .keys
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
             });
         }
     }

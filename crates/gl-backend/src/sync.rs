@@ -1,0 +1,338 @@
+//! Library sync: scan providers, merge, apply, then enrich with metadata.
+
+use crate::{
+    Ctx, Inner,
+    util::{as_bool, as_f64, as_paths},
+};
+use gl_core::{DiscoveredGame, Game, ProviderConfig, ProviderId, ScanOptions, Source, SourceId};
+use gl_merge::{DiscoveredBatch, MergeConfig, Overrides, SourceKey};
+use gl_metadata::{LookupQuery, PlatformId, apply_metadata};
+use gl_store::{GameFilter, HiddenFilter, MergeKind};
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, atomic::Ordering},
+};
+
+const LOOKUP_BATCH: usize = 20;
+
+impl Inner {
+    pub(crate) fn set_status(&self, s: Option<String>) {
+        *self.status.lock().unwrap() = s;
+    }
+
+    pub(crate) fn run_sync(self: &Arc<Self>, ctx: &Arc<Ctx>) {
+        let mut notes: Vec<String> = Vec::new();
+        self.scan_and_merge(ctx, &mut notes);
+        if !ctx.closed.load(Ordering::Relaxed) {
+            self.enrich(ctx, &mut notes);
+        }
+        *self.sync_notes.lock().unwrap() = notes;
+        self.set_status(None);
+        self.bump();
+    }
+
+    fn scan_and_merge(&self, ctx: &Arc<Ctx>, notes: &mut Vec<String>) {
+        let depth = ctx.setting("library.scan_depth").and_then(|v| as_f64(&v)).map(|d| d as usize).unwrap_or(3);
+        let mut batches: Vec<DiscoveredBatch> = Vec::new();
+        let mut scanned_ok: HashSet<ProviderId> = HashSet::new();
+
+        for p in self.cfg.registry.all() {
+            if ctx.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            let pid = p.id();
+            if pid.as_str() == ProviderId::MANUAL {
+                continue;
+            }
+            let enabled = ctx
+                .setting(&format!("stores.{pid}.enabled"))
+                .and_then(|v| as_bool(&v))
+                .unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            self.set_status(Some(format!("Syncing {}...", p.name())));
+            let opts = ScanOptions {
+                extra_dirs: ctx.setting(&format!("stores.{pid}.folders")).map(|v| as_paths(&v)).unwrap_or_default(),
+                max_depth: Some(depth),
+            };
+            let mut items = match p.scan_installed(&opts) {
+                Ok(v) => {
+                    scanned_ok.insert(pid.clone());
+                    v
+                }
+                Err(e) => {
+                    notes.push(format!("{}: {e}", p.name()));
+                    Vec::new()
+                }
+            };
+            if let Some(cfg) = self.provider_config(ctx, &pid) {
+                match p.list_owned(&cfg) {
+                    Ok(owned) => items = combine(items, owned),
+                    Err(gl_core::Error::Unsupported(_)) => {}
+                    Err(e) => notes.push(format!("{} library: {e}", p.name())),
+                }
+            }
+            batches.push(DiscoveredBatch { provider: pid, account: None, items: dedupe(items) });
+        }
+
+        // User library folders: one game per subfolder.
+        let folders = ctx.setting("library.folders").map(|v| as_paths(&v)).unwrap_or_default();
+        let manual = ProviderId::new(ProviderId::MANUAL);
+        if !folders.is_empty() {
+            self.set_status(Some("Scanning library folders...".into()));
+            let items = gl_providers::scan_for_executables(&folders, depth);
+            scanned_ok.insert(manual.clone());
+            batches.push(DiscoveredBatch { provider: manual, account: None, items: dedupe(items) });
+        } else if self.cfg.registry.get(&manual).is_some() {
+            // No folders configured: manual entries stay as they are.
+        }
+
+        self.set_status(Some("Merging library...".into()));
+        let snapshot = {
+            let db = ctx.db.lock().unwrap();
+            let games = db.list_games(&GameFilter { hidden: HiddenFilter::Include, ..Default::default() });
+            let sources = db.all_sources();
+            let mo = db.list_merge_overrides();
+            match (games, sources, mo) {
+                (Ok(g), Ok(s), Ok(m)) => Some((g, s, m)),
+                _ => None,
+            }
+        };
+        let Some((games, sources, merge_rows)) = snapshot else {
+            notes.push("Could not read the library".into());
+            return;
+        };
+
+        let mut overrides = Overrides::default();
+        let by_id: HashMap<&SourceId, &Source> = sources.iter().map(|s| (&s.id, s)).collect();
+        for m in &merge_rows {
+            let (Some(a), Some(b)) = (by_id.get(&m.a), by_id.get(&m.b)) else { continue };
+            match m.kind {
+                MergeKind::Split => {
+                    overrides.split.push(SourceKey::of(a));
+                    overrides.split.push(SourceKey::of(b));
+                }
+                MergeKind::Merge => overrides.merge(SourceKey::of(b), a.game_id.clone()),
+            }
+        }
+
+        let plan = gl_merge::plan(&games, &sources, &batches, &overrides, &MergeConfig::default());
+
+        let existing: HashMap<SourceKey, &Source> = sources.iter().map(|s| (SourceKey::of(s), s)).collect();
+        let new_games: Vec<Game> = plan
+            .new_games
+            .iter()
+            .map(|n| Game {
+                id: n.game_id.clone(),
+                title: n.title.clone(),
+                release_year: n.release_year,
+                igdb_id: n.igdb_id,
+                ..Default::default()
+            })
+            .collect();
+        let mut seen: HashSet<SourceKey> = HashSet::new();
+        let mut upserts: Vec<Source> = Vec::with_capacity(plan.attachments.len());
+        for a in &plan.attachments {
+            let d = &a.discovered;
+            let old = existing.get(&a.key);
+            seen.insert(a.key.clone());
+            upserts.push(Source {
+                id: old.map(|o| o.id.clone()).unwrap_or_else(|| gl_merge::source_id_for(&a.key)),
+                game_id: a.game_id.clone(),
+                provider: a.key.provider.clone(),
+                account: a.key.account.clone(),
+                external_id: a.key.external_id.clone(),
+                install_path: d.install_path.clone().or_else(|| old.and_then(|o| o.install_path.clone())),
+                installed: d.installed,
+                launch: d.launch.clone(),
+                playtime_secs: d.playtime_secs.unwrap_or(old.map(|o| o.playtime_secs).unwrap_or(0)),
+                last_played: d.last_played.or(old.and_then(|o| o.last_played)),
+                size_bytes: d.size_bytes.or(old.and_then(|o| o.size_bytes)),
+                art_url: d.art_url.clone().or_else(|| old.and_then(|o| o.art_url.clone())),
+            });
+        }
+        // Installed sources that a successful scan no longer reports are marked not installed.
+        for s in &sources {
+            if s.installed && scanned_ok.contains(&s.provider) && !seen.contains(&SourceKey::of(s)) {
+                let mut gone = s.clone();
+                gone.installed = false;
+                upserts.push(gone);
+            }
+        }
+
+        let applied = {
+            let mut db = ctx.db.lock().unwrap();
+            db.upsert_games(&new_games).and_then(|_| db.upsert_sources(&upserts))
+        };
+        if let Err(e) = applied {
+            notes.push(format!("Could not save the library: {e}"));
+            return;
+        }
+
+        // Fuzzy matches are only suggestions.
+        let sugg: Vec<_> = plan
+            .suggestions
+            .iter()
+            .map(|s| {
+                json!({
+                    "game": s.game_id.as_str(), "title": s.title,
+                    "candidate": s.candidate.as_str(), "candidate_title": s.candidate_title,
+                    "score": s.score,
+                })
+            })
+            .collect();
+        let _ = ctx.db.lock().unwrap().set_setting("merge.suggestions", &sugg);
+        self.bump();
+    }
+
+    /// Account configuration for owned-game listing, only when the user connected the provider.
+    fn provider_config(&self, ctx: &Ctx, pid: &ProviderId) -> Option<ProviderConfig> {
+        let acct = {
+            let db = ctx.db.lock().unwrap();
+            db.list_accounts().ok()?.into_iter().find(|a| a.provider == *pid)?
+        };
+        if acct.config.get("connected").and_then(|v| v.as_bool()) == Some(false) {
+            return None;
+        }
+        let account = ctx
+            .setting_str(&format!("stores.{pid}.account"))
+            .filter(|s| !s.is_empty())
+            .or_else(|| acct.config.get("account").and_then(|v| v.as_str()).map(str::to_string))
+            .or(Some(acct.name.clone()).filter(|n| n != "default"));
+        let api_key = self.secrets.get(&ctx.secret_name(&format!("stores.{pid}.api_key"))).filter(|s| !s.is_empty());
+        let mut options = std::collections::BTreeMap::new();
+        if let Some(p) = ctx.setting_str(&format!("stores.{pid}.legendary_path")).filter(|s| !s.is_empty()) {
+            options.insert("legendary_path".to_string(), p);
+        }
+        Some(ProviderConfig { account, api_key, options })
+    }
+
+    fn enrich(&self, ctx: &Arc<Ctx>, notes: &mut Vec<String>) {
+        let net = self.net(ctx);
+        if !net.has_meta {
+            return;
+        }
+        let pending: Vec<(Game, Vec<Source>)> = {
+            let db = ctx.db.lock().unwrap();
+            let Ok(games) = db.list_games(&GameFilter { hidden: HiddenFilter::Include, ..Default::default() }) else {
+                return;
+            };
+            let Ok(sources) = db.all_sources() else { return };
+            let mut by_game: HashMap<String, Vec<Source>> = HashMap::new();
+            for s in sources {
+                by_game.entry(s.game_id.0.clone()).or_default().push(s);
+            }
+            games
+                .into_iter()
+                .filter(|g| g.igdb_id.is_none())
+                .map(|g| {
+                    let s = by_game.remove(&g.id.0).unwrap_or_default();
+                    (g, s)
+                })
+                .collect()
+        };
+        for chunk in pending.chunks(LOOKUP_BATCH) {
+            if ctx.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            self.set_status(Some("Fetching game info...".into()));
+            let queries: Vec<LookupQuery> = chunk
+                .iter()
+                .map(|(g, srcs)| LookupQuery {
+                    title: g.title.clone(),
+                    year: g.release_year,
+                    platform_ids: srcs
+                        .iter()
+                        .filter(|s| s.provider.as_str() == ProviderId::STEAM)
+                        .map(|s| PlatformId { provider: "steam".into(), id: s.external_id.clone() })
+                        .collect(),
+                })
+                .collect();
+            let results = match net.meta.lookup(&queries) {
+                Ok(r) if r.len() == chunk.len() => r,
+                Ok(_) => continue,
+                Err(e) => {
+                    notes.push(format!("Metadata: {e}"));
+                    return;
+                }
+            };
+            let mut changed = false;
+            {
+                let db = ctx.db.lock().unwrap();
+                for ((game, _), meta) in chunk.iter().zip(results) {
+                    let Some(meta) = meta else { continue };
+                    let mut g = game.clone();
+                    apply_metadata(&mut g, &meta);
+                    if g != *game && db.upsert_game(&g).is_ok() {
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.bump();
+            }
+        }
+    }
+}
+
+/// Merge an owned-games listing into installed results: installed entries win, playtime takes the max.
+pub(crate) fn combine(installed: Vec<DiscoveredGame>, owned: Vec<DiscoveredGame>) -> Vec<DiscoveredGame> {
+    let mut out = installed;
+    let index: HashMap<String, usize> = out.iter().enumerate().map(|(i, g)| (g.external_id.clone(), i)).collect();
+    for o in owned {
+        match index.get(&o.external_id) {
+            Some(&i) => {
+                let g = &mut out[i];
+                g.playtime_secs = g.playtime_secs.max(o.playtime_secs);
+                g.last_played = g.last_played.max(o.last_played);
+                if g.art_url.is_none() {
+                    g.art_url = o.art_url;
+                }
+                for x in o.xrefs {
+                    if !g.xrefs.contains(&x) {
+                        g.xrefs.push(x);
+                    }
+                }
+            }
+            None => out.push(o),
+        }
+    }
+    out
+}
+
+fn dedupe(items: Vec<DiscoveredGame>) -> Vec<DiscoveredGame> {
+    let mut seen = HashSet::new();
+    items.into_iter().filter(|g| seen.insert(g.external_id.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gl_core::LaunchSpec;
+
+    fn dg(id: &str, installed: bool, play: Option<u64>) -> DiscoveredGame {
+        DiscoveredGame {
+            external_id: id.into(),
+            title: id.into(),
+            install_path: None,
+            installed,
+            launch: LaunchSpec::Uri(format!("x://{id}")),
+            playtime_secs: play,
+            last_played: None,
+            size_bytes: None,
+            art_url: None,
+            xrefs: vec![],
+        }
+    }
+
+    #[test]
+    fn combine_prefers_installed_and_max_playtime() {
+        let out = combine(vec![dg("1", true, None)], vec![dg("1", false, Some(50)), dg("2", false, Some(5))]);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].installed);
+        assert_eq!(out[0].playtime_secs, Some(50));
+        assert!(!out[1].installed);
+    }
+}

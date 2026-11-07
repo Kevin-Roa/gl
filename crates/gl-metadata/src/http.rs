@@ -12,10 +12,20 @@ pub struct HttpRequest {
 
 impl HttpRequest {
     pub fn get(url: impl Into<String>) -> Self {
-        Self { method: "GET", url: url.into(), headers: vec![], body: None }
+        Self {
+            method: "GET",
+            url: url.into(),
+            headers: vec![],
+            body: None,
+        }
     }
     pub fn post(url: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
-        Self { method: "POST", url: url.into(), headers: vec![], body: Some(body.into()) }
+        Self {
+            method: "POST",
+            url: url.into(),
+            headers: vec![],
+            body: Some(body.into()),
+        }
     }
     pub fn header(mut self, k: &str, v: impl Into<String>) -> Self {
         self.headers.push((k.to_string(), v.into()));
@@ -31,7 +41,10 @@ pub struct HttpResponse {
 
 impl HttpResponse {
     pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
-        Self { status, body: body.into() }
+        Self {
+            status,
+            body: body.into(),
+        }
     }
 
     /// Map status to the shared error type. Server-side and rate-limit failures are `Io` so callers back off.
@@ -98,7 +111,10 @@ impl Http for UreqHttp {
         };
         let status = resp.status();
         let mut body = Vec::new();
-        resp.into_reader().take(MAX_BODY).read_to_end(&mut body).map_err(|e| Error::Io(e.to_string()))?;
+        resp.into_reader()
+            .take(MAX_BODY)
+            .read_to_end(&mut body)
+            .map_err(|e| Error::Io(e.to_string()))?;
         Ok(HttpResponse { status, body })
     }
 }
@@ -128,8 +144,13 @@ pub(crate) mod fake {
     }
 
     impl FakeHttp {
-        pub fn new(f: impl Fn(&HttpRequest) -> Result<HttpResponse> + Send + Sync + 'static) -> Arc<Self> {
-            Arc::new(Self { handler: Box::new(f), log: Mutex::new(vec![]) })
+        pub fn new(
+            f: impl Fn(&HttpRequest) -> Result<HttpResponse> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                handler: Box::new(f),
+                log: Mutex::new(vec![]),
+            })
         }
         pub fn requests(&self) -> Vec<HttpRequest> {
             self.log.lock().unwrap().clone()
@@ -155,9 +176,18 @@ mod tests {
 
     #[test]
     fn status_mapping() {
-        assert!(matches!(HttpResponse::new(401, "").check("x"), Err(Error::Auth(_))));
-        assert!(matches!(HttpResponse::new(404, "").check("x"), Err(Error::NotFound(_))));
-        assert!(matches!(HttpResponse::new(429, "").check("x"), Err(Error::Io(_))));
+        assert!(matches!(
+            HttpResponse::new(401, "").check("x"),
+            Err(Error::Auth(_))
+        ));
+        assert!(matches!(
+            HttpResponse::new(404, "").check("x"),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            HttpResponse::new(429, "").check("x"),
+            Err(Error::Io(_))
+        ));
         assert!(HttpResponse::new(200, "{}").check("x").is_ok());
     }
 }

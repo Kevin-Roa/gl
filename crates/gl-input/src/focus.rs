@@ -123,7 +123,10 @@ impl FocusGraph {
     }
 
     pub fn with_wrap(wrap: Wrap) -> Self {
-        Self { wrap, ..Self::default() }
+        Self {
+            wrap,
+            ..Self::default()
+        }
     }
 
     pub fn insert(&mut self, node: FocusNode) {
@@ -250,10 +253,26 @@ impl FocusGraph {
     /// (distance along axis, cross-axis misalignment) of `cand` relative to `src`.
     fn metrics(src: &Rect, cand: &Rect, dir: Direction) -> (f32, f32) {
         let (along, cross_gap, cross_center) = match dir {
-            Direction::Right => (cand.cx() - src.cx(), interval_gap(src.y, src.h, cand.y, cand.h), (cand.cy() - src.cy()).abs()),
-            Direction::Left => (src.cx() - cand.cx(), interval_gap(src.y, src.h, cand.y, cand.h), (cand.cy() - src.cy()).abs()),
-            Direction::Down => (cand.cy() - src.cy(), interval_gap(src.x, src.w, cand.x, cand.w), (cand.cx() - src.cx()).abs()),
-            Direction::Up => (src.cy() - cand.cy(), interval_gap(src.x, src.w, cand.x, cand.w), (cand.cx() - src.cx()).abs()),
+            Direction::Right => (
+                cand.cx() - src.cx(),
+                interval_gap(src.y, src.h, cand.y, cand.h),
+                (cand.cy() - src.cy()).abs(),
+            ),
+            Direction::Left => (
+                src.cx() - cand.cx(),
+                interval_gap(src.y, src.h, cand.y, cand.h),
+                (cand.cy() - src.cy()).abs(),
+            ),
+            Direction::Down => (
+                cand.cy() - src.cy(),
+                interval_gap(src.x, src.w, cand.x, cand.w),
+                (cand.cx() - src.cx()).abs(),
+            ),
+            Direction::Up => (
+                src.cy() - cand.cy(),
+                interval_gap(src.x, src.w, cand.x, cand.w),
+                (cand.cx() - src.cx()).abs(),
+            ),
         };
         (along, cross_gap + 0.5 * cross_center)
     }
@@ -264,7 +283,7 @@ impl FocusGraph {
             .filter(|n| n.enabled && n.id != src.id)
             .filter_map(|n| {
                 let (along, cross) = Self::metrics(&src.rect, &n.rect, dir);
-                (along > EPS).then(|| (n.id, along + ALIGN_WEIGHT * cross))
+                (along > EPS).then_some((n.id, along + ALIGN_WEIGHT * cross))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
             .map(|(id, _)| id)
@@ -279,7 +298,7 @@ impl FocusGraph {
             .filter_map(|n| {
                 // `along` toward the opposite direction is negative of `dir`; use it to measure how far back it sits.
                 let (back, cross) = Self::metrics(&src.rect, &n.rect, opp);
-                (back > EPS).then(|| (n.id, cross * ALIGN_WEIGHT - back))
+                (back > EPS).then_some((n.id, cross * ALIGN_WEIGHT - back))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
             .map(|(id, _)| id)
@@ -302,7 +321,10 @@ mod tests {
         let mut g = FocusGraph::new();
         for r in 0..rows {
             for c in 0..cols {
-                g.insert(FocusNode::new(N(r * 10 + c), Rect::new(c as f32 * 110.0, r as f32 * 110.0, 100.0, 100.0)));
+                g.insert(FocusNode::new(
+                    N(r * 10 + c),
+                    Rect::new(c as f32 * 110.0, r as f32 * 110.0, 100.0, 100.0),
+                ));
             }
         }
         g
@@ -405,10 +427,18 @@ mod tests {
         let content = GroupId(2);
         let mut g = FocusGraph::new();
         for i in 0..3 {
-            g.insert(FocusNode::new(N(i), Rect::new(0.0, i as f32 * 50.0, 80.0, 40.0)).group(sidebar));
+            g.insert(
+                FocusNode::new(N(i), Rect::new(0.0, i as f32 * 50.0, 80.0, 40.0)).group(sidebar),
+            );
         }
         for i in 0..3 {
-            g.insert(FocusNode::new(N(10 + i), Rect::new(200.0 + i as f32 * 50.0, 0.0, 40.0, 40.0)).group(content));
+            g.insert(
+                FocusNode::new(
+                    N(10 + i),
+                    Rect::new(200.0 + i as f32 * 50.0, 0.0, 40.0, 40.0),
+                )
+                .group(content),
+            );
         }
         g.focus(N(2));
         g.focus(N(11));

@@ -1,0 +1,31 @@
+[package]
+name = "gl-backend"
+description = "Real gl_ui::Backend: profiles, sync, metadata, art and launching"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gl-core = { path = "../gl-core" }
+gl-art = { path = "../gl-art" }
+gl-store = { path = "../gl-store" }
+gl-providers = { path = "../gl-providers" }
+gl-platform = { path = "../gl-platform" }
+gl-launch = { path = "../gl-launch" }
+gl-merge = { path = "../gl-merge" }
+gl-metadata = { path = "../gl-metadata" }
+gl-ui = { path = "../gl-ui" }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"

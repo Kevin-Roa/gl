@@ -9,14 +9,53 @@ use std::{
 const MAX_ENTRIES_PER_GAME: usize = 20_000;
 
 const SKIP_NAME_PREFIXES: &[&str] = &[
-    "unins", "uninstall", "setup", "install", "vc_redist", "vcredist", "dxsetup", "dotnet", "ndp", "oalinst",
-    "ue4prereq", "uereq", "ueprereq", "unitycrashhandler", "crashreport", "crashpad", "crashhandler", "notification_helper",
-    "dxwebsetup", "directx", "physx", "update", "patch", "cefsubprocess", "createdump", "7z", "python", "vulkan",
+    "unins",
+    "uninstall",
+    "setup",
+    "install",
+    "vc_redist",
+    "vcredist",
+    "dxsetup",
+    "dotnet",
+    "ndp",
+    "oalinst",
+    "ue4prereq",
+    "uereq",
+    "ueprereq",
+    "unitycrashhandler",
+    "crashreport",
+    "crashpad",
+    "crashhandler",
+    "notification_helper",
+    "dxwebsetup",
+    "directx",
+    "physx",
+    "update",
+    "patch",
+    "cefsubprocess",
+    "createdump",
+    "7z",
+    "python",
+    "vulkan",
 ];
 
 const SKIP_DIRS: &[&str] = &[
-    "_redist", "redist", "redistributable", "redistributables", "_commonredist", "commonredist", "__installer",
-    "installer", "directx", "dotnet", "vcredist", "support", "crashhandler", "_isdone", ".git", "node_modules",
+    "_redist",
+    "redist",
+    "redistributable",
+    "redistributables",
+    "_commonredist",
+    "commonredist",
+    "__installer",
+    "installer",
+    "directx",
+    "dotnet",
+    "vcredist",
+    "support",
+    "crashhandler",
+    "_isdone",
+    ".git",
+    "node_modules",
 ];
 
 fn is_skipped_exe(name: &str) -> bool {
@@ -35,7 +74,9 @@ fn find_best_exe(root: &Path, max_depth: usize) -> Option<(PathBuf, u64)> {
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             visited += 1;
             if visited > MAX_ENTRIES_PER_GAME {
@@ -47,7 +88,10 @@ fn find_best_exe(root: &Path, max_depth: usize) -> Option<(PathBuf, u64)> {
                 if depth < max_depth && !is_skipped_dir(&name) {
                     stack.push((entry.path(), depth + 1));
                 }
-            } else if ft.is_file() && name.to_lowercase().ends_with(".exe") && !is_skipped_exe(&name) {
+            } else if ft.is_file()
+                && name.to_lowercase().ends_with(".exe")
+                && !is_skipped_exe(&name)
+            {
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 let better = match &best {
                     None => true,
@@ -67,7 +111,9 @@ fn find_best_exe(root: &Path, max_depth: usize) -> Option<(PathBuf, u64)> {
 pub fn scan_for_executables(dirs: &[PathBuf], max_depth: usize) -> Vec<DiscoveredGame> {
     let mut found: BTreeMap<PathBuf, DiscoveredGame> = BTreeMap::new();
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
@@ -77,7 +123,9 @@ pub fn scan_for_executables(dirs: &[PathBuf], max_depth: usize) -> Vec<Discovere
             if is_skipped_dir(&fname) || fname.starts_with('.') {
                 continue;
             }
-            let Some((exe, size)) = find_best_exe(&folder, max_depth) else { continue };
+            let Some((exe, size)) = find_best_exe(&folder, max_depth) else {
+                continue;
+            };
             let game = DiscoveredGame {
                 external_id: exe.to_string_lossy().into_owned(),
                 title: fname,
@@ -93,7 +141,10 @@ pub fn scan_for_executables(dirs: &[PathBuf], max_depth: usize) -> Vec<Discovere
                 last_played: None,
                 size_bytes: Some(size),
                 art_url: None,
-                xrefs: vec![(ProviderId::MANUAL.to_string(), folder.to_string_lossy().into_owned())],
+                xrefs: vec![(
+                    ProviderId::MANUAL.to_string(),
+                    folder.to_string_lossy().into_owned(),
+                )],
             };
             found.entry(folder).or_insert(game);
         }
@@ -127,7 +178,9 @@ mod tests {
         assert_eq!(game.title, "Cool Game");
         assert_eq!(game.size_bytes, Some(900));
         match &game.launch {
-            LaunchSpec::Exe { path, cwd, args, .. } => {
+            LaunchSpec::Exe {
+                path, cwd, args, ..
+            } => {
                 assert_eq!(path, &g.join("bin/CoolGame-Win64.exe"));
                 assert_eq!(cwd.as_deref(), Some(g.join("bin").as_path()));
                 assert!(args.is_empty());
@@ -144,9 +197,15 @@ mod tests {
         write(&tmp.path().join("OnlySetup/setup.exe"), 10);
         fs::create_dir_all(tmp.path().join("Empty")).unwrap();
         fs::write(tmp.path().join("loose.exe"), "x").unwrap();
-        let titles: Vec<_> = scan_for_executables(&[tmp.path().to_path_buf()], 1).into_iter().map(|g| g.title).collect();
+        let titles: Vec<_> = scan_for_executables(&[tmp.path().to_path_buf()], 1)
+            .into_iter()
+            .map(|g| g.title)
+            .collect();
         assert_eq!(titles, ["Shallow"]);
-        let titles: Vec<_> = scan_for_executables(&[tmp.path().to_path_buf()], 4).into_iter().map(|g| g.title).collect();
+        let titles: Vec<_> = scan_for_executables(&[tmp.path().to_path_buf()], 4)
+            .into_iter()
+            .map(|g| g.title)
+            .collect();
         assert_eq!(titles, ["Deep", "Shallow"]);
     }
 

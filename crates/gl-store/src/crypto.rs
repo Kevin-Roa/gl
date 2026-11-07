@@ -26,7 +26,9 @@ impl Key {
     }
 
     pub fn from_slice(b: &[u8]) -> Result<Self> {
-        let arr: [u8; 32] = b.try_into().map_err(|_| Error::crypto("key must be 32 bytes"))?;
+        let arr: [u8; 32] = b
+            .try_into()
+            .map_err(|_| Error::crypto("key must be 32 bytes"))?;
         Ok(Key(arr))
     }
 
@@ -57,22 +59,33 @@ pub struct KdfParams {
 impl Default for KdfParams {
     fn default() -> Self {
         // OWASP-recommended Argon2id minimum.
-        KdfParams { memory_kib: 19 * 1024, iterations: 2, parallelism: 1 }
+        KdfParams {
+            memory_kib: 19 * 1024,
+            iterations: 2,
+            parallelism: 1,
+        }
     }
 }
 
 impl KdfParams {
     /// Deliberately weak; for tests only.
     pub fn insecure_fast() -> Self {
-        KdfParams { memory_kib: 8, iterations: 1, parallelism: 1 }
+        KdfParams {
+            memory_kib: 8,
+            iterations: 1,
+            parallelism: 1,
+        }
     }
 }
 
 pub(crate) fn derive_pin_key(pin: &str, salt: &[u8], p: KdfParams) -> Result<Key> {
-    let params = Params::new(p.memory_kib, p.iterations, p.parallelism, Some(32)).map_err(Error::crypto)?;
+    let params =
+        Params::new(p.memory_kib, p.iterations, p.parallelism, Some(32)).map_err(Error::crypto)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = [0u8; 32];
-    argon.hash_password_into(pin.as_bytes(), salt, &mut out).map_err(Error::crypto)?;
+    argon
+        .hash_password_into(pin.as_bytes(), salt, &mut out)
+        .map_err(Error::crypto)?;
     let key = Key(out);
     out.zeroize();
     Ok(key)
@@ -120,7 +133,7 @@ pub(crate) fn hex_encode(b: &[u8]) -> String {
 }
 
 pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>> {
-    if !s.is_ascii() || s.len() % 2 != 0 {
+    if !s.is_ascii() || !s.len().is_multiple_of(2) {
         return Err(Error::Other("bad hex".into()));
     }
     (0..s.len())

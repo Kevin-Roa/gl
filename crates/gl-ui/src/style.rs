@@ -42,10 +42,48 @@ impl DisplayMode {
     pub fn ui_scale(self) -> f32 {
         match self {
             Self::Desktop => 1.0,
-            Self::Handheld => 1.2,
+            Self::Handheld => 1.15,
             Self::Tv => 1.5,
         }
     }
+
+    /// Minimum hit-target height in logical px for a standard control.
+    pub fn min_hit(self) -> f32 {
+        match self {
+            Self::Desktop => 28.0,
+            Self::Handheld => 42.0,
+            Self::Tv => 58.0,
+        }
+    }
+
+    /// Page padding / gap multiplier: handheld is denser, TV roomier.
+    pub fn spacing(self) -> f32 {
+        match self {
+            Self::Desktop => 1.0,
+            Self::Handheld => 0.82,
+            Self::Tv => 1.2,
+        }
+    }
+
+    /// Handheld and TV are focus-first: a focus ring is always visible and a control is
+    /// focused on every page. Desktop shows the ring only after keyboard or pad input.
+    pub fn focus_first(self) -> bool {
+        !matches!(self, Self::Desktop)
+    }
+}
+
+/// Whether battery saver is in effect for a `power.battery_saver` mode string.
+pub fn saver_active(mode: &str, auto_recommended: bool) -> bool {
+    match mode {
+        "on" => true,
+        "off" => false,
+        _ => auto_recommended,
+    }
+}
+
+/// Auto battery saver decision from the platform power state.
+pub fn auto_saver(state: gl_platform::PowerState, threshold_pct: f64) -> bool {
+    state.battery_saver_recommended(threshold_pct.round().clamp(0.0, 100.0) as u8)
 }
 
 /// Appearance values derived from preferences. Cheap to copy.
@@ -62,12 +100,23 @@ pub struct Derived {
     pub display: DisplayMode,
     pub tv_safe: f32,
     pub compact: bool,
+    /// Hero redraw rate for whatever still animates (15 in battery saver, else 30).
+    pub hero_fps: u32,
+    pub fullscreen: bool,
+}
+
+impl Derived {
+    /// TV safe-area inset as a fraction of each edge (0 outside TV mode).
+    pub fn safe_frac(&self) -> f32 {
+        if self.display == DisplayMode::Tv { (self.tv_safe / 100.0).clamp(0.0, 0.2) } else { 0.0 }
+    }
 }
 
 /// Preferences: raw JSON values keyed by schema key, plus typed derived fields.
 /// Stored as a GPUI global so any view can read it; mutate through [`Prefs::set`].
 pub struct Prefs {
     values: BTreeMap<String, Value>,
+    power_auto: bool,
     pub d: Derived,
     pub generation: u64,
 }
@@ -90,7 +139,10 @@ impl Prefs {
                 display: DisplayMode::Desktop,
                 tv_safe: 0.0,
                 compact: false,
+                hero_fps: 30,
+                fullscreen: false,
             },
+            power_auto: false,
             generation: 0,
         };
         p.recompute();
@@ -126,6 +178,24 @@ impl Prefs {
         self.recompute();
     }
 
+    /// Store a value that does not affect appearance (usage history, bindings) without
+    /// invalidating caches.
+    pub fn set_raw(&mut self, key: &str, v: Value) {
+        self.values.insert(key.to_string(), v);
+    }
+
+    /// Update the auto battery-saver recommendation from the platform power state.
+    pub fn set_power_auto(&mut self, on: bool) {
+        if self.power_auto != on {
+            self.power_auto = on;
+            self.recompute();
+        }
+    }
+
+    pub fn power_auto(&self) -> bool {
+        self.power_auto
+    }
+
     pub fn values(&self) -> &BTreeMap<String, Value> {
         &self.values
     }
@@ -138,7 +208,7 @@ impl Prefs {
     fn recompute(&mut self) {
         self.generation += 1;
         let reduced = self.bool("theme.reduced_motion");
-        let saver = self.bool("theme.battery_saver");
+        let saver = saver_active(&self.string("power.battery_saver"), self.power_auto);
         self.d = Derived {
             light: self.string("theme.mode") == "light",
             art_scale: self.num("theme.art_scale").round().clamp(1.0, 6.0) as u32,
@@ -151,6 +221,8 @@ impl Prefs {
             display: DisplayMode::from_str(&self.string("display.mode")),
             tv_safe: self.num("display.tv_safe") as f32,
             compact: self.string("theme.density_mode") == "compact",
+            hero_fps: if saver { 15 } else { 30 },
+            fullscreen: self.bool("display.fullscreen"),
         };
         let _ = DEFS.len();
     }
@@ -180,6 +252,10 @@ pub struct Theme {
     pub glow_on: bool,
     pub scale: f32,
     pub compact: bool,
+    /// Minimum hit-target height (logical px) for the display mode.
+    pub hit: f32,
+    /// Page padding multiplier for the display mode.
+    pub dens: f32,
     pub hue: f32,
     pub sat: f32,
 }
@@ -232,6 +308,8 @@ impl Theme {
             glow_on: d.glow,
             scale: d.display.ui_scale() * if d.compact { 0.9 } else { 1.0 },
             compact: d.compact,
+            hit: d.display.min_hit(),
+            dens: d.display.spacing(),
             hue,
             sat,
         }
@@ -259,6 +337,16 @@ impl Theme {
         px((v * self.scale).round())
     }
 
+    /// Page-level padding: scaled by UI scale and the mode's spacing.
+    pub fn pad(&self, v: f32) -> Pixels {
+        px((v * self.scale * self.dens).round())
+    }
+
+    /// Control height: at least `base` scaled, and large enough to hit in this display mode.
+    pub fn target(&self, base: f32) -> Pixels {
+        px((base * self.scale).max(self.hit * (base / 32.0).min(1.0)).round())
+    }
+
     /// Sparing glow: only used on the primary action and focused hero elements.
     pub fn glow(&self, strength: f32) -> Vec<BoxShadow> {
         if !self.glow_on {
@@ -283,4 +371,70 @@ pub fn lerp_hue(a: f32, b: f32, t: f32) -> f32 {
 pub fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gl_platform::PowerState;
+    use serde_json::json;
+
+    fn prefs(pairs: &[(&str, Value)]) -> Prefs {
+        Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn saver_modes() {
+        assert!(saver_active("on", false));
+        assert!(!saver_active("off", true));
+        assert!(saver_active("auto", true));
+        assert!(!saver_active("auto", false));
+    }
+
+    #[test]
+    fn auto_saver_follows_threshold() {
+        let st = PowerState { has_battery: true, on_battery: true, percent: Some(18) };
+        assert!(auto_saver(st, 20.0));
+        assert!(!auto_saver(st, 15.0));
+        assert!(!auto_saver(PowerState { on_battery: false, ..st }, 50.0));
+    }
+
+    #[test]
+    fn saver_disables_motion_and_lowers_fps() {
+        let mut p = prefs(&[]);
+        assert!(p.d.motion && p.d.particles && p.d.hero_fps == 30);
+        p.set("power.battery_saver", json!("on"));
+        assert!(!p.d.motion && !p.d.particles && p.d.hero_fps == 15);
+        p.set("power.battery_saver", json!("auto"));
+        assert!(p.d.motion);
+        p.set_power_auto(true);
+        assert!(!p.d.motion && p.d.battery_saver);
+    }
+
+    #[test]
+    fn reduced_motion_and_particles_respected() {
+        let p = prefs(&[("theme.reduced_motion", json!(true))]);
+        assert!(!p.d.motion);
+        let p = prefs(&[("theme.particles", json!(false))]);
+        assert!(!p.d.particles && p.d.motion);
+    }
+
+    #[test]
+    fn display_presets_change_metrics() {
+        let mk = |m: &str| Theme::new(&prefs(&[("display.mode", json!(m))]).d, 200.0, 0.5);
+        let (d, h, t) = (mk("desktop"), mk("handheld"), mk("tv"));
+        assert!(d.scale < h.scale && h.scale < t.scale);
+        assert!(f32::from(d.target(32.0)) < f32::from(h.target(32.0)));
+        assert!(f32::from(h.target(32.0)) < f32::from(t.target(32.0)));
+        assert!(h.dens < d.dens && d.dens < t.dens);
+        assert!(!DisplayMode::Desktop.focus_first() && DisplayMode::Tv.focus_first());
+    }
+
+    #[test]
+    fn safe_area_only_in_tv() {
+        let p = prefs(&[("display.mode", json!("tv")), ("display.tv_safe", json!(5.0))]);
+        assert!((p.d.safe_frac() - 0.05).abs() < 1e-6);
+        let p = prefs(&[("display.tv_safe", json!(5.0))]);
+        assert_eq!(p.d.safe_frac(), 0.0);
+    }
 }

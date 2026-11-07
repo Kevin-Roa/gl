@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::{
     app::{AppRoot, Route},
+    focus::{add_scroller, click_node},
     backend::fmt_hours,
     components::{BtnKind, button, eyebrow},
     style::{FONT_MONO, Theme, rgb_hsla},
@@ -17,7 +18,8 @@ impl AppRoot {
         let t = *t;
         let s = self.backend.stats();
         let name = self.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-        let pad = t.s(44.0);
+        let pad = t.pad(44.0);
+        add_scroller(&self.profile_scroll);
         let max_week = s.weekly_hours.iter().cloned().fold(1.0f32, f32::max);
         let max_top = s.top.iter().map(|x| x.2).max().unwrap_or(1).max(1) as f32;
         let max_prov = s.by_provider.iter().map(|x| x.2).max().unwrap_or(1).max(1) as f32;
@@ -54,7 +56,7 @@ impl AppRoot {
                 )
                 .child(div().w(t.s(70.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(value)));
             if let Some(gid) = click {
-                row = row.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&gid, cx)));
+                row = row.relative().child(click_node(&format!("pf-bar-{i}"))).cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&gid, cx)));
             }
             row.into_any_element()
         };
@@ -83,6 +85,7 @@ impl AppRoot {
             .id("profile-scroll")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.profile_scroll)
             .child(
                 div()
                     .w_full()

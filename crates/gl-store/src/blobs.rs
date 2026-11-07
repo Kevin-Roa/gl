@@ -38,7 +38,11 @@ impl BlobStore {
              );
              CREATE INDEX IF NOT EXISTS blobs_lru ON blobs(last_used);",
         )?;
-        let store = Self { conn, key: key.clone(), max_bytes };
+        let store = Self {
+            conn,
+            key: key.clone(),
+            max_bytes,
+        };
         store.evict()?;
         Ok(store)
     }
@@ -64,9 +68,13 @@ impl BlobStore {
     pub fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         let sealed: Option<Vec<u8>> = self
             .conn
-            .query_row("SELECT data FROM blobs WHERE key = ?1", [name], |r| r.get(0))
+            .query_row("SELECT data FROM blobs WHERE key = ?1", [name], |r| {
+                r.get(0)
+            })
             .optional()?;
-        let Some(sealed) = sealed else { return Ok(None) };
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
         let plain = match crypto::open(&self.key, name.as_bytes(), &sealed) {
             Ok(p) => p,
             Err(_) => {
@@ -83,11 +91,18 @@ impl BlobStore {
     }
 
     pub fn contains(&self, name: &str) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE key = ?1)", [name], |r| r.get(0))?)
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs WHERE key = ?1)",
+            [name],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn remove(&mut self, name: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM blobs WHERE key = ?1", [name])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM blobs WHERE key = ?1", [name])?
+            > 0)
     }
 
     pub fn clear(&mut self) -> Result<()> {
@@ -96,12 +111,16 @@ impl BlobStore {
     }
 
     pub fn total_bytes(&self) -> Result<u64> {
-        let n: i64 = self.conn.query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?;
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?;
         Ok(n as u64)
     }
 
     pub fn len(&self) -> Result<usize> {
-        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))?;
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -123,7 +142,9 @@ impl BlobStore {
         if total <= self.max_bytes {
             return Ok(());
         }
-        let mut stmt = self.conn.prepare("SELECT key, size FROM blobs ORDER BY last_used ASC")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, size FROM blobs ORDER BY last_used ASC")?;
         let mut rows = stmt.query([])?;
         let mut victims = Vec::new();
         while total > self.max_bytes {
@@ -202,7 +223,9 @@ mod tests {
             s.put("art", &payload).unwrap();
         }
         let raw = Connection::open(&path).unwrap();
-        let stored: Vec<u8> = raw.query_row("SELECT data FROM blobs", [], |r| r.get(0)).unwrap();
+        let stored: Vec<u8> = raw
+            .query_row("SELECT data FROM blobs", [], |r| r.get(0))
+            .unwrap();
         assert!(!stored.windows(9).any(|w| w == b"PLAINTEXT"));
 
         raw.execute("UPDATE blobs SET key = 'moved'", []).unwrap();

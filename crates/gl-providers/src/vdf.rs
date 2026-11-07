@@ -41,7 +41,10 @@ impl Value {
 
     /// Case-insensitive lookup of the first entry with this key.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.entries().iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+        self.entries()
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v)
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -64,7 +67,10 @@ struct Parser {
 
 impl Parser {
     fn err<T>(&self, msg: &str) -> Result<T, ParseError> {
-        Err(ParseError { line: self.line, msg: msg.to_string() })
+        Err(ParseError {
+            line: self.line,
+            msg: msg.to_string(),
+        })
     }
 
     fn skip_trivia(&mut self) {
@@ -86,7 +92,9 @@ impl Parser {
 
     fn token(&mut self) -> Result<Tok, ParseError> {
         self.skip_trivia();
-        let Some(&c) = self.s.get(self.i) else { return Ok(Tok::Eof) };
+        let Some(&c) = self.s.get(self.i) else {
+            return Ok(Tok::Eof);
+        };
         match c {
             '{' => {
                 self.i += 1;
@@ -100,12 +108,16 @@ impl Parser {
                 self.i += 1;
                 let mut out = String::new();
                 loop {
-                    let Some(&c) = self.s.get(self.i) else { return self.err("unterminated string") };
+                    let Some(&c) = self.s.get(self.i) else {
+                        return self.err("unterminated string");
+                    };
                     self.i += 1;
                     match c {
                         '"' => return Ok(Tok::Str(out)),
                         '\\' => {
-                            let Some(&e) = self.s.get(self.i) else { return self.err("unterminated escape") };
+                            let Some(&e) = self.s.get(self.i) else {
+                                return self.err("unterminated escape");
+                            };
                             self.i += 1;
                             match e {
                                 'n' => out.push('\n'),
@@ -128,7 +140,11 @@ impl Parser {
             }
             _ => {
                 let start = self.i;
-                while self.s.get(self.i).is_some_and(|&c| !c.is_whitespace() && !matches!(c, '"' | '{' | '}')) {
+                while self
+                    .s
+                    .get(self.i)
+                    .is_some_and(|&c| !c.is_whitespace() && !matches!(c, '"' | '{' | '}'))
+                {
                     self.i += 1;
                 }
                 Ok(Tok::Str(self.s[start..self.i].iter().collect()))
@@ -164,7 +180,11 @@ impl Parser {
 /// Parse a document; the returned value is a root object holding the top-level keys.
 pub fn parse(input: &str) -> Result<Value, ParseError> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut p = Parser { s: input.chars().collect(), i: 0, line: 1 };
+    let mut p = Parser {
+        s: input.chars().collect(),
+        i: 0,
+        line: 1,
+    };
     Ok(Value::Object(p.object(0, true)?))
 }
 
@@ -181,7 +201,10 @@ mod tests {
 
     #[test]
     fn nested_blocks_and_lookup() {
-        let v = parse("\"AppState\"\n{\n\t\"appid\"\t\"220\"\n\t\"Inner\"\n\t{\n\t\t\"k\" \"v\"\n\t}\n}\n").unwrap();
+        let v = parse(
+            "\"AppState\"\n{\n\t\"appid\"\t\"220\"\n\t\"Inner\"\n\t{\n\t\t\"k\" \"v\"\n\t}\n}\n",
+        )
+        .unwrap();
         let app = v.get("appstate").unwrap();
         assert_eq!(app.get_str("APPID"), Some("220"));
         assert_eq!(app.get("inner").unwrap().get_str("k"), Some("v"));
@@ -189,7 +212,8 @@ mod tests {
 
     #[test]
     fn escapes() {
-        let v = parse(r#""path" "C:\\Games\\Steam" "q" "say \"hi\"" "n" "a\nb\tc" "odd" "x\qy""#).unwrap();
+        let v = parse(r#""path" "C:\\Games\\Steam" "q" "say \"hi\"" "n" "a\nb\tc" "odd" "x\qy""#)
+            .unwrap();
         assert_eq!(v.get_str("path"), Some("C:\\Games\\Steam"));
         assert_eq!(v.get_str("q"), Some("say \"hi\""));
         assert_eq!(v.get_str("n"), Some("a\nb\tc"));

@@ -163,3 +163,17 @@ Methods: criterion benchmarks for DB, search, merge and art. Tracing spans for s
 3. GPUI churn and weaker Windows/Linux polish. Pin a git revision and upgrade deliberately.
 4. Accessibility: GPUI screen reader support is immature, and a custom-drawn dithered UI needs deliberate contrast and reduced-motion handling.
 5. Playtime accuracy for store-launched games.
+
+## Status
+
+Based on what is in the repository (updated 2026-11-07).
+
+| Phase | State |
+|---|---|
+| 0. Spikes | Done: art in GPUI is a go (docs/SPIKE-GPUI.md), gpui-base styling in `gl-ui::style`, SQLCipher behind the `sqlcipher` feature of `gl-store`, CI workflows written. Not recorded: 5k-item grid measurements, a UI gamepad prototype (the focus graph exists in `gl-input`). CI has not run yet, so macOS and Linux builds are unverified. |
+| 1. Foundation | Mostly done: `gl-core`, `gl-store` (schema, migrations, profile manager), settings schema with previews, command registry, fuzzy search, proxy scaffold with tests. Theme tokens live in `gl-ui::style`; there is no separate `gl-theme` crate. |
+| 2. Steam slice | Largely done: Steam local scan, API client, running detection (Windows), manual provider, Home/Library/Game pages, `gl-launch` pipeline with playtime. Wiring the UI to the live store and providers is in progress. |
+| 3. Epic and breadth | Partly done: Epic manifests and legendary runner, `gl-metadata`, `gl-merge`. Merge override UI and directory scanning UI not done. |
+| 4. Experience | Partly done: particles, Home and Profile pages. Shared-element transitions, collections and tags, screenshots not done. |
+| 5. Devices and profiles | Partly done: controller and focus code in `gl-input`, display mode detection, PIN and key handling in `gl-store`, autostart. Handheld/TV UI, shell mode, tray, compat layers not done. |
+| 6. Hardening | Not started: the release workflow is a Windows zip skeleton only; no installer, auto-update, accessibility pass or perf gates (bench is informational). |

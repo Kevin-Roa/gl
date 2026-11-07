@@ -7,8 +7,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Route},
+    focus::add_scroller,
     backend::{GameDetail, LaunchOptions, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, InputOutcome, button, eyebrow, hairline, input_box, segmented, tag},
     pages::provider_label,
@@ -33,13 +36,16 @@ impl AppRoot {
         let id_a = id.clone();
         let id_b = id.clone();
         let hero_h = 420.0 * t.scale.min(1.15);
-        let pad = t.s(44.0);
+        let pad = t.pad(44.0);
+        add_scroller(&self.game.scroll);
+        let launching = self.launching.as_ref() == Some(&id);
 
         let primary: AnyElement = if this_running {
             button("g-stop", "Stop", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&id_a, cx))).into_any_element()
         } else if installed && !other_running {
-            button("g-play", "Play", BtnKind::Primary, &t)
+            button("g-play", if launching { "Launching..." } else { "Play" }, BtnKind::Primary, &t)
                 .w(t.s(120.0))
+                .disabled(launching)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id_a, window, cx)))
                 .into_any_element()
         } else if installed {
@@ -160,6 +166,7 @@ impl AppRoot {
             .track_scroll(&self.game.scroll)
             .child(div().relative().w_full().h(px(hero_h)).child(hero_block))
             .child(div().px(pad).pb(t.s(48.0)).flex().gap(t.s(40.0)).child(left).child(right))
+            .child(div().px(pad).pb(t.s(24.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play / stop"), (UiAction::Back, "Back")], &t, cx)))
             .into_any_element()
     }
 

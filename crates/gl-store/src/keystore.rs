@@ -23,7 +23,10 @@ impl KeyStore for MemoryKeyStore {
         Ok(self.0.lock().unwrap().get(profile.as_str()).cloned())
     }
     fn set(&self, profile: &ProfileId, secret: &[u8]) -> Result<()> {
-        self.0.lock().unwrap().insert(profile.0.clone(), secret.to_vec());
+        self.0
+            .lock()
+            .unwrap()
+            .insert(profile.0.clone(), secret.to_vec());
         Ok(())
     }
     fn delete(&self, profile: &ProfileId) -> Result<()> {
@@ -39,7 +42,9 @@ pub struct OsKeyStore {
 
 impl OsKeyStore {
     pub fn new(service: impl Into<String>) -> Self {
-        Self { service: service.into() }
+        Self {
+            service: service.into(),
+        }
     }
 
     fn entry(&self, profile: &ProfileId) -> Result<keyring::Entry> {

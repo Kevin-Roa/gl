@@ -70,8 +70,12 @@ pub fn quantize_luma(
 pub fn dominant_hue(rgba: &[u8]) -> (f32, f32) {
     let mut bins = [0f32; 36];
     let mut sat_sum = [0f32; 36];
-    for px in rgba.chunks_exact(4) {
-        let (r, g, b) = (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
+    for px in rgba.as_chunks::<4>().0 {
+        let (r, g, b) = (
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
         let max = r.max(g).max(b);
         let d = max - r.min(g).min(b);
         if d < 0.05 || max < 0.1 {
@@ -90,11 +94,18 @@ pub fn dominant_hue(rgba: &[u8]) -> (f32, f32) {
         bins[bin] += wgt;
         sat_sum[bin] += s * wgt;
     }
-    let (best, &score) = bins.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+    let (best, &score) = bins
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
     if score <= 0.0 {
         return (0.0, 0.06); // effectively monochrome
     }
-    (best as f32 * 10.0 + 5.0, (sat_sum[best] / score).clamp(0.2, 0.8))
+    (
+        best as f32 * 10.0 + 5.0,
+        (sat_sum[best] / score).clamp(0.2, 0.8),
+    )
 }
 
 #[cfg(test)]
@@ -104,10 +115,12 @@ mod tests {
     #[test]
     fn stretches_flat_gradient_to_full_range() {
         let (sw, sh) = (64, 16);
-        let luma: Vec<u8> = (0..sh).flat_map(|_| (0..sw).map(|x| (100 + x / 4) as u8)).collect();
+        let luma: Vec<u8> = (0..sh)
+            .flat_map(|_| (0..sw).map(|x| (100 + x / 4) as u8))
+            .collect();
         let g = quantize_luma(&luma, sw, sh, 32, 8, Mask::None, 0.0);
-        assert!(g.levels.iter().any(|&l| l == 0));
-        assert!(g.levels.iter().any(|&l| l == 4));
+        assert!(g.levels.contains(&0));
+        assert!(g.levels.contains(&4));
     }
 
     #[test]

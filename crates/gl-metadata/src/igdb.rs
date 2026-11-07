@@ -14,18 +14,32 @@ pub const MULTIQUERY_MAX: usize = 10;
 const MIN_SCORE: f32 = 0.75;
 
 pub fn escape(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).flat_map(|c| if c == '"' || c == '\\' { vec!['\\', c] } else { vec![c] }).collect()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .flat_map(|c| {
+            if c == '"' || c == '\\' {
+                vec!['\\', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 pub fn steam_id(q: &LookupQuery) -> Option<&str> {
     q.platform_ids
         .iter()
-        .find(|p| p.provider == "steam" && !p.id.is_empty() && p.id.bytes().all(|b| b.is_ascii_digit()))
+        .find(|p| {
+            p.provider == "steam" && !p.id.is_empty() && p.id.bytes().all(|b| b.is_ascii_digit())
+        })
         .map(|p| p.id.as_str())
 }
 
 pub fn title_query(title: &str) -> String {
-    format!("search \"{}\"; fields {GAME_FIELDS}; limit 8;", escape(title))
+    format!(
+        "search \"{}\"; fields {GAME_FIELDS}; limit 8;",
+        escape(title)
+    )
 }
 
 pub fn build_game_query(q: &LookupQuery) -> String {
@@ -38,7 +52,9 @@ pub fn build_game_query(q: &LookupQuery) -> String {
 }
 
 pub fn id_query(igdb_id: u64) -> String {
-    format!("fields name,screenshots.image_id,external_games.uid,external_games.external_game_source; where id = {igdb_id}; limit 1;")
+    format!(
+        "fields name,screenshots.image_id,external_games.uid,external_games.external_game_source; where id = {igdb_id}; limit 1;"
+    )
 }
 
 pub fn build_multiquery(queries: &[String]) -> String {
@@ -52,14 +68,19 @@ pub fn build_multiquery(queries: &[String]) -> String {
 
 /// Returns the `result` arrays ordered by sub-query index; missing ones become empty.
 pub fn parse_multiquery(body: &Value, n: usize) -> Result<Vec<Vec<Value>>> {
-    let arr = body.as_array().ok_or_else(|| Error::Other("multiquery: expected array".into()))?;
+    let arr = body
+        .as_array()
+        .ok_or_else(|| Error::Other("multiquery: expected array".into()))?;
     let mut out = vec![Vec::new(); n];
     for item in arr {
-        let idx = item["name"].as_str().and_then(|s| s.strip_prefix('q')).and_then(|s| s.parse::<usize>().ok());
-        if let (Some(i), Some(res)) = (idx, item["result"].as_array()) {
-            if i < n {
-                out[i] = res.clone();
-            }
+        let idx = item["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix('q'))
+            .and_then(|s| s.parse::<usize>().ok());
+        if let (Some(i), Some(res)) = (idx, item["result"].as_array())
+            && i < n
+        {
+            out[i] = res.clone();
         }
     }
     Ok(out)
@@ -81,11 +102,19 @@ pub fn year_from_unix(secs: i64) -> i32 {
 }
 
 fn names(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()).map(String::from).collect()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn image_ids(v: &Value) -> impl Iterator<Item = &str> {
-    v.as_array().into_iter().flatten().filter_map(|x| x["image_id"].as_str())
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["image_id"].as_str())
 }
 
 pub fn map_game(v: &Value) -> Option<GameMetadata> {
@@ -112,14 +141,25 @@ pub fn map_game(v: &Value) -> Option<GameMetadata> {
         publishers: companies("publisher"),
         release_year: v["first_release_date"].as_i64().map(year_from_unix),
         rating: v["total_rating"].as_f64().map(|r| r.round() as f32),
-        cover_url: v["cover"]["image_id"].as_str().map(|id| image_url("cover_big", id)),
-        hero_url: image_ids(&v["artworks"]).next().map(|id| image_url("1080p", id)),
-        screenshots: image_ids(&v["screenshots"]).take(8).map(|id| image_url("screenshot_big", id)).collect(),
+        cover_url: v["cover"]["image_id"]
+            .as_str()
+            .map(|id| image_url("cover_big", id)),
+        hero_url: image_ids(&v["artworks"])
+            .next()
+            .map(|id| image_url("1080p", id)),
+        screenshots: image_ids(&v["screenshots"])
+            .take(8)
+            .map(|id| image_url("screenshot_big", id))
+            .collect(),
     })
 }
 
 fn token_set(s: &str) -> HashSet<String> {
-    normalize_title(s).split(' ').filter(|t| !t.is_empty()).map(String::from).collect()
+    normalize_title(s)
+        .split(' ')
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 fn score(q: &LookupQuery, c: &GameMetadata) -> f32 {
@@ -133,7 +173,11 @@ fn score(q: &LookupQuery, c: &GameMetadata) -> f32 {
         if union == 0.0 { 0.0 } else { inter / union }
     };
     if let (Some(y), Some(cy)) = (q.year, c.release_year) {
-        if (y - cy).abs() <= 1 { s += 0.05 } else { s -= 0.2 }
+        if (y - cy).abs() <= 1 {
+            s += 0.05
+        } else {
+            s -= 0.2
+        }
     }
     s
 }
@@ -150,11 +194,13 @@ pub fn pick_best(q: &LookupQuery, candidates: Vec<GameMetadata>) -> Option<GameM
     best.map(|(_, c)| c)
 }
 
+type ExecFn<'a> = dyn FnMut(&[String]) -> Result<Vec<Vec<Value>>> + 'a;
+
 /// Shared lookup flow: id queries first, then title fallback for id misses.
 /// `exec` receives at most `MULTIQUERY_MAX` sub-queries and returns one result list per sub-query.
 pub fn run_lookup(
     queries: &[LookupQuery],
-    exec: &mut dyn FnMut(&[String]) -> Result<Vec<Vec<Value>>>,
+    exec: &mut ExecFn<'_>,
 ) -> Result<Vec<Option<GameMetadata>>> {
     let mut run = |qs: Vec<String>| -> Result<Vec<Vec<Value>>> {
         let mut all = Vec::with_capacity(qs.len());
@@ -165,11 +211,20 @@ pub fn run_lookup(
     };
     let mapped = |q: &LookupQuery, raw: &[Value], by_id: bool| -> Option<GameMetadata> {
         let games: Vec<_> = raw.iter().filter_map(map_game).collect();
-        if by_id { games.into_iter().next() } else { pick_best(q, games) }
+        if by_id {
+            games.into_iter().next()
+        } else {
+            pick_best(q, games)
+        }
     };
 
-    let valid: Vec<usize> = (0..queries.len()).filter(|&i| !queries[i].title.trim().is_empty() || steam_id(&queries[i]).is_some()).collect();
-    let raw = run(valid.iter().map(|&i| build_game_query(&queries[i])).collect())?;
+    let valid: Vec<usize> = (0..queries.len())
+        .filter(|&i| !queries[i].title.trim().is_empty() || steam_id(&queries[i]).is_some())
+        .collect();
+    let raw = run(valid
+        .iter()
+        .map(|&i| build_game_query(&queries[i]))
+        .collect())?;
     let mut out = vec![None; queries.len()];
     let mut retry = Vec::new();
     for (&i, r) in valid.iter().zip(&raw) {
@@ -180,7 +235,10 @@ pub fn run_lookup(
         }
     }
     if !retry.is_empty() {
-        let raw = run(retry.iter().map(|&i| title_query(&queries[i].title)).collect())?;
+        let raw = run(retry
+            .iter()
+            .map(|&i| title_query(&queries[i].title))
+            .collect())?;
         for (&i, r) in retry.iter().zip(&raw) {
             out[i] = mapped(&queries[i], r, false);
         }
@@ -207,7 +265,10 @@ mod tests {
     #[test]
     fn steam_id_query_and_validation() {
         let mut query = q("Portal");
-        query.platform_ids = vec![PlatformId { provider: "steam".into(), id: "400".into() }];
+        query.platform_ids = vec![PlatformId {
+            provider: "steam".into(),
+            id: "400".into(),
+        }];
         assert!(build_game_query(&query).contains("external_games.uid = \"400\""));
         query.platform_ids[0].id = "4\"00".into();
         assert!(build_game_query(&query).starts_with("search"));
@@ -253,19 +314,30 @@ mod tests {
         assert_eq!(m.publishers, vec!["Supergiant Games"]);
         assert_eq!(m.release_year, Some(2020));
         assert_eq!(m.rating, Some(93.0));
-        assert_eq!(m.cover_url.as_deref(), Some("https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg"));
+        assert_eq!(
+            m.cover_url.as_deref(),
+            Some("https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg")
+        );
         assert!(m.hero_url.unwrap().contains("t_1080p/ar1"));
         assert_eq!(m.screenshots.len(), 2);
         assert!(map_game(&json!({"name":"no id"})).is_none());
     }
 
     fn cand(id: u64, name: &str, year: Option<i32>) -> GameMetadata {
-        GameMetadata { igdb_id: id, name: name.into(), release_year: year, ..Default::default() }
+        GameMetadata {
+            igdb_id: id,
+            name: name.into(),
+            release_year: year,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn picks_exact_over_relevance_order() {
-        let c = vec![cand(1, "The Witcher 3: Wild Hunt - Blood and Wine", None), cand(2, "The Witcher 3: Wild Hunt", None)];
+        let c = vec![
+            cand(1, "The Witcher 3: Wild Hunt - Blood and Wine", None),
+            cand(2, "The Witcher 3: Wild Hunt", None),
+        ];
         let best = pick_best(&q("The Witcher 3: Wild Hunt - Definitive Edition"), c).unwrap();
         assert_eq!(best.igdb_id, 2);
     }
@@ -282,12 +354,24 @@ mod tests {
     #[test]
     fn lookup_falls_back_to_title_when_id_misses() {
         let mut with_id = q("Hades");
-        with_id.platform_ids = vec![PlatformId { provider: "steam".into(), id: "1145360".into() }];
+        with_id.platform_ids = vec![PlatformId {
+            provider: "steam".into(),
+            id: "1145360".into(),
+        }];
         let queries = vec![with_id, q(""), q("Hades")];
         let mut calls = Vec::new();
         let mut exec = |qs: &[String]| -> Result<Vec<Vec<Value>>> {
             calls.push(qs.to_vec());
-            Ok(qs.iter().map(|s| if s.starts_with("search") { vec![sample()] } else { vec![] }).collect())
+            Ok(qs
+                .iter()
+                .map(|s| {
+                    if s.starts_with("search") {
+                        vec![sample()]
+                    } else {
+                        vec![]
+                    }
+                })
+                .collect())
         };
         let out = run_lookup(&queries, &mut exec).unwrap();
         assert_eq!(out[0].as_ref().unwrap().igdb_id, 113112);

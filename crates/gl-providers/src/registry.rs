@@ -84,7 +84,14 @@ mod tests {
     #[test]
     fn manual_scans_nothing_and_has_no_owned_list() {
         let m = ManualProvider;
-        assert!(m.scan_installed(&ScanOptions::default()).unwrap().is_empty());
-        assert!(matches!(m.list_owned(&Default::default()), Err(Error::Unsupported(_))));
+        assert!(
+            m.scan_installed(&ScanOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            m.list_owned(&Default::default()),
+            Err(Error::Unsupported(_))
+        ));
     }
 }

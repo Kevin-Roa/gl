@@ -7,12 +7,70 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
-use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, Rgb, dissolve_rgba};
+use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, Rgb, dissolve_rgba, quantize_luma};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, canvas};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
-use crate::particles::Particles;
+use crate::{backend::ArtImage, particles::Particles};
+
+/// Dither a real image into a `gw x gh` grid. The source is centre-cropped (biased a little
+/// toward the top) to the target aspect, then quantized with the mask. `shift` is the
+/// parallax offset as a fraction of the cropped width. `invert` flips luma for light themes
+/// so bright image areas land on the light page colour.
+pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, invert: bool) -> LevelGrid {
+    if gw == 0 || gh == 0 || art.w == 0 || art.h == 0 || art.luma.len() != art.w * art.h {
+        return LevelGrid::new(gw, gh);
+    }
+    let (sw, sh) = (art.w, art.h);
+    // Crop rectangle with the target aspect.
+    let (cw, ch) = if sw * gh > sh * gw { ((sh * gw / gh).max(1), sh) } else { (sw, (sw * gh / gw).max(1)) };
+    let (x0, y0) = ((sw - cw) / 2, ((sh - ch) as f32 * 0.35) as usize);
+    if cw == sw && ch == sh && !invert {
+        return quantize_luma(&art.luma, sw, sh, gw, gh, mask, shift);
+    }
+    let mut crop = Vec::with_capacity(cw * ch);
+    for y in y0..y0 + ch {
+        let row = &art.luma[y * sw + x0..y * sw + x0 + cw];
+        if invert {
+            crop.extend(row.iter().map(|v| 255 - v));
+        } else {
+            crop.extend_from_slice(row);
+        }
+    }
+    quantize_luma(&crop, cw, ch, gw, gh, mask, shift)
+}
+
+type RealKey = (usize, u32, u32, Mask, i32, bool);
+
+/// Quantized real-art grids cached per (image, grid size, mask, parallax step, theme).
+#[derive(Default)]
+pub struct RealGrids {
+    map: HashMap<RealKey, LevelGrid>,
+}
+
+impl RealGrids {
+    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, mask: Mask, step: i32, invert: bool) -> &LevelGrid {
+        if self.map.len() > 40 {
+            self.map.clear();
+        }
+        let key = (Arc::as_ptr(art) as usize, gw as u32, gh as u32, mask, step, invert);
+        self.map.entry(key).or_insert_with(|| real_grid(art, gw, gh, mask, step as f32 / gw.max(1) as f32, invert))
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Parallax shift in grid cells for a cursor offset `mu` (-0.5..0.5).
+fn parallax_step(mu: f32, gw: usize) -> i32 {
+    (mu * 0.06 * gw as f32).round() as i32
+}
 
 /// Wrap tightly packed BGRA bytes as a GPUI image.
 pub fn render_image(bgra: Vec<u8>, w: u32, h: u32) -> Arc<RenderImage> {
@@ -80,11 +138,25 @@ impl Default for ArtStyle {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone)]
 struct Look {
     params: GenParams,
     hue: f32,
     sat: f32,
+    real: Option<Arc<ArtImage>>,
+}
+
+impl PartialEq for Look {
+    fn eq(&self, o: &Self) -> bool {
+        self.params == o.params
+            && self.hue == o.hue
+            && self.sat == o.sat
+            && match (&self.real, &o.real) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
 }
 
 const DISSOLVE_SECS: f32 = 0.56;
@@ -99,6 +171,7 @@ pub struct HeroArt {
     grid_prev: LevelGrid,
     cur: Look,
     prev: Option<(Look, Instant)>,
+    real_grids: RealGrids,
     last_tick: Instant,
     t: f32,
     mu: f32,
@@ -123,8 +196,9 @@ pub struct HeroArt {
 
 impl HeroArt {
     pub fn new(seed_id: &str, hue: f32, sat: f32) -> Self {
-        let look = Look { params: GenParams::from_hash(gl_core::stable_hash(seed_id)), hue, sat };
+        let look = Look { params: GenParams::from_hash(gl_core::stable_hash(seed_id)), hue, sat, real: None };
         Self {
+            real_grids: RealGrids::default(),
             generator: Generator::new(),
             grid: LevelGrid::default(),
             grid_prev: LevelGrid::default(),
@@ -152,17 +226,27 @@ impl HeroArt {
 
     /// Switch to another game's art. Dissolves unless motion is disabled.
     pub fn set_game(&mut self, id: &str, hue: f32, sat: f32) {
-        let look = Look { params: GenParams::from_hash(gl_core::stable_hash(id)), hue, sat };
+        self.set_game_art(id, hue, sat, None);
+    }
+
+    /// Like [`set_game`](Self::set_game) with optional real art. Dissolves between any two
+    /// looks, real or generated.
+    pub fn set_game_art(&mut self, id: &str, hue: f32, sat: f32, real: Option<Arc<ArtImage>>) {
+        let look = Look { params: GenParams::from_hash(gl_core::stable_hash(id)), hue, sat, real };
         if look == self.cur {
             return;
         }
         if self.style.motion && self.last.is_some() {
-            self.prev = Some((self.cur, Instant::now()));
+            self.prev = Some((self.cur.clone(), Instant::now()));
         } else {
             self.prev = None;
         }
         self.cur = look;
         self.version += 1;
+    }
+
+    pub fn has_real(&self) -> bool {
+        self.cur.real.is_some()
     }
 
     /// Update the style; bumps the reuse key if anything changed.
@@ -256,8 +340,9 @@ impl HeroArt {
         }
 
         let particles_on = st.particles && st.motion;
+        let drifting = self.cur.real.is_none() || self.prev.is_some();
         let animating = k.is_some()
-            || (self.running && st.motion && self.fixed_time.is_none())
+            || (self.running && st.motion && self.fixed_time.is_none() && (drifting || particles_on))
             || parallax_moved
             || !self.pending_bursts.is_empty()
             || (particles_on && self.running && !self.particles.is_empty() && self.fixed_time.is_none());
@@ -273,11 +358,11 @@ impl HeroArt {
         // 1. Generate.
         let g0 = Instant::now();
         let pal = Palette::for_theme(self.cur.hue, self.cur.sat, st.light);
-        self.generator.levels(&mut self.grid, gw, gh, &self.cur.params, self.t, st.mask, None, self.mu);
+        fill_grid(&mut self.generator, &mut self.real_grids, &self.cur, &mut self.grid, (gw, gh), self.t, st.mask, self.mu, st.light);
         self.rgba.resize(gw * gh * 4, 0);
-        if let (Some(kk), Some((pl, _))) = (k, self.prev) {
+        if let (Some(kk), Some((pl, _))) = (k, self.prev.as_ref()) {
             let ppal = Palette::for_theme(pl.hue, pl.sat, st.light);
-            self.generator.levels(&mut self.grid_prev, gw, gh, &pl.params, self.t, st.mask, None, self.mu);
+            fill_grid(&mut self.generator, &mut self.real_grids, pl, &mut self.grid_prev, (gw, gh), self.t, st.mask, self.mu, st.light);
             dissolve_rgba((&self.grid_prev, &ppal), (&self.grid, &pal), kk, st.bg, &mut self.rgba);
         } else {
             self.grid.to_rgba(&pal, st.bg, &mut self.rgba);
@@ -331,6 +416,31 @@ impl HeroArt {
     }
 }
 
+/// Fill `out` with the grid for one look: dithered real art when present, else generated.
+#[allow(clippy::too_many_arguments)]
+fn fill_grid(
+    gen_: &mut Generator,
+    cache: &mut RealGrids,
+    look: &Look,
+    out: &mut LevelGrid,
+    (gw, gh): (usize, usize),
+    t: f32,
+    mask: Mask,
+    mu: f32,
+    light: bool,
+) {
+    match &look.real {
+        Some(img) => {
+            let g = cache.get(img, gw, gh, mask, parallax_step(mu, gw), light);
+            out.w = g.w;
+            out.h = g.h;
+            out.levels.clear();
+            out.levels.extend_from_slice(&g.levels);
+        }
+        None => gen_.levels(out, gw, gh, &look.params, t, mask, None, mu),
+    }
+}
+
 /// A GPUI element painting a shared [`HeroArt`] to fill its box.
 pub fn hero_canvas(art: Rc<RefCell<HeroArt>>) -> impl gpui::IntoElement {
     use gpui::Styled;
@@ -358,6 +468,9 @@ pub struct StaticKey {
     pub light: bool,
     pub hue10: u32,
     pub bg: [u8; 3],
+    pub mask: Mask,
+    /// Pointer identity of the real art used (0 for generated).
+    pub art: usize,
 }
 
 /// LRU of rendered static textures. Evicted images are queued in `dead` so the caller can
@@ -411,10 +524,11 @@ impl ImageCache {
         mask: Mask,
         bg: Rgb,
         light: bool,
+        real: Option<&Arc<ArtImage>>,
     ) -> Arc<RenderImage> {
         let (pw, ph) = ((w * sf).round().max(1.0) as usize, (h * sf).round().max(1.0) as usize);
         let cell = cell_px(scale, sf);
-        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg };
+        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, art: real.map_or(0, |a| Arc::as_ptr(a) as usize) };
         self.tick += 1;
         if let Some((img, used)) = self.map.get_mut(&key) {
             *used = self.tick;
@@ -426,7 +540,10 @@ impl ImageCache {
         let hash = gl_core::stable_hash(id) ^ (variant as u64).wrapping_mul(0x9E37_79B9);
         let params = GenParams::from_hash(hash);
         let t = 4.0 + (hash % 400) as f32 / 10.0;
-        self.generator.levels(&mut self.grid, gw, gh, &params, t, mask, None, 0.0);
+        match real {
+            Some(art) => self.grid = real_grid(art, gw, gh, mask, 0.0, light),
+            None => self.generator.levels(&mut self.grid, gw, gh, &params, t, mask, None, 0.0),
+        }
         let pal = Palette::for_theme(hue, sat, light);
         let mut rgba = vec![0u8; gw * gh * 4];
         self.grid.to_rgba(&pal, bg, &mut rgba);

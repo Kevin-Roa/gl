@@ -8,9 +8,12 @@ use gpui::{
 use gpui_base::slider::SliderEvent;
 use serde_json::{Value, json};
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Nav},
     art::hero_canvas,
+    focus::{NodeKind, add_scroller, section_key, tracker},
     components::{BtnKind, InputOutcome, button, chip, eyebrow, hairline, input_box, list_row, segmented, slider, tag, toggle},
     schema::{DEFS, Def, Dv, Kind, Preview, Section, defs_in, find_def},
     style::{FONT_MONO, Theme, rgb_hsla},
@@ -90,10 +93,13 @@ impl AppRoot {
                     st.update(cx, |s, cx| s.set_value(want, window, cx));
                 }
                 let shown = if step < 1.0 { format!("{want:.1}{unit}") } else { format!("{want:.0}{unit}") };
+                let Kind::Range { min, max, .. } = def.kind else { unreachable!() };
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(t.s(12.0))
+                    .child(tracker(&format!("set-{key}"), NodeKind::Slider { key, min, max, step }, Some(key), None))
                     .child(slider(&st, &t, 180.0 * t.scale, cx))
                     .child(div().w(t.s(58.0)).font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(shown)))
                     .into_any_element()
@@ -201,6 +207,7 @@ impl AppRoot {
         let t = *t;
         let vw = f32::from(window.viewport_size().width);
         let section = self.settings.section;
+        add_scroller(&self.settings.scroll);
         let query = self.settings.search.text.trim().to_string();
         let focused = self.settings.search.focus.is_focused(window);
 
@@ -230,6 +237,7 @@ impl AppRoot {
                 let s = *s;
                 list_row(SharedString::from(format!("nav-{s:?}")), s == section && query.is_empty(), &t)
                     .focusable(false)
+                    .child(tracker(&section_key(s), NodeKind::Section(s), None, None))
                     .child(s.title())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.settings.section = s;
@@ -251,6 +259,7 @@ impl AppRoot {
             }
             match section {
                 Section::Stores => rows.push(self.stores_pane(&t, cx)),
+                Section::Controller => rows.push(self.controller_pane(&t, cx)),
                 Section::Profiles => rows.push(self.profiles_pane(&t, window, cx)),
                 Section::Updates => rows.push(self.updates_pane(&t, cx)),
                 Section::General => rows.push(
@@ -285,7 +294,8 @@ impl AppRoot {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .px(t.s(28.0))
+            .track_scroll(&self.settings.scroll)
+            .px(t.pad(28.0))
             .pb(t.s(40.0))
             .child(
                 div()
@@ -297,7 +307,8 @@ impl AppRoot {
                     .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(title)))
                     .child(div().text_color(t.dim).child(SharedString::from(blurb))),
             )
-            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows));
+            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows))
+            .child(div().pt(t.s(12.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Left, "Adjust"), (UiAction::Confirm, "Toggle / select"), (UiAction::PageLeft, "Page"), (UiAction::Back, "Back")], &t, cx)));
 
         let kind = self
             .settings
@@ -308,6 +319,7 @@ impl AppRoot {
             .unwrap_or(match section {
                 Section::Theme | Section::General | Section::Updates | Section::Stores | Section::Profiles => Preview::Theme,
                 Section::Display => Preview::Display,
+                Section::Power => Preview::Power,
                 Section::Controller => Preview::Controller,
                 Section::Library => Preview::LibraryView,
             });
@@ -336,9 +348,24 @@ impl AppRoot {
     fn stores_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
         let accounts = self.backend.accounts();
+        let sync_line = self.sync_status.clone().unwrap_or_else(|| if self.syncing { "Syncing".into() } else { "Idle".into() });
         div()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .py(t.s(12.0))
+                    .px(t.s(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(t.s(14.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(div().flex_1().flex().flex_col().gap(t.s(2.0)).child(div().text_size(t.s(14.0)).child("Library sync")).child(
+                        div().text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(format!("Status: {sync_line}"))),
+                    ))
+                    .child(button("sync-now", "Sync now", BtnKind::Primary, &t).disabled(self.syncing).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_sync(cx)))),
+            )
             .children(accounts.into_iter().map(|a| {
                 let p = a.provider.clone();
                 let connected = a.connected;
@@ -466,11 +493,7 @@ impl AppRoot {
             .flex()
             .items_center()
             .gap(t.s(14.0))
-            .child(button("check-updates", "Check now", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                let msg = this.backend.check_updates().unwrap_or_else(|e| e.to_string());
-                this.settings.update_msg = Some(msg);
-                cx.notify();
-            })))
+            .child(button("check-updates", "Check now", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_updates(cx))))
             .children(self.settings.update_msg.clone().map(|m| div().text_color(t.dim).child(SharedString::from(m))))
             .into_any_element()
     }
@@ -544,25 +567,79 @@ impl AppRoot {
             Preview::Display => {
                 let mock_row = |w: f32| div().h(t.s(10.0)).w(px(w)).bg(t.surface2_hsla());
                 let s = d.display.ui_scale() * if d.compact { 0.9 } else { 1.0 };
+                let inset = d.safe_frac();
+                let mut screen = div()
+                    .relative()
+                    .w(px(pw))
+                    .h(px(ph))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.surface_hsla())
+                    .p(px(10.0 * s))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0 * s * d.display.spacing()))
+                    .child(div().h(px(14.0 * s)).w(px(80.0 * s)).bg(t.accent_dim))
+                    .child(mock_row(pw * 0.8))
+                    .child(mock_row(pw * 0.6))
+                    .child(mock_row(pw * 0.7))
+                    .child(div().h(t.target(24.0)).w(px(70.0 * s)).bg(t.accent).border_2().border_color(if d.display.focus_first() { t.accent_hi } else { t.accent }));
+                if inset > 0.0 {
+                    screen = screen.child(
+                        div()
+                            .absolute()
+                            .left(px(pw * inset))
+                            .right(px(pw * inset))
+                            .top(px(ph * inset))
+                            .bottom(px(ph * inset))
+                            .border_1()
+                            .border_color(t.danger)
+                            .child(div().absolute().right(px(4.0)).bottom(px(2.0)).font_family(FONT_MONO).text_size(px(9.5)).text_color(t.danger).child(SharedString::from(format!("safe area {:.0}%", inset * 100.0)))),
+                    );
+                }
+                col(vec![
+                    screen.into_any_element(),
+                    note(format!("UI scale x{:.2}   hit target {:.0} px   spacing x{:.2}", s, f32::from(t.target(32.0)), d.display.spacing())),
+                    note(format!("Mode: {:?}   focus-first: {}   fullscreen: {}", d.display, if d.display.focus_first() { "on (ring always visible)" } else { "off (ring after keyboard or pad input)" }, if d.fullscreen { "on" } else { "off" })),
+                ])
+            }
+            Preview::Power => {
+                let ps = self.power;
+                let cur = d.battery_saver;
+                let pct = ps.percent.map(|p| format!("{p}%")).unwrap_or_else(|| "unknown".into());
+                let src = if !ps.has_battery { "no battery (plugged in)" } else if ps.on_battery { "on battery" } else { "charging / plugged in" };
+                let thr = self.prefs(cx).num("power.threshold");
+                let frac = ps.percent.map(|p| p as f32 / 100.0).unwrap_or(1.0);
                 col(vec![
                     div()
-                        .w(px(pw))
-                        .h(px(ph))
-                        .border_1()
-                        .border_color(t.border_strong)
+                        .p(t.s(14.0))
                         .bg(t.surface_hsla())
-                        .p(px(10.0 * s))
+                        .border_1()
+                        .border_color(if cur { t.accent } else { t.border })
                         .flex()
                         .flex_col()
-                        .gap(px(6.0 * s))
-                        .child(div().h(px(14.0 * s)).w(px(80.0 * s)).bg(t.accent_dim))
-                        .child(mock_row(pw * 0.8))
-                        .child(mock_row(pw * 0.6))
-                        .child(mock_row(pw * 0.7))
-                        .child(div().h(px(24.0 * s)).w(px(70.0 * s)).bg(t.accent))
+                        .gap(t.s(8.0))
+                        .child(div().text_size(t.s(15.0)).child(if cur { "Battery saver is on" } else { "Battery saver is off" }))
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(t.s(12.0))
+                                .border_1()
+                                .border_color(t.border_strong)
+                                .child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(frac.clamp(0.0, 1.0))).bg(t.accent_dim))
+                                .child(div().absolute().top_0().bottom_0().left(gpui::relative((thr as f32 / 100.0).clamp(0.0, 1.0))).w(px(2.0)).bg(t.danger)),
+                        )
+                        .child(div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.dim).child(SharedString::from(format!("{pct}, {src}. Threshold {thr:.0}%."))))
                         .into_any_element(),
-                    note(format!("UI scale x{:.2}. Desktop 1.0, handheld 1.2, TV 1.5; compact spacing x0.9.", s)),
-                    note(format!("Mode: {:?}", d.display)),
+                    self.preview_art_box(&t, pw, ph * 0.6),
+                    note(format!(
+                        "Hero {} fps   particles {}   drift {}   dissolve {}",
+                        if cur { "15" } else { "30" },
+                        if d.particles { "on" } else { "off" },
+                        if d.motion { "on" } else { "off" },
+                        if d.motion { "on" } else { "off" }
+                    )),
                 ])
             }
             Preview::TvSafe => {
@@ -595,38 +672,7 @@ impl AppRoot {
                     note(format!("{inset:.0}% inset on every edge. Only applied in TV mode (now: {:?}).", d.display)),
                 ])
             }
-            Preview::Controller => {
-                let glyphs = self.prefs(cx).string("controller.glyphs");
-                let dz = self.prefs(cx).num("controller.deadzone") as f32;
-                let rate = self.prefs(cx).num("controller.repeat_rate") as f32;
-                let set: [&str; 4] = match glyphs.as_str() {
-                    "ps" => ["X", "O", "[]", "/\\"],
-                    "nintendo" => ["B", "A", "Y", "X"],
-                    _ => ["A", "B", "X", "Y"],
-                };
-                let face = |g: &str| div().w(t.s(30.0)).h(t.s(30.0)).flex().items_center().justify_center().border_1().border_color(t.accent).text_color(t.accent_hi).font_family(FONT_MONO).child(SharedString::from(g.to_string()));
-                let r = 64.0;
-                col(vec![
-                    div()
-                        .flex()
-                        .gap(t.s(30.0))
-                        .items_center()
-                        .child(
-                            div()
-                                .relative()
-                                .w(px(r * 2.0))
-                                .h(px(r * 2.0))
-                                .border_1()
-                                .border_color(t.border_strong)
-                                .child(div().absolute().left(px(r - r * dz / 100.0)).top(px(r - r * dz / 100.0)).w(px(2.0 * r * dz / 100.0)).h(px(2.0 * r * dz / 100.0)).bg(t.accent_dim).border_1().border_color(t.accent)),
-                        )
-                        .child(div().flex().flex_col().items_center().gap(t.s(4.0)).child(face(set[3])).child(div().flex().gap(t.s(30.0)).child(face(set[2])).child(face(set[1]))).child(face(set[0])))
-                        .into_any_element(),
-                    note(format!("Glyph set: {}   deadzone {dz:.0}%", if glyphs == "auto" { "auto (Xbox shown)" } else { &glyphs })),
-                    div().flex().gap(px(2.0)).children((0..rate as usize).map(|_| div().w(t.s(8.0)).h(t.s(14.0)).bg(t.accent))).into_any_element(),
-                    note(format!("Repeat: {rate:.0} moves per second while held.")),
-                ])
-            }
+            Preview::Controller => self.controller_preview(&t, cx),
             Preview::LibraryView => {
                 let cw = self.prefs(cx).num("library.cover_width") as f32;
                 let mode = self.prefs(cx).string("library.view");

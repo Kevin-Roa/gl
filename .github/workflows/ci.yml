@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+  # Crates with no GPUI dependency; these are cheap to build and test everywhere.
+  CORE_CRATES: >-
+    -p gl-art -p gl-core -p gl-store -p gl-providers -p gl-platform
+    -p gl-launch -p gl-merge -p gl-input -p gl-metadata
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core crates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # libdbus: keyring (secret service); libudev: gilrs
+          sudo apt-get install -y pkg-config libdbus-1-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        shell: bash
+        run: cargo fmt $CORE_CRATES --check
+      - name: Clippy
+        shell: bash
+        run: cargo clippy $CORE_CRATES --all-targets -- -D warnings
+      - name: Test
+        shell: bash
+        run: cargo test $CORE_CRATES
+
+  app:
+    name: Build gl-app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux system packages (GPUI: wayland, x11, xkb, vulkan, fontconfig)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang cmake pkg-config \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev mesa-vulkan-drivers \
+            libssl-dev libzstd-dev libdbus-1-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build -p gl-app
+      - name: Test gl-ui
+        run: cargo test -p gl-ui
+
+  proxy:
+    name: gl-proxy (node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/gl-proxy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/gl-proxy/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  perf:
+    name: Art engine bench (informational)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run bench
+        run: |
+          cargo run --release -p gl-art --example bench | tee bench.txt
+          { echo '### gl-art bench'; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

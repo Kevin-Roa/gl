@@ -6,7 +6,11 @@ pub struct Palette(pub [Rgb; 4]);
 
 fn hsl(h: f32, s: f32, l: f32) -> Rgb {
     let h = h.rem_euclid(360.0) / 360.0;
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
     let p = 2.0 * l - q;
     let f = |mut t: f32| {
         if t < 0.0 {
@@ -51,7 +55,11 @@ impl Palette {
     }
 
     pub fn for_theme(h: f32, s: f32, light: bool) -> Self {
-        if light { Self::light(h, s) } else { Self::dark(h, s) }
+        if light {
+            Self::light(h, s)
+        } else {
+            Self::dark(h, s)
+        }
     }
 
     /// Mid colour, used for glow.

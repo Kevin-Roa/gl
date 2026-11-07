@@ -34,7 +34,10 @@ impl Warning {
 
 impl PlaytimeLimit {
     pub fn check(&self, elapsed_secs: u64) -> Option<Warning> {
-        (elapsed_secs > self.limit_secs).then_some(Warning { limit_secs: self.limit_secs, elapsed_secs })
+        (elapsed_secs > self.limit_secs).then_some(Warning {
+            limit_secs: self.limit_secs,
+            elapsed_secs,
+        })
     }
 }
 
@@ -52,6 +55,9 @@ mod tests {
     #[test]
     fn on_play_override() {
         assert_eq!(OnPlay::resolve(OnPlay::Close, None), OnPlay::Close);
-        assert_eq!(OnPlay::resolve(OnPlay::Close, Some(OnPlay::Minimize)), OnPlay::Minimize);
+        assert_eq!(
+            OnPlay::resolve(OnPlay::Close, Some(OnPlay::Minimize)),
+            OnPlay::Minimize
+        );
     }
 }

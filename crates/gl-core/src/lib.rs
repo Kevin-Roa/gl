@@ -27,7 +27,9 @@ impl From<std::io::Error> for Error {
 
 macro_rules! id {
     ($name:ident) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(
+            Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+        )]
         pub struct $name(pub String);
         impl $name {
             pub fn new(s: impl Into<String>) -> Self {
@@ -73,12 +75,6 @@ pub struct Game {
     pub tags: Vec<String>,
     /// Art override: local path to a user-supplied image. `None` means fetched or generated.
     pub custom_art: Option<PathBuf>,
-}
-
-impl Default for GameId {
-    fn default() -> Self {
-        GameId(String::new())
-    }
 }
 
 /// How to start a game.
@@ -209,13 +205,21 @@ pub fn normalize_title(title: &str) -> String {
     for c in lower.chars() {
         if c.is_alphanumeric() {
             out.push(c);
-        } else if c.is_whitespace() || c == '-' || c == ':' {
-            if !out.ends_with(' ') && !out.is_empty() {
-                out.push(' ');
-            }
+        } else if (c.is_whitespace() || c == '-' || c == ':')
+            && !out.ends_with(' ')
+            && !out.is_empty()
+        {
+            out.push(' ');
         }
     }
-    for noise in [" game of the year edition", " goty edition", " definitive edition", " deluxe edition", " complete edition", " enhanced edition"] {
+    for noise in [
+        " game of the year edition",
+        " goty edition",
+        " definitive edition",
+        " deluxe edition",
+        " complete edition",
+        " enhanced edition",
+    ] {
         if let Some(stripped) = out.strip_suffix(noise) {
             out = stripped.to_string();
         }
@@ -235,7 +239,10 @@ mod tests {
 
     #[test]
     fn normalizes_titles() {
-        assert_eq!(normalize_title("The Witcher 3: Wild Hunt - Definitive Edition"), "the witcher 3 wild hunt");
+        assert_eq!(
+            normalize_title("The Witcher 3: Wild Hunt - Definitive Edition"),
+            "the witcher 3 wild hunt"
+        );
         assert_eq!(normalize_title("  Half-Life™ 2 "), "half life 2");
     }
 }

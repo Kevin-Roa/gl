@@ -21,7 +21,11 @@ impl AppDirs {
     /// Everything under one root (tests, portable mode).
     pub fn rooted(root: impl AsRef<Path>) -> Self {
         let r = root.as_ref();
-        Self { data: r.join("data"), config: r.join("config"), cache: r.join("cache") }
+        Self {
+            data: r.join("data"),
+            config: r.join("config"),
+            cache: r.join("cache"),
+        }
     }
 
     pub fn profile_dir(&self, profile: &str) -> PathBuf {

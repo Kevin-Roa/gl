@@ -6,10 +6,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Nav, Route},
     backend::{GameFilter, GameRow, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, button, eyebrow},
+    focus::{NodeKind, add_scroller, home_key, tracker},
     style::{FONT_MONO, Theme, transparent},
 };
 
@@ -58,6 +61,10 @@ impl AppRoot {
         let running = self.backend.running();
         let recent = self.recent.clone();
         let hero_h = 400.0 * t.scale.max(1.0).min(1.15);
+        add_scroller(&self.home_scroll);
+        add_scroller(&self.home_recent_scroll);
+        add_scroller(&self.home_ready_scroll);
+        let launching = self.launching.clone();
 
         let hero_block: AnyElement = match sel {
             Some(row) => {
@@ -70,8 +77,9 @@ impl AppRoot {
                 let primary: AnyElement = if this_running {
                     button("home-stop", "Stop", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&id, cx))).into_any_element()
                 } else if row.installed {
-                    button("home-play", "Play", BtnKind::Primary, &t)
+                    button("home-play", if launching.as_ref() == Some(&row.id) { "Launching..." } else { "Play" }, BtnKind::Primary, &t)
                         .w(t.s(110.0))
+                        .disabled(launching.is_some())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id, window, cx)))
                         .into_any_element()
                 } else {
@@ -81,7 +89,7 @@ impl AppRoot {
                 };
                 div()
                     .absolute()
-                    .left(t.s(44.0))
+                    .left(t.pad(44.0))
                     .bottom(t.s(40.0))
                     .max_w(t.s(620.0))
                     .flex()
@@ -119,6 +127,7 @@ impl AppRoot {
             let rrow = row.clone();
             div()
                 .id(SharedString::from(format!("recent-{i}")))
+                .relative()
                 .flex_none()
                 .w(px(cw + 8.0))
                 .p(px(3.0))
@@ -140,6 +149,7 @@ impl AppRoot {
                     }
                 }))
                 .child(cover)
+                .child(tracker(&home_key(i), NodeKind::Home(i), None, None))
                 .child(div().overflow_hidden().whitespace_nowrap().text_size(t.s(12.5)).child(SharedString::from(row.title.clone())))
                 .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(fmt_ago(row.last_played, now))))
                 .into_any_element()
@@ -160,11 +170,13 @@ impl AppRoot {
             .collect();
         let ready_cards: Vec<AnyElement> = ready
             .iter()
-            .map(|r| {
+            .enumerate()
+            .map(|(ri, r)| {
                 let rid = r.id.clone();
                 let cw = 120.0 * t.scale.min(1.2);
                 div()
                     .id(SharedString::from(format!("ready-{}", r.id)))
+                    .relative()
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -172,11 +184,17 @@ impl AppRoot {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&rid, cx)))
                     .child(self.cover(r, cw, &t, window, cx))
+                    .child(crate::focus::click_node(&format!("home:ready:{ri}")))
                     .child(div().w(px(cw)).overflow_hidden().whitespace_nowrap().text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(r.title.clone())))
                     .into_any_element()
             })
             .collect();
 
+        let hints = self.hint_bar(
+            &[(UiAction::Left, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play"), (UiAction::PageRight, "Next page"), (UiAction::Menu, "Palette")],
+            &t,
+            cx,
+        );
         div()
             .id("home-scroll")
             .size_full()
@@ -185,7 +203,7 @@ impl AppRoot {
             .child(div().relative().w_full().h(px(hero_h)).child(hero_block))
             .child(
                 div()
-                    .px(t.s(44.0))
+                    .px(t.pad(44.0))
                     .pb(t.s(40.0))
                     .flex()
                     .flex_col()
@@ -196,7 +214,7 @@ impl AppRoot {
                             .flex_col()
                             .gap(t.s(10.0))
                             .child(eyebrow("Recently played", &t))
-                            .child(div().id("recent-row").flex().gap(t.s(8.0)).overflow_x_scroll().pb(t.s(6.0)).children(cards)),
+                            .child(div().id("recent-row").flex().gap(t.s(8.0)).overflow_x_scroll().track_scroll(&self.home_recent_scroll).pb(t.s(6.0)).children(cards)),
                     )
                     .child(
                         div()
@@ -204,11 +222,9 @@ impl AppRoot {
                             .flex_col()
                             .gap(t.s(10.0))
                             .child(eyebrow("Ready to install", &t))
-                            .child(div().id("ready-row").flex().gap(t.s(14.0)).overflow_x_scroll().children(ready_cards)),
+                            .child(div().id("ready-row").flex().gap(t.s(14.0)).overflow_x_scroll().track_scroll(&self.home_ready_scroll).children(ready_cards)),
                     )
-                    .child(
-                        div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child("Left/Right choose   Enter details   P play   Ctrl K search"),
-                    ),
+                    .child(hints),
             )
             .into_any_element()
     }

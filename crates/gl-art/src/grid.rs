@@ -10,7 +10,11 @@ pub struct LevelGrid {
 
 impl LevelGrid {
     pub fn new(w: usize, h: usize) -> Self {
-        Self { w, h, levels: vec![0; w * h] }
+        Self {
+            w,
+            h,
+            levels: vec![0; w * h],
+        }
     }
 
     pub fn resize(&mut self, w: usize, h: usize) {
@@ -22,7 +26,7 @@ impl LevelGrid {
     /// Write RGBA8 into `out` (len >= w*h*4).
     pub fn to_rgba(&self, pal: &Palette, bg: Rgb, out: &mut [u8]) {
         let lut = lut(pal, bg);
-        for (px, &lv) in out.chunks_exact_mut(4).zip(&self.levels) {
+        for (px, &lv) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.levels) {
             px.copy_from_slice(&lut[lv as usize]);
         }
     }
@@ -45,11 +49,21 @@ pub fn dissolve_rgba(
     let (la, lb) = (lut(a.1, bg), lut(b.1, bg));
     let kk = k.clamp(0.0, 1.0) * 16.0;
     let w = a.0.w;
-    for (i, px) in out.chunks_exact_mut(4).enumerate().take(a.0.levels.len()) {
+    for (i, px) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .take(a.0.levels.len())
+    {
         let (x, y) = (i % w, i / w);
         // Matches the reference: a pixel shows the new grid once k*16 passes its threshold.
         let use_new = kk > threshold(x, y) as f32;
-        let c = if use_new { lb[b.0.levels[i] as usize] } else { la[a.0.levels[i] as usize] };
+        let c = if use_new {
+            lb[b.0.levels[i] as usize]
+        } else {
+            la[a.0.levels[i] as usize]
+        };
         px.copy_from_slice(&c);
     }
 }

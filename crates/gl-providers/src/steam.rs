@@ -2,7 +2,8 @@
 
 use crate::{sanitize_text, vdf};
 use gl_core::{
-    Capability, DiscoveredGame, Error, LaunchSpec, Provider, ProviderConfig, ProviderId, Result, ScanOptions,
+    Capability, DiscoveredGame, Error, LaunchSpec, Provider, ProviderConfig, ProviderId, Result,
+    ScanOptions,
 };
 use std::{
     collections::HashSet,
@@ -15,7 +16,9 @@ const API_BASE: &str = "https://api.steampowered.com";
 const STATE_FULLY_INSTALLED: u64 = 4;
 
 /// App ids that are tooling rather than games.
-const NON_GAME_IDS: &[u64] = &[228980, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100, 250820, 431960];
+const NON_GAME_IDS: &[u64] = &[
+    228980, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100, 250820, 431960,
+];
 const NON_GAME_PREFIXES: &[&str] = &[
     "steamworks common redistributables",
     "steam linux runtime",
@@ -37,16 +40,19 @@ pub struct RegistryRunningApp;
 impl RunningAppReader for RegistryRunningApp {
     #[cfg(windows)]
     fn running_app_id(&self) -> Result<u32> {
-        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
         let key = RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey("Software\\Valve\\Steam")
             .map_err(|e| Error::NotFound(format!("steam registry key: {e}")))?;
-        key.get_value::<u32, _>("RunningAppID").map_err(|e| Error::Other(format!("RunningAppID: {e}")))
+        key.get_value::<u32, _>("RunningAppID")
+            .map_err(|e| Error::Other(format!("RunningAppID: {e}")))
     }
 
     #[cfg(not(windows))]
     fn running_app_id(&self) -> Result<u32> {
-        Err(Error::Unsupported("steam running detection is Windows-only".into()))
+        Err(Error::Unsupported(
+            "steam running detection is Windows-only".into(),
+        ))
     }
 }
 
@@ -69,18 +75,28 @@ pub fn parse_app_manifest(text: &str) -> Option<AppManifest> {
     let num = |k: &str| app.get_str(k).and_then(|s| s.trim().parse::<u64>().ok());
     Some(AppManifest {
         appid,
-        name: if name.is_empty() { format!("App {appid}") } else { name },
+        name: if name.is_empty() {
+            format!("App {appid}")
+        } else {
+            name
+        },
         installdir,
         size_on_disk: num("SizeOnDisk"),
-        last_played: num("LastPlayed").filter(|&t| t > 0).and_then(|t| i64::try_from(t).ok()),
+        last_played: num("LastPlayed")
+            .filter(|&t| t > 0)
+            .and_then(|t| i64::try_from(t).ok()),
         state_flags: num("StateFlags").unwrap_or(0),
     })
 }
 
 /// Library root directories (those containing `steamapps`) listed in libraryfolders.vdf.
 pub fn parse_library_folders(text: &str) -> Vec<PathBuf> {
-    let Ok(doc) = vdf::parse(text) else { return Vec::new() };
-    let Some(root) = doc.get("libraryfolders") else { return Vec::new() };
+    let Ok(doc) = vdf::parse(text) else {
+        return Vec::new();
+    };
+    let Some(root) = doc.get("libraryfolders") else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for (key, val) in root.entries() {
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
@@ -114,19 +130,22 @@ fn launch_uri(appid: u64) -> LaunchSpec {
 }
 
 fn safe_relative(p: &str) -> bool {
-    !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 pub fn find_steam_root() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam") {
-            if let Ok(p) = key.get_value::<String, _>("SteamPath") {
-                let p = PathBuf::from(p);
-                if p.is_dir() {
-                    return Some(p);
-                }
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam")
+            && let Ok(p) = key.get_value::<String, _>("SteamPath")
+        {
+            let p = PathBuf::from(p);
+            if p.is_dir() {
+                return Some(p);
             }
         }
     }
@@ -168,7 +187,11 @@ impl Default for SteamProvider {
 
 impl SteamProvider {
     pub fn new() -> Self {
-        Self { root: None, running: Box::new(RegistryRunningApp), api_base: API_BASE.to_string() }
+        Self {
+            root: None,
+            running: Box::new(RegistryRunningApp),
+            api_base: API_BASE.to_string(),
+        }
     }
 
     /// Use a fixed Steam install directory instead of auto-detecting.
@@ -210,7 +233,9 @@ impl SteamProvider {
     }
 
     fn scan_dir(dir: &Path, seen: &mut HashSet<u64>, out: &mut Vec<DiscoveredGame>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         let mut files: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())
@@ -222,12 +247,20 @@ impl SteamProvider {
             .collect();
         files.sort();
         for f in files {
-            let Ok(text) = std::fs::read_to_string(&f) else { continue };
-            let Some(m) = parse_app_manifest(&text) else { continue };
-            if m.state_flags & STATE_FULLY_INSTALLED == 0 || is_non_game(m.appid, &m.name) || !seen.insert(m.appid) {
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            let Some(m) = parse_app_manifest(&text) else {
+                continue;
+            };
+            if m.state_flags & STATE_FULLY_INSTALLED == 0
+                || is_non_game(m.appid, &m.name)
+                || !seen.insert(m.appid)
+            {
                 continue;
             }
-            let install = safe_relative(&m.installdir).then(|| dir.join("common").join(&m.installdir));
+            let install =
+                safe_relative(&m.installdir).then(|| dir.join("common").join(&m.installdir));
             out.push(DiscoveredGame {
                 external_id: m.appid.to_string(),
                 title: m.name,
@@ -246,29 +279,45 @@ impl SteamProvider {
 
 /// Parse a GetOwnedGames response body. Missing `games` with no `game_count` means a private profile.
 pub fn parse_owned_games(body: &str) -> Result<Vec<DiscoveredGame>> {
-    let json: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| Error::Other(format!("steam api: bad json: {e}")))?;
-    let resp = json.get("response").ok_or_else(|| Error::Other("steam api: missing response".into()))?;
+    let json: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| Error::Other(format!("steam api: bad json: {e}")))?;
+    let resp = json
+        .get("response")
+        .ok_or_else(|| Error::Other("steam api: missing response".into()))?;
     let Some(games) = resp.get("games").and_then(|g| g.as_array()) else {
         return if resp.get("game_count").and_then(|c| c.as_u64()) == Some(0) {
             Ok(Vec::new())
         } else {
-            Err(Error::Auth("steam profile game details are private or the key/steamid is invalid".into()))
+            Err(Error::Auth(
+                "steam profile game details are private or the key/steamid is invalid".into(),
+            ))
         };
     };
     let mut out = Vec::new();
     for g in games {
-        let Some(appid) = g.get("appid").and_then(|v| v.as_u64()) else { continue };
+        let Some(appid) = g.get("appid").and_then(|v| v.as_u64()) else {
+            continue;
+        };
         if is_non_game(appid, "") {
             continue;
         }
         let name = sanitize_text(g.get("name").and_then(|v| v.as_str()).unwrap_or(""), 256);
-        let name = if name.is_empty() { format!("App {appid}") } else { name };
+        let name = if name.is_empty() {
+            format!("App {appid}")
+        } else {
+            name
+        };
         if is_non_game(appid, &name) {
             continue;
         }
-        let minutes = g.get("playtime_forever").and_then(|v| v.as_u64()).unwrap_or(0);
-        let last = g.get("rtime_last_played").and_then(|v| v.as_i64()).filter(|&t| t > 0);
+        let minutes = g
+            .get("playtime_forever")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let last = g
+            .get("rtime_last_played")
+            .and_then(|v| v.as_i64())
+            .filter(|&t| t > 0);
         out.push(DiscoveredGame {
             external_id: appid.to_string(),
             title: name,
@@ -295,7 +344,12 @@ impl Provider for SteamProvider {
     }
 
     fn capabilities(&self) -> Vec<Capability> {
-        let mut caps = vec![Capability::ScanInstalled, Capability::ListOwned, Capability::Playtime, Capability::Launch];
+        let mut caps = vec![
+            Capability::ScanInstalled,
+            Capability::ListOwned,
+            Capability::Playtime,
+            Capability::Launch,
+        ];
         if cfg!(windows) {
             caps.push(Capability::RunningDetection);
         }
@@ -315,9 +369,14 @@ impl Provider for SteamProvider {
         let steamid = cfg.account.as_deref().filter(|s| !s.is_empty());
         let key = cfg.api_key.as_deref().filter(|s| !s.is_empty());
         let (Some(steamid), Some(key)) = (steamid, key) else {
-            return Err(Error::Auth("steam account id and web api key are required".into()));
+            return Err(Error::Auth(
+                "steam account id and web api key are required".into(),
+            ));
         };
-        let url = format!("{}/IPlayerService/GetOwnedGames/v1/", self.api_base.trim_end_matches('/'));
+        let url = format!(
+            "{}/IPlayerService/GetOwnedGames/v1/",
+            self.api_base.trim_end_matches('/')
+        );
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
@@ -331,7 +390,9 @@ impl Provider for SteamProvider {
             .query("format", "json")
             .call()
             .map_err(|e| match e {
-                ureq::Error::StatusCode(401 | 403) => Error::Auth("steam api rejected the key".into()),
+                ureq::Error::StatusCode(401 | 403) => {
+                    Error::Auth("steam api rejected the key".into())
+                }
                 ureq::Error::StatusCode(c) => Error::Other(format!("steam api status {c}")),
                 _ => Error::Other("steam api request failed".into()),
             })?;
@@ -343,7 +404,9 @@ impl Provider for SteamProvider {
             .map_err(|_| Error::Other("steam api: failed to read response".into()))?;
         let mut owned = parse_owned_games(&body)?;
 
-        let installed = self.scan_installed(&ScanOptions::default()).unwrap_or_default();
+        let installed = self
+            .scan_installed(&ScanOptions::default())
+            .unwrap_or_default();
         for g in &mut owned {
             if let Some(i) = installed.iter().find(|i| i.external_id == g.external_id) {
                 g.installed = true;
@@ -356,7 +419,10 @@ impl Provider for SteamProvider {
     }
 
     fn is_running(&self, external_id: &str) -> Result<bool> {
-        let want: u32 = external_id.trim().parse().map_err(|_| Error::NotFound(format!("bad steam appid {external_id}")))?;
+        let want: u32 = external_id
+            .trim()
+            .parse()
+            .map_err(|_| Error::NotFound(format!("bad steam appid {external_id}")))?;
         Ok(want != 0 && self.running.running_app_id()? == want)
     }
 }
@@ -395,7 +461,10 @@ mod tests {
         let new = "\"libraryfolders\"\n{\n\"0\"\n{\n\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\"apps\" { \"220\" \"1\" }\n}\n\"1\" { \"path\" \"D:\\\\SteamLibrary\" }\n}";
         assert_eq!(
             parse_library_folders(new),
-            vec![PathBuf::from(r"C:\Program Files (x86)\Steam"), PathBuf::from(r"D:\SteamLibrary")]
+            vec![
+                PathBuf::from(r"C:\Program Files (x86)\Steam"),
+                PathBuf::from(r"D:\SteamLibrary")
+            ]
         );
         let old = "\"LibraryFolders\"\n{\n\"TimeNextStatsReport\" \"1\"\n\"1\" \"E:\\\\Games\"\n}";
         assert_eq!(parse_library_folders(old), vec![PathBuf::from(r"E:\Games")]);
@@ -424,16 +493,47 @@ mod tests {
             lib2.to_string_lossy().replace('\\', "\\\\")
         );
         fs::write(root.join("steamapps/libraryfolders.vdf"), vdf).unwrap();
-        fs::write(root.join("steamapps/appmanifest_220.acf"), acf(220, "Half-Life 2", "Half-Life 2", 4)).unwrap();
-        fs::write(root.join("steamapps/appmanifest_228980.acf"), acf(228980, "Steamworks Common Redistributables", "x", 4)).unwrap();
-        fs::write(lib2.join("steamapps/appmanifest_400.acf"), acf(400, "Portal", "Portal", 4)).unwrap();
-        fs::write(lib2.join("steamapps/appmanifest_500.acf"), acf(500, "Downloading", "D", 1026)).unwrap();
-        fs::write(lib2.join("steamapps/appmanifest_600.acf"), acf(600, "Evil", "../../x", 4)).unwrap();
-        fs::write(extra.join("steamapps/appmanifest_700.acf"), acf(700, "Extra Game", "Extra", 4)).unwrap();
-        fs::write(extra.join("steamapps/appmanifest_220.acf"), acf(220, "Dup", "Dup", 4)).unwrap();
+        fs::write(
+            root.join("steamapps/appmanifest_220.acf"),
+            acf(220, "Half-Life 2", "Half-Life 2", 4),
+        )
+        .unwrap();
+        fs::write(
+            root.join("steamapps/appmanifest_228980.acf"),
+            acf(228980, "Steamworks Common Redistributables", "x", 4),
+        )
+        .unwrap();
+        fs::write(
+            lib2.join("steamapps/appmanifest_400.acf"),
+            acf(400, "Portal", "Portal", 4),
+        )
+        .unwrap();
+        fs::write(
+            lib2.join("steamapps/appmanifest_500.acf"),
+            acf(500, "Downloading", "D", 1026),
+        )
+        .unwrap();
+        fs::write(
+            lib2.join("steamapps/appmanifest_600.acf"),
+            acf(600, "Evil", "../../x", 4),
+        )
+        .unwrap();
+        fs::write(
+            extra.join("steamapps/appmanifest_700.acf"),
+            acf(700, "Extra Game", "Extra", 4),
+        )
+        .unwrap();
+        fs::write(
+            extra.join("steamapps/appmanifest_220.acf"),
+            acf(220, "Dup", "Dup", 4),
+        )
+        .unwrap();
 
         let p = SteamProvider::new().with_root(&root);
-        let opts = ScanOptions { extra_dirs: vec![extra.clone()], max_depth: None };
+        let opts = ScanOptions {
+            extra_dirs: vec![extra.clone()],
+            max_depth: None,
+        };
         let mut games = p.scan_installed(&opts).unwrap();
         games.sort_by(|a, b| a.external_id.cmp(&b.external_id));
         let ids: Vec<_> = games.iter().map(|g| g.external_id.as_str()).collect();
@@ -442,7 +542,10 @@ mod tests {
         assert_eq!(hl2.title, "Half-Life 2");
         assert!(hl2.installed);
         assert_eq!(hl2.launch, LaunchSpec::Uri("steam://rungameid/220".into()));
-        assert_eq!(hl2.install_path, Some(root.join("steamapps/common/Half-Life 2")));
+        assert_eq!(
+            hl2.install_path,
+            Some(root.join("steamapps/common/Half-Life 2"))
+        );
         assert_eq!(hl2.xrefs, vec![("steam".to_string(), "220".to_string())]);
         assert!(hl2.art_url.as_deref().unwrap().contains("/220/"));
         assert_eq!(games[2].install_path, None);
@@ -452,7 +555,11 @@ mod tests {
     fn missing_steam_is_empty_not_error() {
         let tmp = tempfile::tempdir().unwrap();
         let p = SteamProvider::new().with_root(tmp.path().join("nope"));
-        assert!(p.scan_installed(&ScanOptions::default()).unwrap().is_empty());
+        assert!(
+            p.scan_installed(&ScanOptions::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -472,15 +579,28 @@ mod tests {
 
     #[test]
     fn private_profile_is_auth_error() {
-        assert!(matches!(parse_owned_games(r#"{"response":{}}"#), Err(Error::Auth(_))));
-        assert!(parse_owned_games(r#"{"response":{"game_count":0}}"#).unwrap().is_empty());
-        assert!(matches!(parse_owned_games("not json"), Err(Error::Other(_))));
+        assert!(matches!(
+            parse_owned_games(r#"{"response":{}}"#),
+            Err(Error::Auth(_))
+        ));
+        assert!(
+            parse_owned_games(r#"{"response":{"game_count":0}}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            parse_owned_games("not json"),
+            Err(Error::Other(_))
+        ));
     }
 
     #[test]
     fn list_owned_requires_credentials() {
         let p = SteamProvider::new();
-        assert!(matches!(p.list_owned(&ProviderConfig::default()), Err(Error::Auth(_))));
+        assert!(matches!(
+            p.list_owned(&ProviderConfig::default()),
+            Err(Error::Auth(_))
+        ));
     }
 
     #[test]

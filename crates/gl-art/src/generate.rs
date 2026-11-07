@@ -42,7 +42,15 @@ impl GenParams {
 
 impl Default for GenParams {
     fn default() -> Self {
-        Self { hz: 0.62, sx: 0.72, csx: 0.5, sh: 0.16, sr: 0.11, f: 1.0, seed: 1.3 }
+        Self {
+            hz: 0.62,
+            sx: 0.72,
+            csx: 0.5,
+            sh: 0.16,
+            sr: 0.11,
+            f: 1.0,
+            seed: 1.3,
+        }
     }
 }
 
@@ -116,7 +124,11 @@ impl Generator {
 
         for y in 0..h {
             let v = (y as f32 + 0.5) / h as f32;
-            let sky = if v < hz { 0.58 * (1.0 - (hz - v) / hz).powf(2.4) } else { 0.05 };
+            let sky = if v < hz {
+                0.58 * (1.0 - (hz - v) / hz).powf(2.4)
+            } else {
+                0.05
+            };
             let ay = v - sy;
             let row = y * w;
             for x in 0..w {

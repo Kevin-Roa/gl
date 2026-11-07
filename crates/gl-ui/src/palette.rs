@@ -1,51 +1,261 @@
-//! Command palette: a registry of commands with a context predicate, a small local fuzzy
-//! matcher with a recency and frequency boost, and the overlay UI.
-//! (A shared searcher from gl-input will replace `fuzzy_score` later.)
+//! Command palette on gl-input's `Registry` (commands) and `Searcher` (games).
+//!
+//! Commands, every setting from the schema (one definition: control, preview and palette
+//! entry) and every game are searchable. Match segments are highlighted, recency and
+//! frequency boosts persist in the `palette.usage` setting, and hidden games follow
+//! `search.exclude_hidden`.
 
+use std::collections::HashMap;
+
+use gl_core::GameId;
+use gl_input::{
+    commands::{Action, Command, CommandContext, Page, Registry, UsageStats},
+    search::{Searcher, Segment, segments},
+};
 use gpui::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gl_input::controller::UiAction;
 use serde_json::Value;
 
 use crate::{
     app::{AppRoot, Nav, Route},
-    backend::{GameFilter, now_unix},
+    backend::{GameFilter, GameRow, SortKey},
     components::{InputOutcome, InputState, eyebrow, input_box},
     schema::{DEFS, Kind, Section, palette_entries},
-    style::{FONT_MONO, Theme, rgb_hsla, transparent},
+    style::{FONT_MONO, Theme, transparent},
 };
 
-#[derive(Clone, Debug)]
-pub enum Action {
-    Goto(Route),
-    OpenSettingsSection(Section),
-    /// Set a preference (None toggles a boolean).
-    Pref(&'static str, Option<Value>),
-    OpenGame(gl_core::GameId),
-    PlaySelected,
-    StopRunning,
-    Lock,
-    ResetPrefs,
-    ToggleStats,
-    SortBy(crate::backend::SortKey),
+pub const USAGE_KEY: &str = "palette.usage";
+
+/// App state the command definitions depend on.
+#[derive(Clone, Debug, Default)]
+pub struct CmdInputs {
+    /// (id, title) of the selected game when it can be launched.
+    pub playable: Option<(String, String)>,
+}
+
+/// What running a command does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Navigate(Page),
+    Section(Section),
+    Launch(GameId),
+    OpenGame(GameId),
+    Stop,
+    SetSetting(String, Value),
+    ToggleSetting(String),
+    SwitchProfile,
+    ToggleTheme,
+    ToggleBatterySaver,
+    Sync,
     CheckUpdates,
+    ResetSettings,
+    ToggleStats,
+    SortBy(SortKey),
+}
+
+fn page_cmd(id: &str, title: &str, page: Page, kw: &[&str], shortcut: &str) -> Command {
+    Command::new(id, title, Action::Navigate(page)).group("Page").keywords(kw).shortcut(shortcut)
+}
+
+/// The static and context-dependent commands (no games).
+pub fn build_registry(inp: &CmdInputs, usage: UsageStats) -> Registry {
+    let mut r = Registry::new();
+    r.load_usage(usage);
+    r.register(page_cmd("nav.home", "Go to Home", Page::Home, &["continue", "recent"], "Ctrl+1"));
+    r.register(page_cmd("nav.library", "Go to Library", Page::Library, &["games", "grid", "list"], "Ctrl+2"));
+    r.register(page_cmd("nav.profile", "Go to Profile", Page::Profile, &["stats", "playtime"], "Ctrl+3"));
+    r.register(page_cmd("nav.settings", "Go to Settings", Page::Settings, &["preferences", "options"], "Ctrl+4"));
+    for s in Section::ALL {
+        r.register(
+            Command::new(format!("settings.{s:?}"), format!("Settings: {}", s.title()), Action::Custom(format!("section:{s:?}")))
+                .group("Settings")
+                .keywords(&["preferences", "open"]),
+        );
+    }
+    r.register(Command::new("profile.switch", "Switch profile", Action::SwitchProfile).group("Profile").keywords(&["who's playing", "lock", "logout"]));
+    r.register(Command::new("sync.run", "Sync library now", Action::Custom("sync".into())).group("Library").keywords(&["refresh", "scan", "stores", "update"]));
+    r.register(Command::new("theme.toggle", "Toggle theme", Action::ToggleTheme).group("Appearance").keywords(&["dark", "light", "appearance"]));
+    r.register(Command::new("saver.toggle", "Toggle battery saver", Action::Custom("saver.toggle".into())).group("Appearance").keywords(&["power", "low fps"]));
+    r.register(Command::new("updates.check", "Check for updates", Action::Custom("updates.check".into())).group("Updates").keywords(&["version"]));
+    r.register(Command::new("settings.reset", "Reset all settings to defaults", Action::Custom("settings.reset".into())).group("Settings").keywords(&["default"]));
+    r.register(Command::new("debug.stats", "Toggle frame stats overlay", Action::Custom("debug.stats".into())).group("Debug").keywords(&["fps", "timing"]).shortcut("F3"));
+    for k in SortKey::ALL {
+        r.register(
+            Command::new(format!("sort.{k:?}"), format!("Sort library by {}", k.label().to_lowercase()), Action::Custom(format!("sort:{k:?}")))
+                .group("Library")
+                .keywords(&["order"])
+                .enabled_when(|c| c.page == Page::Library),
+        );
+    }
+    if let Some((id, title)) = &inp.playable {
+        r.register(
+            Command::new("game.play", format!("Play {title}"), Action::LaunchGame(id.clone()))
+                .group("Game")
+                .keywords(&["launch", "start"])
+                .enabled_when(|c| c.has_selected_game && !c.game_running),
+        );
+    }
+    r.register(Command::new("game.stop", "Stop running game", Action::StopGame).group("Game").keywords(&["kill", "close", "quit"]).enabled_when(|c| c.game_running));
+    // Settings from the schema: one definition drives the control, preview and these entries.
+    for def in DEFS {
+        if matches!(def.kind, Kind::Folders) {
+            continue;
+        }
+        for (i, (title, val)) in palette_entries(def).into_iter().enumerate() {
+            let value = match &val {
+                Some(v) => serde_json::to_string(v).unwrap_or_default(),
+                None => "toggle".to_string(),
+            };
+            r.register(
+                Command::new(format!("pref.{}.{i}", def.key), title, Action::SetSetting { key: def.key.to_string(), value })
+                    .group(format!("Setting: {}", def.section.title()))
+                    .keywords(&[def.keywords, def.label]),
+            );
+        }
+    }
+    r
+}
+
+/// Interpret a registry action as an app effect.
+pub fn to_do(a: &Action) -> Option<Do> {
+    Some(match a {
+        Action::Navigate(p) => Do::Navigate(*p),
+        Action::LaunchGame(id) => Do::Launch(GameId::new(id.clone())),
+        Action::StopGame => Do::Stop,
+        Action::SwitchProfile => Do::SwitchProfile,
+        Action::ToggleTheme => Do::ToggleTheme,
+        Action::SetSetting { key, value } => {
+            if value == "toggle" {
+                Do::ToggleSetting(key.clone())
+            } else {
+                Do::SetSetting(key.clone(), serde_json::from_str(value).ok()?)
+            }
+        }
+        Action::Custom(c) => match c.as_str() {
+            "sync" => Do::Sync,
+            "saver.toggle" => Do::ToggleBatterySaver,
+            "updates.check" => Do::CheckUpdates,
+            "settings.reset" => Do::ResetSettings,
+            "debug.stats" => Do::ToggleStats,
+            other => {
+                if let Some(name) = other.strip_prefix("section:") {
+                    Do::Section(Section::ALL.into_iter().find(|s| format!("{s:?}") == name)?)
+                } else if let Some(name) = other.strip_prefix("sort:") {
+                    Do::SortBy(SortKey::ALL.into_iter().find(|k| format!("{k:?}") == name)?)
+                } else {
+                    return None;
+                }
+            }
+        },
+    })
 }
 
 #[derive(Clone, Debug)]
-pub struct Cmd {
+pub enum HitKind {
+    Command(Action),
+    Game(GameId),
+}
+
+#[derive(Clone, Debug)]
+pub struct PalHit {
     pub id: String,
     pub title: String,
-    pub hint: String,
-    pub keywords: String,
-    pub action: Action,
-    pub score: f32,
+    pub group: String,
+    pub shortcut: Option<String>,
+    pub segs: Vec<Segment>,
+    pub score: i64,
+    pub kind: HitKind,
+    pub installed: bool,
+}
+
+/// Commands plus a searcher over games.
+pub struct PaletteIndex {
+    pub registry: Registry,
+    pub games: Searcher,
+    pub info: HashMap<String, (GameId, String, bool)>,
+}
+
+pub fn game_entry_id(id: &GameId) -> String {
+    format!("g:{id}")
+}
+
+/// Searcher over the games that are allowed in search.
+pub fn build_games(rows: &[GameRow], exclude_hidden: bool) -> (Searcher, HashMap<String, (GameId, String, bool)>) {
+    let mut s = Searcher::new();
+    let mut info = HashMap::new();
+    for r in rows.iter().filter(|r| !(exclude_hidden && r.hidden)) {
+        let eid = game_entry_id(&r.id);
+        let mut kw: Vec<&str> = r.tags.iter().chain(r.genres.iter()).map(String::as_str).collect();
+        kw.extend(r.providers.iter().map(String::as_str));
+        if r.installed {
+            kw.extend(["play", "launch"]);
+        }
+        s.add(eid.clone(), r.title.clone(), &kw);
+        info.insert(eid, (r.id.clone(), r.genres.first().cloned().unwrap_or_default(), r.installed));
+    }
+    (s, info)
+}
+
+/// Rank commands and games for a query. An empty query shows pages and recent history.
+pub fn search(idx: &mut PaletteIndex, q: &str, ctx: &CommandContext, limit: usize) -> Vec<PalHit> {
+    let q = q.trim();
+    let mut hits: Vec<PalHit> = Vec::new();
+    for h in idx.registry.search(q, ctx, 400) {
+        let boost = idx.registry.usage().boost(&h.id);
+        if q.is_empty() && h.group.starts_with("Setting:") && boost == 0 {
+            continue;
+        }
+        let Some(cmd) = idx.registry.get(&h.id) else { continue };
+        hits.push(PalHit {
+            segs: segments(&h.title, &h.match_indices),
+            kind: HitKind::Command(cmd.action.clone()),
+            id: h.id,
+            title: h.title,
+            group: h.group,
+            shortcut: h.shortcut,
+            score: h.score,
+            installed: true,
+        });
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    idx.games.clear_boosts();
+    let boosted: Vec<(String, i64)> =
+        idx.registry.usage().records.keys().filter(|k| k.starts_with("g:")).map(|k| (k.clone(), idx.registry.usage().boost(k))).collect();
+    for (k, b) in boosted {
+        idx.games.set_boost(&k, b);
+    }
+    for h in idx.games.search(q, limit) {
+        if q.is_empty() && h.score <= 0 {
+            continue;
+        }
+        let Some((gid, genre, installed)) = idx.info.get(&h.id) else { continue };
+        let title = idx.games.text_of(&h.id).unwrap_or_default().to_string();
+        hits.push(PalHit {
+            segs: segments(&title, &h.match_indices),
+            kind: HitKind::Game(gid.clone()),
+            id: h.id.clone(),
+            group: if genre.is_empty() { "Game".into() } else { format!("Game - {genre}") },
+            shortcut: None,
+            score: h.score,
+            installed: *installed,
+            title,
+        });
+    }
+    // Stable: commands first on ties.
+    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.truncate(limit);
+    hits
 }
 
 pub struct PaletteState {
     pub input: InputState,
     pub sel: usize,
-    pub results: Vec<Cmd>,
+    pub results: Vec<PalHit>,
 }
 
 impl PaletteState {
@@ -54,143 +264,63 @@ impl PaletteState {
     }
 }
 
-/// Subsequence match. Higher is better; None means no match.
-pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
-    if query.is_empty() {
-        return Some(0.0);
+fn page_of(r: &Route) -> Page {
+    match r {
+        Route::Profiles | Route::Home => Page::Home,
+        Route::Library => Page::Library,
+        Route::Game(_) => Page::Game,
+        Route::Profile => Page::Profile,
+        Route::Settings => Page::Settings,
     }
-    let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    let tl: Vec<char> = text.to_lowercase().chars().collect();
-    let mut qi = 0;
-    let mut score = 0.0f32;
-    let mut last: Option<usize> = None;
-    for (i, c) in tl.iter().enumerate() {
-        if qi < q.len() && *c == q[qi] {
-            score += 1.0;
-            if let Some(l) = last {
-                if l + 1 == i {
-                    score += 1.5;
-                }
-            }
-            if i == 0 || !tl[i - 1].is_alphanumeric() {
-                score += 2.0;
-            }
-            last = Some(i);
-            qi += 1;
-        }
-    }
-    if qi < q.len() {
-        return None;
-    }
-    // Prefer shorter targets and prefix matches.
-    score -= tl.len() as f32 * 0.04;
-    if text.to_lowercase().starts_with(&query.to_lowercase()) {
-        score += 4.0;
-    }
-    Some(score)
 }
 
 impl AppRoot {
-    /// The command registry. Predicates are evaluated here against current state.
-    pub fn commands(&self, cx: &gpui::App) -> Vec<Cmd> {
-        let mut v: Vec<Cmd> = Vec::new();
-        let mut add = |id: &str, title: &str, hint: &str, kw: &str, a: Action| {
-            v.push(Cmd { id: id.into(), title: title.into(), hint: hint.into(), keywords: kw.into(), action: a, score: 0.0 });
-        };
-        add("go.home", "Go to Home", "Page", "continue recent", Action::Goto(Route::Home));
-        add("go.library", "Go to Library", "Page", "games grid list", Action::Goto(Route::Library));
-        add("go.profile", "Go to Profile", "Page", "stats", Action::Goto(Route::Profile));
-        add("go.settings", "Go to Settings", "Page", "preferences options", Action::Goto(Route::Settings));
-        for s in Section::ALL {
-            add(&format!("settings.{s:?}"), &format!("Settings: {}", s.title()), "Settings", "preferences", Action::OpenSettingsSection(s));
-        }
-        add("profile.lock", "Switch profile (lock)", "Profile", "who's playing logout", Action::Lock);
-        add("debug.stats", "Toggle frame stats overlay", "Debug", "fps timing", Action::ToggleStats);
-        add("settings.reset", "Reset all settings to defaults", "Settings", "default", Action::ResetPrefs);
-        add("updates.check", "Check for updates", "Updates", "version", Action::CheckUpdates);
-        if matches!(self.route, Route::Library) {
-            for k in crate::backend::SortKey::ALL {
-                add(&format!("sort.{k:?}"), &format!("Sort library by {}", k.label().to_lowercase()), "Library", "order", Action::SortBy(k));
+    fn command_context(&self) -> CommandContext {
+        CommandContext { page: page_of(&self.route), game_running: self.backend.running().is_some(), has_selected_game: self.selected.is_some() }
+    }
+
+    fn rebuild_palette_index(&mut self, cx: &gpui::App) {
+        let playable = self.selected.as_ref().filter(|r| r.installed).map(|r| (r.id.to_string(), r.title.clone()));
+        let registry = build_registry(&CmdInputs { playable }, self.pal_usage.clone());
+        let exclude = self.prefs(cx).bool("search.exclude_hidden");
+        let stamp = (self.backend.change_counter(), exclude, self.lib_rev);
+        let reuse = self.pal_index.as_ref().is_some_and(|i| i.0 == stamp);
+        if reuse {
+            if let Some((_, idx)) = &mut self.pal_index {
+                idx.registry = registry;
             }
+            return;
         }
-        // Context predicates.
-        let running = self.backend.running();
-        if let Some(sel) = &self.selected {
-            if running.is_none() && sel.installed {
-                add("game.play", &format!("Play {}", sel.title), "Game", "launch start", Action::PlaySelected);
-            }
-        }
-        if running.is_some() {
-            add("game.stop", "Stop running game", "Game", "kill close", Action::StopRunning);
-        }
-        // Settings from the schema: control, preview and palette entry share one definition.
-        for def in DEFS {
-            if matches!(def.kind, Kind::Folders) {
-                continue;
-            }
-            for (title, val) in palette_entries(def) {
-                v.push(Cmd {
-                    id: format!("pref.{}.{}", def.key, title),
-                    title,
-                    hint: format!("Setting - {}", def.section.title()),
-                    keywords: def.keywords.to_string(),
-                    action: Action::Pref(def.key, val),
-                    score: 0.0,
-                });
-            }
-        }
-        // Games.
-        let hidden_ok = self.prefs(cx).bool("library.hidden_in_search");
-        for r in self.backend.list_games(&GameFilter { include_hidden: hidden_ok, ..Default::default() }) {
-            v.push(Cmd {
-                id: format!("game.open.{}", r.id),
-                title: r.title.clone(),
-                hint: format!("Game - {}", r.genres.first().cloned().unwrap_or_default()),
-                keywords: r.tags.join(" "),
-                action: Action::OpenGame(r.id.clone()),
-                score: 0.0,
-            });
-        }
-        v
+        let rows = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() });
+        let (games, info) = build_games(&rows, exclude);
+        self.pal_index = Some((stamp, PaletteIndex { registry, games, info }));
     }
 
     pub fn update_palette(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else { return };
-        let q = p.input.text.trim().to_string();
-        let now = now_unix();
-        let mut all = self.commands(cx);
-        for c in all.iter_mut() {
-            let base = if q.is_empty() {
-                Some(0.0)
-            } else {
-                let a = fuzzy_score(&q, &c.title);
-                let b = fuzzy_score(&q, &c.keywords).map(|s| s * 0.4);
-                match (a, b) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                }
-            };
-            c.score = base.unwrap_or(f32::MIN);
-            if c.score > f32::MIN {
-                if let Some((n, last)) = self.palette_usage.get(&c.id) {
-                    let age_h = (now - last).max(0) as f32 / 3600.0;
-                    c.score += (1.0 + *n as f32).ln() * 1.8 + 3.0 / (1.0 + age_h);
-                } else if q.is_empty() && c.hint == "Game" {
-                    c.score += 0.5;
-                }
-            }
+        let q = p.input.text.clone();
+        let ctx = self.command_context();
+        if self.pal_index.is_none() {
+            self.rebuild_palette_index(cx);
         }
-        all.retain(|c| c.score > f32::MIN);
-        // Empty query: show pages, play, and recently used first.
-        if q.is_empty() {
-            all.retain(|c| !c.hint.starts_with("Setting - ") && !c.hint.starts_with("Game -") || self.palette_usage.contains_key(&c.id));
-        }
-        all.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.title.cmp(&b.title)));
-        all.truncate(50);
+        let Some((_, idx)) = &mut self.pal_index else { return };
+        let results = search(idx, &q, &ctx, 40);
         if let Some(p) = &mut self.palette {
-            p.results = all;
+            p.results = results;
             p.sel = p.sel.min(p.results.len().saturating_sub(1));
         }
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        self.rebuild_palette_index(cx);
+        let st = PaletteState::new(cx.focus_handle());
+        window.focus(&st.input.focus, cx);
+        self.palette = Some(st);
+        self.update_palette(cx);
+        cx.notify();
     }
 
     pub fn palette_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,13 +328,15 @@ impl AppRoot {
         match nav {
             Nav::Up => p.sel = p.sel.saturating_sub(1),
             Nav::Down => p.sel = (p.sel + 1).min(p.results.len().saturating_sub(1)),
-            Nav::Back => {
+            Nav::PagePrev => p.sel = p.sel.saturating_sub(8),
+            Nav::PageNext => p.sel = (p.sel + 8).min(p.results.len().saturating_sub(1)),
+            Nav::Back | Nav::Menu => {
                 self.close_palette(window, cx);
                 return;
             }
-            Nav::Accept => {
-                if let Some(c) = p.results.get(p.sel).cloned() {
-                    self.run_command(c, window, cx);
+            Nav::Accept | Nav::Alt => {
+                if let Some(h) = p.results.get(p.sel).cloned() {
+                    self.run_hit(h, nav == Nav::Alt, window, cx);
                 }
                 return;
             }
@@ -213,55 +345,109 @@ impl AppRoot {
         cx.notify();
     }
 
-    pub fn run_command(&mut self, c: Cmd, window: &mut Window, cx: &mut Context<Self>) {
-        let e = self.palette_usage.entry(c.id.clone()).or_insert((0, 0));
-        e.0 += 1;
-        e.1 = now_unix();
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn record_palette_use(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some((_, idx)) = &mut self.pal_index {
+            idx.registry.record_use(id);
+            self.pal_usage = idx.registry.usage().clone();
+        } else {
+            let mut u = self.pal_usage.clone();
+            u.record(id, crate::backend::now_unix().max(0) as u64);
+            self.pal_usage = u;
+        }
+        if let Ok(v) = serde_json::to_value(&self.pal_usage) {
+            self.persist_setting(USAGE_KEY, v, cx);
+        }
+    }
+
+    /// Run a result. `alt` launches a game instead of opening its page.
+    pub fn run_hit(&mut self, h: PalHit, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_palette_use(&h.id, cx);
         self.close_palette(window, cx);
-        match c.action {
-            Action::Goto(r) => self.go(r, cx),
-            Action::OpenSettingsSection(s) => {
+        match h.kind {
+            HitKind::Game(id) => {
+                if alt && h.installed {
+                    if let Some(row) = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| r.id == id) {
+                        self.select_game(&row);
+                    }
+                    self.play(&id, window, cx);
+                } else {
+                    self.open_game(&id, cx);
+                }
+            }
+            HitKind::Command(a) => {
+                if let Some(d) = to_do(&a) {
+                    self.run_do(d, &h.title, window, cx);
+                }
+            }
+        }
+    }
+
+    pub fn run_do(&mut self, d: Do, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match d {
+            Do::Navigate(p) => {
+                let r = match p {
+                    Page::Home => Route::Home,
+                    Page::Library => Route::Library,
+                    Page::Profile => Route::Profile,
+                    Page::Settings => Route::Settings,
+                    Page::Game => return,
+                };
+                self.go(r, cx);
+            }
+            Do::Section(s) => {
                 self.settings.section = s;
+                self.settings.search.clear();
                 self.go(Route::Settings, cx);
             }
-            Action::Pref(key, val) => {
-                match val {
-                    Some(v) => self.set_pref(key, v, cx),
-                    None => self.toggle_pref(key, cx),
-                }
-                self.settings.hover_key = Some(key);
-                self.toast(c.title, cx);
-            }
-            Action::OpenGame(id) => self.open_game(&id, cx),
-            Action::PlaySelected => {
-                if let Some(id) = self.selected.as_ref().map(|r| r.id.clone()) {
-                    self.play(&id, window, cx);
-                }
-            }
-            Action::StopRunning => {
+            Do::Launch(id) => self.play(&id, window, cx),
+            Do::OpenGame(id) => self.open_game(&id, cx),
+            Do::Stop => {
                 if let Some(id) = self.backend.running() {
                     self.stop(&id, cx);
                 }
             }
-            Action::Lock => self.lock(cx),
-            Action::ResetPrefs => {
+            Do::SetSetting(key, v) => {
+                self.set_pref(&key, v, cx);
+                self.settings.hover_key = crate::schema::find_def(&key).map(|d| d.key);
+                self.toast(title.to_string(), cx);
+            }
+            Do::ToggleSetting(key) => {
+                self.toggle_pref(&key, cx);
+                self.settings.hover_key = crate::schema::find_def(&key).map(|d| d.key);
+                self.toast(title.to_string(), cx);
+            }
+            Do::SwitchProfile => self.lock(cx),
+            Do::ToggleTheme => {
+                let light = self.prefs(cx).string("theme.mode") == "light";
+                self.set_pref("theme.mode", Value::String(if light { "dark" } else { "light" }.into()), cx);
+                self.toast(if light { "Dark theme" } else { "Light theme" }, cx);
+            }
+            Do::ToggleBatterySaver => {
+                let on = self.prefs(cx).d.battery_saver;
+                self.set_pref("power.battery_saver", Value::String(if on { "off" } else { "on" }.into()), cx);
+                self.toast(if on { "Battery saver off" } else { "Battery saver on" }, cx);
+            }
+            Do::Sync => self.start_sync(cx),
+            Do::CheckUpdates => self.check_updates(cx),
+            Do::ResetSettings => {
                 cx.global_mut::<crate::style::Prefs>().reset_all();
                 self.settings.sliders.clear();
                 self.toast("Settings reset", cx);
             }
-            Action::ToggleStats => {
+            Do::ToggleStats => {
                 self.show_stats = !self.show_stats;
                 cx.notify();
             }
-            Action::SortBy(k) => {
+            Do::SortBy(k) => {
                 self.lib.filter.sort = k;
                 self.refresh_library();
                 cx.notify();
-            }
-            Action::CheckUpdates => {
-                let msg = self.backend.check_updates().unwrap_or_else(|e| e.to_string());
-                self.settings.update_msg = Some(msg.clone());
-                self.toast(msg, cx);
             }
         }
     }
@@ -269,37 +455,58 @@ impl AppRoot {
     pub fn render_palette(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
         let vp = window.viewport_size();
-        let panel_w = f32::from(vp.width).min(620.0 * t.scale);
+        let panel_w = f32::from(vp.width).min(660.0 * t.scale.min(1.3));
         let Some(p) = &self.palette else { return div().into_any_element() };
         let focused = p.input.focus.is_focused(window);
         let sel = p.sel;
+        let row_h = t.target(34.0);
         let rows: Vec<AnyElement> = p
             .results
             .iter()
             .take(10)
             .enumerate()
             .map(|(i, c)| {
-                let cmd = c.clone();
+                let hit = c.clone();
                 div()
                     .id(SharedString::from(format!("pal-{i}")))
                     .w_full()
-                    .h(t.s(34.0))
+                    .h(row_h)
                     .px(t.s(14.0))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(t.s(10.0))
                     .cursor_pointer()
                     .bg(if i == sel { t.tinted(0.16) } else { transparent() })
                     .border_l_2()
                     .border_color(if i == sel { t.accent } else { transparent() })
                     .hover(move |s| s.bg(t.tinted(0.10)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.run_command(cmd.clone(), window, cx)))
-                    .child(div().overflow_hidden().whitespace_nowrap().child(SharedString::from(c.title.clone())))
-                    .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(c.hint.clone())))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.run_hit(hit.clone(), false, window, cx)))
+                    .child(
+                        div().flex().min_w_0().overflow_hidden().whitespace_nowrap().children(c.segs.iter().map(|s| {
+                            div().whitespace_nowrap().text_color(if s.hit { t.accent_hi } else { t.text }).child(SharedString::from(s.text.clone()))
+                        })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(FONT_MONO)
+                            .text_size(t.s(10.5))
+                            .text_color(t.faint)
+                            .child(SharedString::from(match &c.shortcut {
+                                Some(s) => format!("{}  {s}", c.group),
+                                None => c.group.clone(),
+                            })),
+                    )
                     .into_any_element()
             })
             .collect();
         let empty = rows.is_empty();
+        let footer = self.hint_bar(
+            &[(UiAction::Up, "Select"), (UiAction::Confirm, "Run"), (UiAction::Context, "Play game"), (UiAction::Back, "Close")],
+            &t,
+            cx,
+        );
         div()
             .id("palette-scrim")
             .absolute()
@@ -335,13 +542,18 @@ impl AppRoot {
                                             this.update_palette(cx);
                                             cx.notify();
                                         }
-                                        InputOutcome::Submit => this.palette_nav(Nav::Accept, window, cx),
+                                        InputOutcome::Submit => {
+                                            let nav = if ev.keystroke.modifiers.shift { Nav::Alt } else { Nav::Accept };
+                                            this.palette_nav(nav, window, cx)
+                                        }
                                         InputOutcome::Cancel => this.palette_nav(Nav::Back, window, cx),
                                         InputOutcome::Moved => cx.notify(),
                                         InputOutcome::Ignored => {
                                             let nav = match ev.keystroke.key.as_str() {
                                                 "up" => Some(Nav::Up),
                                                 "down" => Some(Nav::Down),
+                                                "pageup" => Some(Nav::PagePrev),
+                                                "pagedown" => Some(Nav::PageNext),
                                                 _ => None,
                                             };
                                             if let Some(n) = nav {
@@ -355,17 +567,7 @@ impl AppRoot {
                         ),
                     )
                     .child(div().flex().flex_col().py(t.s(4.0)).children(rows).when_empty(empty, &t))
-                    .child(
-                        div()
-                            .px(t.s(14.0))
-                            .py(t.s(6.0))
-                            .border_t_1()
-                            .border_color(t.border)
-                            .font_family(FONT_MONO)
-                            .text_size(t.s(10.5))
-                            .text_color(t.faint)
-                            .child("Up/Down select   Enter run   Esc close"),
-                    ),
+                    .child(div().px(t.s(14.0)).py(t.s(6.0)).border_t_1().border_color(t.border).child(footer)),
             )
             .into_any_element()
     }
@@ -385,7 +587,124 @@ impl EmptyNote for gpui::Div {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(t: &Theme) -> gpui::Hsla {
-    rgb_hsla(t.bg, 1.0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, title: &str, hidden: bool, installed: bool) -> GameRow {
+        GameRow {
+            id: GameId::new(id),
+            title: title.into(),
+            installed,
+            providers: vec!["steam".into()],
+            playtime_secs: 0,
+            last_played: None,
+            tags: vec!["indie".into()],
+            genres: vec!["Platformer".into()],
+            hidden,
+            rating: None,
+            year: None,
+            hue: 100.0,
+            sat: 0.5,
+        }
+    }
+
+    fn index(playable: bool, rows: &[GameRow], exclude_hidden: bool, usage: UsageStats) -> PaletteIndex {
+        let inp = CmdInputs { playable: playable.then(|| ("celeste".to_string(), "Celeste".to_string())) };
+        let (games, info) = build_games(rows, exclude_hidden);
+        PaletteIndex { registry: build_registry(&inp, usage), games, info }
+    }
+
+    fn ctx(page: Page, running: bool, selected: bool) -> CommandContext {
+        CommandContext { page, game_running: running, has_selected_game: selected }
+    }
+
+    #[test]
+    fn registry_has_navigation_settings_and_schema_entries() {
+        let mut i = index(true, &[], true, UsageStats::default());
+        let c = ctx(Page::Home, false, true);
+        let ids = |q: &str, i: &mut PaletteIndex| search(i, q, &c, 50).into_iter().map(|h| h.id).collect::<Vec<_>>();
+        assert!(ids("library", &mut i).contains(&"nav.library".to_string()));
+        assert!(ids("sync", &mut i).contains(&"sync.run".to_string()));
+        assert!(ids("switch profile", &mut i).contains(&"profile.switch".to_string()));
+        assert!(ids("particles", &mut i).iter().any(|id| id.starts_with("pref.theme.particles")));
+        assert!(ids("reduced motion", &mut i).iter().any(|id| id.starts_with("pref.theme.reduced_motion")));
+        assert!(ids("battery saver", &mut i).iter().any(|id| id.starts_with("pref.power.battery_saver")));
+        assert!(ids("play celeste", &mut i).contains(&"game.play".to_string()));
+        // Every non-folder setting has at least one entry.
+        for d in DEFS.iter().filter(|d| !matches!(d.kind, Kind::Folders)) {
+            assert!(i.registry.get(&format!("pref.{}.0", d.key)).is_some(), "{}", d.key);
+        }
+    }
+
+    #[test]
+    fn context_predicates_gate_commands() {
+        let mut i = index(true, &[], true, UsageStats::default());
+        let find = |i: &mut PaletteIndex, q: &str, c: &CommandContext, id: &str| search(i, q, c, 80).iter().any(|h| h.id == id);
+        assert!(!find(&mut i, "stop", &ctx(Page::Home, false, true), "game.stop"));
+        assert!(find(&mut i, "stop", &ctx(Page::Home, true, true), "game.stop"));
+        assert!(!find(&mut i, "play", &ctx(Page::Home, true, true), "game.play"));
+        assert!(!find(&mut i, "sort title", &ctx(Page::Home, false, true), "sort.Title"));
+        assert!(find(&mut i, "sort title", &ctx(Page::Library, false, true), "sort.Title"));
+    }
+
+    #[test]
+    fn games_are_searchable_with_highlights() {
+        let rows = [row("hades", "Hades", false, true), row("celeste", "Celeste", false, false)];
+        let mut i = index(false, &rows, true, UsageStats::default());
+        let hits = search(&mut i, "hade", &ctx(Page::Home, false, false), 10);
+        let g = hits.iter().find(|h| h.id == "g:hades").expect("game hit");
+        assert!(matches!(g.kind, HitKind::Game(_)));
+        assert!(g.segs.iter().any(|s| s.hit));
+        assert_eq!(g.segs.iter().map(|s| s.text.as_str()).collect::<String>(), "Hades");
+    }
+
+    #[test]
+    fn hidden_games_follow_exclude_setting() {
+        let rows = [row("secret", "Secret Game", true, true), row("open", "Open Game", false, true)];
+        let c = ctx(Page::Home, false, false);
+        let mut excl = index(false, &rows, true, UsageStats::default());
+        assert!(!search(&mut excl, "game", &c, 10).iter().any(|h| h.id == "g:secret"));
+        let mut incl = index(false, &rows, false, UsageStats::default());
+        assert!(search(&mut incl, "game", &c, 10).iter().any(|h| h.id == "g:secret"));
+    }
+
+    #[test]
+    fn usage_boost_orders_empty_query_and_persists() {
+        let mut usage = UsageStats::default();
+        usage.record("nav.profile", 1);
+        usage.record("nav.profile", 2);
+        let json = serde_json::to_value(&usage).unwrap();
+        let usage: UsageStats = serde_json::from_value(json).unwrap();
+        let mut i = index(false, &[], true, usage);
+        let hits = search(&mut i, "", &ctx(Page::Home, false, false), 10);
+        assert_eq!(hits[0].id, "nav.profile");
+        // Settings stay out of the empty-query list unless used.
+        assert!(!hits.iter().any(|h| h.group.starts_with("Setting:")));
+    }
+
+    #[test]
+    fn recent_games_show_on_empty_query_only_when_used() {
+        let rows = [row("hades", "Hades", false, true)];
+        let c = ctx(Page::Home, false, false);
+        let mut i = index(false, &rows, true, UsageStats::default());
+        assert!(!search(&mut i, "", &c, 20).iter().any(|h| h.id == "g:hades"));
+        let mut usage = UsageStats::default();
+        usage.record("g:hades", 5);
+        let mut i = index(false, &rows, true, usage);
+        assert!(search(&mut i, "", &c, 20).iter().any(|h| h.id == "g:hades"));
+    }
+
+    #[test]
+    fn actions_map_to_effects() {
+        assert_eq!(to_do(&Action::StopGame), Some(Do::Stop));
+        assert_eq!(to_do(&Action::Custom("section:Display".into())), Some(Do::Section(Section::Display)));
+        assert_eq!(to_do(&Action::Custom("sort:Year".into())), Some(Do::SortBy(SortKey::Year)));
+        assert_eq!(to_do(&Action::Custom("sync".into())), Some(Do::Sync));
+        assert_eq!(to_do(&Action::Custom("nope".into())), None);
+        let a = Action::SetSetting { key: "theme.mode".into(), value: "\"light\"".into() };
+        assert_eq!(to_do(&a), Some(Do::SetSetting("theme.mode".into(), Value::String("light".into()))));
+        let t = Action::SetSetting { key: "theme.particles".into(), value: "toggle".into() };
+        assert_eq!(to_do(&t), Some(Do::ToggleSetting("theme.particles".into())));
+    }
 }

@@ -55,10 +55,10 @@ impl GameProcess {
     }
 
     fn reap(&mut self) {
-        if self.exit.is_none() {
-            if let Ok(Some(st)) = self.child.try_wait() {
-                self.exit = Some(st.code().unwrap_or(-1));
-            }
+        if self.exit.is_none()
+            && let Ok(Some(st)) = self.child.try_wait()
+        {
+            self.exit = Some(st.code().unwrap_or(-1));
         }
     }
 
@@ -92,7 +92,11 @@ impl GameProcess {
             let _ = child.kill();
             return Err(e);
         }
-        Ok(Self { child, exit: None, job })
+        Ok(Self {
+            child,
+            exit: None,
+            job,
+        })
     }
 
     fn tree_alive(&mut self) -> bool {
@@ -129,7 +133,11 @@ impl GameProcess {
             return Ok(true);
         }
         let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ESRCH) { Ok(false) } else { Err(e) }
+        if e.raw_os_error() == Some(libc::ESRCH) {
+            Ok(false)
+        } else {
+            Err(e)
+        }
     }
 
     fn tree_alive(&mut self) -> bool {
@@ -158,8 +166,8 @@ mod win {
         Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM},
         System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-            QueryInformationJobObject, TerminateJobObject,
+            JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation,
+            JobObjectBasicProcessIdList, QueryInformationJobObject, TerminateJobObject,
         },
         UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
     };
@@ -172,7 +180,11 @@ mod win {
     impl Job {
         pub fn new() -> io::Result<Self> {
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-            if h.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(h)) }
+            if h.is_null() {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self(h))
+            }
         }
 
         pub fn assign(&self, child: &Child) -> io::Result<()> {
@@ -184,7 +196,11 @@ mod win {
         }
 
         pub fn terminate(&self) -> io::Result<()> {
-            if unsafe { TerminateJobObject(self.0, 1) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+            if unsafe { TerminateJobObject(self.0, 1) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
         }
 
         pub fn active_processes(&self) -> Option<u32> {
@@ -234,12 +250,17 @@ mod win {
                 let ctx = unsafe { &mut *(lparam as *mut Ctx) };
                 let mut pid = 0u32;
                 unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-                if ctx.pids.contains(&pid) && unsafe { PostMessageW(hwnd, WM_CLOSE, 0 as WPARAM, 0) } != 0 {
+                if ctx.pids.contains(&pid)
+                    && unsafe { PostMessageW(hwnd, WM_CLOSE, 0 as WPARAM, 0) } != 0
+                {
                     ctx.posted += 1;
                 }
                 1
             }
-            let mut ctx = Ctx { pids: self.pids(), posted: 0 };
+            let mut ctx = Ctx {
+                pids: self.pids(),
+                posted: 0,
+            };
             if ctx.pids.is_empty() {
                 return 0;
             }
@@ -264,7 +285,11 @@ mod tests {
         let (p, a) = ("ping", vec!["-n", "60", "127.0.0.1"]);
         #[cfg(unix)]
         let (p, a) = ("sleep", vec!["60"]);
-        SpawnSpec { program: p.into(), args: a.into_iter().map(String::from).collect(), ..Default::default() }
+        SpawnSpec {
+            program: p.into(),
+            args: a.into_iter().map(String::from).collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -273,7 +298,11 @@ mod tests {
         let (p, a) = ("cmd", vec!["/c", "exit 3"]);
         #[cfg(unix)]
         let (p, a) = ("sh", vec!["-c", "exit 3"]);
-        let spec = SpawnSpec { program: p.into(), args: a.into_iter().map(String::from).collect(), ..Default::default() };
+        let spec = SpawnSpec {
+            program: p.into(),
+            args: a.into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
         let mut g = spawn_game(&spec).unwrap();
         assert_eq!(g.wait_timeout(Duration::from_secs(10)).unwrap(), Some(3));
         assert!(!g.is_running());

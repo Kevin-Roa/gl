@@ -34,7 +34,12 @@ pub struct DirectSource {
 }
 
 impl DirectSource {
-    pub fn new(client_id: impl Into<String>, secret: impl Into<String>, sgdb_key: impl Into<String>, http: Arc<dyn Http>) -> Self {
+    pub fn new(
+        client_id: impl Into<String>,
+        secret: impl Into<String>,
+        sgdb_key: impl Into<String>,
+        http: Arc<dyn Http>,
+    ) -> Self {
         Self {
             client_id: client_id.into(),
             secret: secret.into(),
@@ -61,10 +66,8 @@ impl DirectSource {
 
     fn token(&self, force_refresh: bool) -> Result<String> {
         let mut guard = self.token.lock().unwrap();
-        if !force_refresh {
-            if let Some(t) = guard.as_ref().filter(|t| t.expires > Instant::now()) {
-                return Ok(t.value.clone());
-            }
+        if !force_refresh && let Some(t) = guard.as_ref().filter(|t| t.expires > Instant::now()) {
+            return Ok(t.value.clone());
         }
         let url = format!(
             "{TOKEN_URL}?client_id={}&client_secret={}&grant_type=client_credentials",
@@ -73,12 +76,20 @@ impl DirectSource {
         );
         let resp = self.http.send(&HttpRequest::post(url, Vec::new()))?;
         let body = match resp.status {
-            400 | 401 | 403 => return Err(Error::Auth("twitch rejected the client id/secret".into())),
+            400 | 401 | 403 => {
+                return Err(Error::Auth("twitch rejected the client id/secret".into()));
+            }
             _ => resp.check("twitch token")?.json()?,
         };
-        let value = body["access_token"].as_str().ok_or_else(|| Error::Other("twitch: no access_token".into()))?.to_string();
+        let value = body["access_token"]
+            .as_str()
+            .ok_or_else(|| Error::Other("twitch: no access_token".into()))?
+            .to_string();
         let life = Duration::from_secs(body["expires_in"].as_u64().unwrap_or(3600));
-        *guard = Some(Token { value: value.clone(), expires: Instant::now() + life.saturating_sub(TOKEN_MARGIN) });
+        *guard = Some(Token {
+            value: value.clone(),
+            expires: Instant::now() + life.saturating_sub(TOKEN_MARGIN),
+        });
         Ok(value)
     }
 
@@ -100,7 +111,8 @@ impl DirectSource {
     }
 
     fn sgdb_get(&self, path: &str) -> Result<Value> {
-        let req = HttpRequest::get(format!("{SGDB_URL}/{path}")).header("Authorization", format!("Bearer {}", self.sgdb_key));
+        let req = HttpRequest::get(format!("{SGDB_URL}/{path}"))
+            .header("Authorization", format!("Bearer {}", self.sgdb_key));
         self.http.send(&req)?.check("steamgriddb")?.json()
     }
 
@@ -117,7 +129,10 @@ impl DirectSource {
             }
         }
         match self.sgdb_get(&format!("search/autocomplete/{}", encode(name))) {
-            Ok(v) => Ok(v["data"].as_array().and_then(|a| a.first()).and_then(|g| g["id"].as_u64())),
+            Ok(v) => Ok(v["data"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|g| g["id"].as_u64())),
             Err(Error::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
         }
@@ -166,11 +181,16 @@ impl MetadataSource for DirectSource {
             .flatten()
             .find(|e| e["external_game_source"].as_u64() == Some(u64::from(igdb::STEAM_SOURCE)))
             .and_then(|e| e["uid"].as_str());
-        let mut art = ArtOptions { screenshots, ..Default::default() };
+        let mut art = ArtOptions {
+            screenshots,
+            ..Default::default()
+        };
         if self.sgdb_key.is_empty() {
             return Ok(art);
         }
-        if let Some(gid) = self.sgdb_game_id(steam_uid, game["name"].as_str().unwrap_or_default())? {
+        if let Some(gid) =
+            self.sgdb_game_id(steam_uid, game["name"].as_str().unwrap_or_default())?
+        {
             art.heroes = self.sgdb_urls("heroes", gid)?;
             art.logos = self.sgdb_urls("logos", gid)?;
             art.grids = self.sgdb_urls("grids", gid)?;
@@ -189,8 +209,8 @@ impl MetadataSource for DirectSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::fake::FakeHttp;
     use crate::http::HttpResponse;
+    use crate::http::fake::FakeHttp;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -225,10 +245,24 @@ mod tests {
         assert!(out[1].is_none());
         s.lookup(&qs).unwrap();
         let reqs = http.requests();
-        assert_eq!(reqs.iter().filter(|r| r.url.starts_with(TOKEN_URL)).count(), 1);
-        let igdb_req = reqs.iter().find(|r| r.url.ends_with("/multiquery")).unwrap();
-        assert!(igdb_req.headers.contains(&("Client-ID".into(), "cid".into())));
-        assert!(igdb_req.headers.contains(&("Authorization".into(), "Bearer tok".into())));
+        assert_eq!(
+            reqs.iter().filter(|r| r.url.starts_with(TOKEN_URL)).count(),
+            1
+        );
+        let igdb_req = reqs
+            .iter()
+            .find(|r| r.url.ends_with("/multiquery"))
+            .unwrap();
+        assert!(
+            igdb_req
+                .headers
+                .contains(&("Client-ID".into(), "cid".into()))
+        );
+        assert!(
+            igdb_req
+                .headers
+                .contains(&("Authorization".into(), "Bearer tok".into()))
+        );
     }
 
     #[test]
@@ -251,7 +285,10 @@ mod tests {
     #[test]
     fn bad_credentials_are_auth_errors() {
         let http = FakeHttp::new(|_| Ok(HttpResponse::new(403, "{}")));
-        assert!(matches!(source(http).lookup(&[LookupQuery::new("x")]), Err(Error::Auth(_))));
+        assert!(matches!(
+            source(http).lookup(&[LookupQuery::new("x")]),
+            Err(Error::Auth(_))
+        ));
     }
 
     #[test]
@@ -261,8 +298,10 @@ mod tests {
             if u.starts_with(TOKEN_URL) {
                 ok(json!({"access_token":"tok","expires_in":5_000_000}))
             } else if u.ends_with("/games") {
-                ok(json!([{"id":5,"name":"Portal","screenshots":[{"image_id":"s1"}],
-                           "external_games":[{"uid":"400","external_game_source":1}]}]))
+                ok(
+                    json!([{"id":5,"name":"Portal","screenshots":[{"image_id":"s1"}],
+                           "external_games":[{"uid":"400","external_game_source":1}]}]),
+                )
             } else if u.ends_with("/games/steam/400") {
                 ok(json!({"data":{"id":77}}))
             } else if u.ends_with("/heroes/game/77") {
@@ -280,13 +319,23 @@ mod tests {
         assert!(art.logos.is_empty());
         assert_eq!(art.grids.len(), 2);
         assert_eq!(art.screenshots.len(), 1);
-        let sg = http.requests().into_iter().find(|r| r.url.contains("steamgriddb")).unwrap();
-        assert!(sg.headers.contains(&("Authorization".into(), "Bearer sgkey".into())));
+        let sg = http
+            .requests()
+            .into_iter()
+            .find(|r| r.url.contains("steamgriddb"))
+            .unwrap();
+        assert!(
+            sg.headers
+                .contains(&("Authorization".into(), "Bearer sgkey".into()))
+        );
     }
 
     #[test]
     fn rejects_non_https_images() {
         let s = source(FakeHttp::new(|_| ok(json!({}))));
-        assert!(matches!(s.fetch_image("http://x/y.png"), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            s.fetch_image("http://x/y.png"),
+            Err(Error::Unsupported(_))
+        ));
     }
 }

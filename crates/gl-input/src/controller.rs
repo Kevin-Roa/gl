@@ -33,7 +33,12 @@ impl Button {
     pub fn repeats(self) -> bool {
         matches!(
             self,
-            Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight | Button::LeftBumper | Button::RightBumper
+            Button::DPadUp
+                | Button::DPadDown
+                | Button::DPadLeft
+                | Button::DPadRight
+                | Button::LeftBumper
+                | Button::RightBumper
         )
     }
 }
@@ -62,7 +67,16 @@ impl GlyphSet {
         let has = |keys: &[&str]| keys.iter().any(|k| n.contains(k));
         if has(&["xbox", "xinput", "microsoft", "x-box"]) {
             GlyphSet::Xbox
-        } else if has(&["dualsense", "dualshock", "playstation", "ps3", "ps4", "ps5", "sony", "wireless controller"]) {
+        } else if has(&[
+            "dualsense",
+            "dualshock",
+            "playstation",
+            "ps3",
+            "ps4",
+            "ps5",
+            "sony",
+            "wireless controller",
+        ]) {
             GlyphSet::PlayStation
         } else if has(&["nintendo", "switch", "joy-con", "joycon", "pro controller"]) {
             GlyphSet::Nintendo
@@ -130,11 +144,22 @@ impl GlyphSet {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
-    ButtonDown { button: Button, repeat: bool },
-    ButtonUp { button: Button },
+    ButtonDown {
+        button: Button,
+        repeat: bool,
+    },
+    ButtonUp {
+        button: Button,
+    },
     /// Stick axes are post-deadzone; stick Y is positive when pushed up.
-    Axis { axis: Axis, value: f32 },
-    Connected { name: String, glyphs: GlyphSet },
+    Axis {
+        axis: Axis,
+        value: f32,
+    },
+    Connected {
+        name: String,
+        glyphs: GlyphSet,
+    },
     Disconnected,
 }
 
@@ -195,7 +220,10 @@ impl Bindings {
     }
 
     pub fn button_for(&self, action: UiAction) -> Option<Button> {
-        self.map.iter().find(|(_, a)| **a == action).map(|(b, _)| *b)
+        self.map
+            .iter()
+            .find(|(_, a)| **a == action)
+            .map(|(b, _)| *b)
     }
 
     pub fn reset(&mut self) {
@@ -238,7 +266,10 @@ pub struct KeyRepeat {
 
 impl KeyRepeat {
     pub fn new(config: RepeatConfig) -> Self {
-        Self { config, held: Vec::new() }
+        Self {
+            config,
+            held: Vec::new(),
+        }
     }
 
     pub fn press(&mut self, button: Button, now: Duration) {
@@ -289,7 +320,11 @@ impl StickDpad {
     pub fn update(&mut self, x: f32, y: f32) -> (Option<Button>, Option<Button>) {
         let mag = (x * x + y * y).sqrt();
         let dir = if x.abs() >= y.abs() {
-            if x > 0.0 { Button::DPadRight } else { Button::DPadLeft }
+            if x > 0.0 {
+                Button::DPadRight
+            } else {
+                Button::DPadLeft
+            }
         } else if y > 0.0 {
             Button::DPadUp
         } else {
@@ -346,10 +381,19 @@ impl InputProcessor {
         self.repeat.config = config;
     }
 
-    pub fn button(&mut self, button: Button, pressed: bool, now: Duration, out: &mut Vec<InputEvent>) {
+    pub fn button(
+        &mut self,
+        button: Button,
+        pressed: bool,
+        now: Duration,
+        out: &mut Vec<InputEvent>,
+    ) {
         if pressed {
             self.repeat.press(button, now);
-            out.push(InputEvent::ButtonDown { button, repeat: false });
+            out.push(InputEvent::ButtonDown {
+                button,
+                repeat: false,
+            });
         } else {
             self.repeat.release(button);
             out.push(InputEvent::ButtonUp { button });
@@ -363,13 +407,24 @@ impl InputProcessor {
             Axis::RightStickX => (false, true),
             Axis::RightStickY => (false, false),
             Axis::LeftTrigger | Axis::RightTrigger => {
-                out.push(InputEvent::Axis { axis, value: raw.clamp(0.0, 1.0) });
+                out.push(InputEvent::Axis {
+                    axis,
+                    value: raw.clamp(0.0, 1.0),
+                });
                 return;
             }
         };
-        let st = if is_left { &mut self.left } else { &mut self.right };
+        let st = if is_left {
+            &mut self.left
+        } else {
+            &mut self.right
+        };
         let before = *st;
-        if is_x { st.0 = raw } else { st.1 = raw }
+        if is_x {
+            st.0 = raw
+        } else {
+            st.1 = raw
+        }
         let (x, y) = radial_deadzone(st.0, st.1, self.deadzone);
         let (bx, by) = radial_deadzone(before.0, before.1, self.deadzone);
         let (ax, ay) = if is_left {
@@ -396,7 +451,10 @@ impl InputProcessor {
 
     pub fn tick(&mut self, now: Duration, out: &mut Vec<InputEvent>) {
         for button in self.repeat.tick(now) {
-            out.push(InputEvent::ButtonDown { button, repeat: true });
+            out.push(InputEvent::ButtonDown {
+                button,
+                repeat: true,
+            });
         }
     }
 
@@ -495,11 +553,18 @@ impl GamepadPoller {
                     let name = self.gilrs.gamepad(ev.id).name().to_string();
                     self.glyphs = GlyphSet::detect(&name);
                     self.active = Some(ev.id);
-                    out.push(InputEvent::Connected { name, glyphs: self.glyphs });
+                    out.push(InputEvent::Connected {
+                        name,
+                        glyphs: self.glyphs,
+                    });
                 }
                 EventType::Disconnected => {
                     if self.active == Some(ev.id) {
-                        self.active = self.gilrs.gamepads().find(|(id, g)| *id != ev.id && g.is_connected()).map(|(id, _)| id);
+                        self.active = self
+                            .gilrs
+                            .gamepads()
+                            .find(|(id, g)| *id != ev.id && g.is_connected())
+                            .map(|(id, _)| id);
                         self.processor.reset();
                         out.push(InputEvent::Disconnected);
                     }
@@ -547,14 +612,31 @@ impl Rumble for GamepadPoller {
         let id = self.active.ok_or(InputError::NoGamepad)?;
         let mag = |v: f32| (v.clamp(0.0, 1.0) * u16::MAX as f32) as u16;
         let play_for = Ticks::from_ms(duration.as_millis().min(u32::MAX as u128) as u32);
-        let replay = Replay { play_for, ..Default::default() };
+        let replay = Replay {
+            play_for,
+            ..Default::default()
+        };
         let effect = EffectBuilder::new()
-            .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: mag(strong) }, scheduling: replay, ..Default::default() })
-            .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: mag(weak) }, scheduling: replay, ..Default::default() })
+            .add_effect(BaseEffect {
+                kind: BaseEffectType::Strong {
+                    magnitude: mag(strong),
+                },
+                scheduling: replay,
+                ..Default::default()
+            })
+            .add_effect(BaseEffect {
+                kind: BaseEffectType::Weak {
+                    magnitude: mag(weak),
+                },
+                scheduling: replay,
+                ..Default::default()
+            })
             .gamepads(&[id])
             .finish(&mut self.gilrs)
             .map_err(|e| InputError::Rumble(e.to_string()))?;
-        effect.play().map_err(|e| InputError::Rumble(e.to_string()))?;
+        effect
+            .play()
+            .map_err(|e| InputError::Rumble(e.to_string()))?;
         self.effect = Some(effect);
         Ok(())
     }
@@ -596,9 +678,15 @@ mod tests {
     fn glyph_detection() {
         assert_eq!(GlyphSet::detect("Xbox Wireless Controller"), GlyphSet::Xbox);
         assert_eq!(GlyphSet::detect("Microsoft X-Box 360 pad"), GlyphSet::Xbox);
-        assert_eq!(GlyphSet::detect("DualSense Wireless Controller"), GlyphSet::PlayStation);
+        assert_eq!(
+            GlyphSet::detect("DualSense Wireless Controller"),
+            GlyphSet::PlayStation
+        );
         assert_eq!(GlyphSet::detect("PS4 Controller"), GlyphSet::PlayStation);
-        assert_eq!(GlyphSet::detect("Nintendo Switch Pro Controller"), GlyphSet::Nintendo);
+        assert_eq!(
+            GlyphSet::detect("Nintendo Switch Pro Controller"),
+            GlyphSet::Nintendo
+        );
         assert_eq!(GlyphSet::detect("Logitech F310"), GlyphSet::Generic);
         assert_eq!(GlyphSet::PlayStation.label(Button::South), "Cross");
         assert_eq!(GlyphSet::Nintendo.label(Button::South), "B");
@@ -638,7 +726,10 @@ mod tests {
 
     #[test]
     fn key_repeat_timing() {
-        let mut r = KeyRepeat::new(RepeatConfig { initial_delay: ms(400), interval: ms(100) });
+        let mut r = KeyRepeat::new(RepeatConfig {
+            initial_delay: ms(400),
+            interval: ms(100),
+        });
         r.press(Button::DPadDown, ms(1000));
         assert!(r.tick(ms(1399)).is_empty());
         assert_eq!(r.tick(ms(1400)), vec![Button::DPadDown]);
@@ -667,13 +758,22 @@ mod tests {
         assert_eq!(s.update(0.3, 0.0), (None, None));
         assert_eq!(s.update(0.9, 0.1), (None, Some(Button::DPadRight)));
         assert_eq!(s.update(0.5, 0.0), (None, None));
-        assert_eq!(s.update(0.0, 0.9), (Some(Button::DPadRight), Some(Button::DPadUp)));
+        assert_eq!(
+            s.update(0.0, 0.9),
+            (Some(Button::DPadRight), Some(Button::DPadUp))
+        );
         assert_eq!(s.update(0.1, 0.1), (Some(Button::DPadUp), None));
     }
 
     #[test]
     fn processor_emits_events_and_repeats() {
-        let mut p = InputProcessor::new(0.2, RepeatConfig { initial_delay: ms(300), interval: ms(50) });
+        let mut p = InputProcessor::new(
+            0.2,
+            RepeatConfig {
+                initial_delay: ms(300),
+                interval: ms(50),
+            },
+        );
         let mut out = Vec::new();
         p.button(Button::DPadRight, true, ms(0), &mut out);
         p.tick(ms(299), &mut out);
@@ -683,9 +783,17 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                InputEvent::ButtonDown { button: Button::DPadRight, repeat: false },
-                InputEvent::ButtonDown { button: Button::DPadRight, repeat: true },
-                InputEvent::ButtonUp { button: Button::DPadRight },
+                InputEvent::ButtonDown {
+                    button: Button::DPadRight,
+                    repeat: false
+                },
+                InputEvent::ButtonDown {
+                    button: Button::DPadRight,
+                    repeat: true
+                },
+                InputEvent::ButtonUp {
+                    button: Button::DPadRight
+                },
             ]
         );
     }
@@ -697,14 +805,28 @@ mod tests {
         p.axis(Axis::LeftStickX, 0.1, ms(0), &mut out);
         assert!(out.is_empty());
         p.axis(Axis::LeftStickX, 1.0, ms(10), &mut out);
-        assert!(out.contains(&InputEvent::Axis { axis: Axis::LeftStickX, value: 1.0 }));
-        assert!(out.contains(&InputEvent::ButtonDown { button: Button::DPadRight, repeat: false }));
+        assert!(out.contains(&InputEvent::Axis {
+            axis: Axis::LeftStickX,
+            value: 1.0
+        }));
+        assert!(out.contains(&InputEvent::ButtonDown {
+            button: Button::DPadRight,
+            repeat: false
+        }));
         out.clear();
         p.axis(Axis::LeftStickX, 0.0, ms(20), &mut out);
-        assert!(out.contains(&InputEvent::ButtonUp { button: Button::DPadRight }));
+        assert!(out.contains(&InputEvent::ButtonUp {
+            button: Button::DPadRight
+        }));
         out.clear();
         p.axis(Axis::LeftTrigger, 1.5, ms(30), &mut out);
-        assert_eq!(out, vec![InputEvent::Axis { axis: Axis::LeftTrigger, value: 1.0 }]);
+        assert_eq!(
+            out,
+            vec![InputEvent::Axis {
+                axis: Axis::LeftTrigger,
+                value: 1.0
+            }]
+        );
     }
 
     #[test]

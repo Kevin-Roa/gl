@@ -72,12 +72,19 @@ pub fn match_key(title: &str) -> String {
         .filter(|(i, t)| !(*i == 0 && *t == "the") && *t != "and" && !t.is_empty())
         .map(|(_, t)| roman(t).unwrap_or(t))
         .collect();
-    if toks.is_empty() { normalize_title(title) } else { toks.join(" ") }
+    if toks.is_empty() {
+        normalize_title(title)
+    } else {
+        toks.join(" ")
+    }
 }
 
 /// Digit tokens of a key (sequel numbers); keys with different sets are different games.
 pub fn number_tokens(key: &str) -> Vec<&str> {
-    let mut v: Vec<&str> = key.split(' ').filter(|t| t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty()).collect();
+    let mut v: Vec<&str> = key
+        .split(' ')
+        .filter(|t| t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty())
+        .collect();
     v.sort_unstable();
     v
 }
@@ -88,7 +95,10 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(match_key("The Witcher 3: Wild Hunt - Game of the Year Edition"), "witcher 3 wild hunt");
+        assert_eq!(
+            match_key("The Witcher 3: Wild Hunt - Game of the Year Edition"),
+            "witcher 3 wild hunt"
+        );
         assert_eq!(match_key("DOOM Eternal Standard Edition"), "doom eternal");
         assert_eq!(match_key("Half-Life II"), match_key("Half-Life 2"));
         assert_eq!(match_key("Ratchet & Clank"), match_key("Ratchet and Clank"));

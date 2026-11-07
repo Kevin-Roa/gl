@@ -3,17 +3,19 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use gl_art::Mask;
 use gl_core::{GameId, Profile, ProfileId};
+use gl_input::{commands::UsageStats, focus::NodeId};
+use gl_platform::{PowerSource, PowerState, SystemPower};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, KeyDownEvent, ParentElement, Render, SharedString, Styled,
+    KeyBinding, KeyDownEvent, MouseMoveEvent, ParentElement, Render, SharedString, Styled,
     Window, actions, div, px,
 };
 use gpui_base::slider::SliderState;
@@ -21,16 +23,19 @@ use serde_json::Value;
 
 use crate::{
     art::{ArtStyle, HeroArt, ImageCache, hero_canvas},
-    backend::{Backend, GameDetail, GameFilter, GameRow, SortKey, now_unix},
+    artstore::ArtStore,
+    backend::{ArtKind, Backend, GameDetail, GameFilter, GameRow, SortKey, now_unix},
     components::{BtnKind, InputOutcome, InputState, button},
-    palette::PaletteState,
+    focus::{FocusFrame, SharedFrame},
+    pad::PadState,
+    palette::{PaletteIndex, PaletteState},
     schema::Section,
     style::{FONT_MONO, FONT_UI, Prefs, Theme, ease, lerp_hue, rgb_hsla, transparent},
 };
 
 actions!(
     gl,
-    [OpenPalette, GoHome, GoLibrary, GoProfile, GoSettings, GoBack, FocusSearch, ToggleStats, ClosePalette]
+    [OpenPalette, GoHome, GoLibrary, GoProfile, GoSettings, GoBack, FocusSearch, ToggleStats, ClosePalette, ToggleFullscreen]
 );
 
 pub const CONTEXT: &str = "GlApp";
@@ -47,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-left", GoBack, Some(CONTEXT)),
         KeyBinding::new("ctrl-f", FocusSearch, Some(CONTEXT)),
         KeyBinding::new("f3", ToggleStats, Some(CONTEXT)),
+        KeyBinding::new("f11", ToggleFullscreen, Some(CONTEXT)),
     ]);
 }
 
@@ -124,6 +130,7 @@ pub struct SettingsState {
     pub new_folder: InputState,
     pub new_profile: InputState,
     pub update_msg: Option<String>,
+    pub scroll: gpui::ScrollHandle,
 }
 
 pub struct PickerState {
@@ -131,6 +138,58 @@ pub struct PickerState {
     pub pin: InputState,
     pub pin_for: Option<ProfileId>,
     pub error: Option<String>,
+}
+
+/// Everything fetched off-thread when a profile unlocks.
+pub struct UnlockData {
+    pub profile: Option<Profile>,
+    pub settings: BTreeMap<String, Value>,
+    pub recent: Vec<GameRow>,
+    pub rows: Vec<GameRow>,
+    pub filter: GameFilter,
+}
+
+enum WriteMsg {
+    Set(String, Value),
+    Flush(mpsc::Sender<()>),
+}
+
+/// Ordered, coalescing settings writer so slider drags never block the UI thread.
+fn spawn_writer(backend: Arc<dyn Backend>) -> mpsc::Sender<WriteMsg> {
+    let (tx, rx) = mpsc::channel::<WriteMsg>();
+    let _ = std::thread::Builder::new().name("gl-settings-writer".into()).spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut batch: BTreeMap<String, Value> = BTreeMap::new();
+            let mut acks = Vec::new();
+            let take = |m: WriteMsg, batch: &mut BTreeMap<String, Value>, acks: &mut Vec<mpsc::Sender<()>>| match m {
+                WriteMsg::Set(k, v) => {
+                    batch.insert(k, v);
+                }
+                WriteMsg::Flush(a) => acks.push(a),
+            };
+            take(first, &mut batch, &mut acks);
+            while let Ok(m) = rx.try_recv() {
+                take(m, &mut batch, &mut acks);
+            }
+            for (k, v) in batch {
+                if let Err(e) = backend.setting_set(&k, v) {
+                    eprintln!("gl: saving setting {k} failed: {e}");
+                }
+            }
+            for a in acks {
+                let _ = a.send(());
+            }
+        }
+    });
+    tx
+}
+
+/// Library filter and view implied by stored settings (used when a profile unlocks).
+pub fn filter_from_settings(settings: &BTreeMap<String, Value>, mut base: GameFilter) -> (GameFilter, ViewMode) {
+    let p = Prefs::new(settings.clone());
+    base.sort = SortKey::from_str(&p.string("library.sort"));
+    base.include_hidden = p.bool("library.show_hidden");
+    (base, ViewMode::from_str(&p.string("library.view")))
 }
 
 pub struct GameState {
@@ -165,13 +224,41 @@ pub struct AppRoot {
     pub recent: Vec<GameRow>,
     pub home_sel: usize,
     pub home_scroll: gpui::ScrollHandle,
+    pub home_recent_scroll: gpui::ScrollHandle,
+    pub home_ready_scroll: gpui::ScrollHandle,
+    pub profile_scroll: gpui::ScrollHandle,
     pub detail: Option<GameDetail>,
     pub lib: LibState,
     pub settings: SettingsState,
     pub picker: PickerState,
     pub game: GameState,
     pub palette: Option<PaletteState>,
-    pub palette_usage: HashMap<String, (u32, i64)>,
+    pub pal_index: Option<((u64, bool, u64), PaletteIndex)>,
+    pub pal_usage: UsageStats,
+    /// Bumps whenever library data is reloaded (invalidates the palette's game index).
+    pub lib_rev: u64,
+
+    // Focus and controller.
+    pub fx: SharedFrame,
+    pub fx_restore: HashMap<u8, NodeId>,
+    pub pad: PadState,
+    pub rumble_enabled: bool,
+
+    // Art and background state.
+    pub art: Rc<RefCell<ArtStore>>,
+    writer: mpsc::Sender<WriteMsg>,
+    pub last_change: u64,
+    pub last_poll: Instant,
+    pub sync_status: Option<String>,
+    pub syncing: bool,
+    pub power: PowerState,
+    pub last_power: Option<Instant>,
+    pub unlocking: Option<ProfileId>,
+    pub launching: Option<GameId>,
+    pub stopping: bool,
+    pub pending_page: Option<String>,
+    pub fs_requested: Option<bool>,
+    pub started: Instant,
 
     pub toast: Option<(String, Instant)>,
     pub session_started: Option<Instant>,
@@ -198,12 +285,37 @@ impl AppRoot {
         let prefs_gen = cx.global::<Prefs>().generation;
         let focus = cx.focus_handle();
         let mk = |cx: &mut Context<Self>| InputState::new(cx.focus_handle());
+        let fx: SharedFrame = Rc::new(RefCell::new(FocusFrame::default()));
+        crate::focus::install(fx.clone());
+        let writer = spawn_writer(backend.clone());
+        let last_change = backend.change_counter();
         let hero = Rc::new(RefCell::new(HeroArt::new("gl", 190.0, 0.5)));
         let mut prev = HeroArt::new("preview", 190.0, 0.5);
         prev.fixed_time = None;
         let profiles = backend.list_profiles();
         let single = profiles.len() == 1;
         let mut this = AppRoot {
+            pal_index: None,
+            pal_usage: UsageStats::default(),
+            lib_rev: 0,
+            fx,
+            fx_restore: HashMap::new(),
+            pad: PadState::new(),
+            rumble_enabled: true,
+            art: Rc::new(RefCell::new(ArtStore::default())),
+            writer,
+            last_change,
+            last_poll: Instant::now(),
+            sync_status: None,
+            syncing: false,
+            power: PowerState::default(),
+            last_power: None,
+            unlocking: None,
+            launching: None,
+            stopping: false,
+            pending_page: None,
+            fs_requested: None,
+            started: Instant::now(),
             backend,
             focus,
             route: Route::Profiles,
@@ -226,6 +338,9 @@ impl AppRoot {
             recent: vec![],
             home_sel: 0,
             home_scroll: gpui::ScrollHandle::new(),
+            home_recent_scroll: gpui::ScrollHandle::new(),
+            home_ready_scroll: gpui::ScrollHandle::new(),
+            profile_scroll: gpui::ScrollHandle::new(),
             detail: None,
             lib: LibState {
                 view: ViewMode::Grid,
@@ -246,11 +361,11 @@ impl AppRoot {
                 new_folder: mk(cx),
                 new_profile: mk(cx),
                 update_msg: None,
+                scroll: gpui::ScrollHandle::new(),
             },
             picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.masked = true; i }, pin_for: None, error: None },
             game: GameState { args: mk(cx), scroll: gpui::ScrollHandle::new() },
             palette: None,
-            palette_usage: HashMap::new(),
             toast: None,
             session_started: None,
             show_stats: cfg!(debug_assertions),
@@ -258,9 +373,10 @@ impl AppRoot {
             window_active: true,
         };
         if single {
-            let _ = this.unlock(&profiles[0].id.clone(), None, cx);
+            this.begin_unlock(&profiles[0].id.clone(), None, window, cx);
         }
         this.start_ticker(window, cx);
+        this.start_pad_task(window, cx);
         window.focus(&this.focus, cx);
         this
     }
@@ -276,10 +392,61 @@ impl AppRoot {
         cx.global::<Prefs>()
     }
 
+    /// Apply a setting immediately and persist it off the UI thread.
     pub fn set_pref(&mut self, key: &str, v: Value, cx: &mut Context<Self>) {
         cx.global_mut::<Prefs>().set(key, v.clone());
-        let _ = self.backend.setting_set(key, v);
+        let _ = self.writer.send(WriteMsg::Set(key.to_string(), v));
         cx.notify();
+    }
+
+    /// Persist a value that does not affect appearance (usage history, bindings).
+    pub fn persist_setting(&mut self, key: &str, v: Value, cx: &mut Context<Self>) {
+        cx.global_mut::<Prefs>().set_raw(key, v.clone());
+        let _ = self.writer.send(WriteMsg::Set(key.to_string(), v));
+    }
+
+    /// Wait (briefly) for queued settings writes, e.g. before the profile changes.
+    pub fn flush_writes(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.writer.send(WriteMsg::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    /// Run slow backend work on the background executor, then finish on the UI thread.
+    pub fn run_bg<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work(backend) }).await;
+            let _ = this.update_in(cx, |this, window, cx| done(this, out, window, cx));
+        })
+        .detach();
+    }
+
+    /// Like [`run_bg`](Self::run_bg) for callers without a window.
+    pub fn run_bg_nowin<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work(backend) }).await;
+            let _ = this.update(cx, |this, cx| done(this, out, cx));
+        })
+        .detach();
+    }
+
+    /// Something slow is running in the background (drives the dithered progress bars).
+    pub fn busy(&self) -> bool {
+        self.unlocking.is_some() || self.launching.is_some() || self.stopping || self.syncing || self.sync_status.is_some()
     }
 
     pub fn toggle_pref(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -303,33 +470,85 @@ impl AppRoot {
         }
     }
 
-    pub fn unlock(&mut self, id: &ProfileId, pin: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
-        match self.backend.unlock_profile(id, pin) {
-            Ok(()) => {
-                self.profile = self.backend.active_profile();
-                let stored = self.backend.settings_all();
-                cx.set_global(Prefs::new(stored));
+    /// Unlock a profile without blocking the UI: the PIN check, settings and first library
+    /// page are fetched on the background executor.
+    pub fn begin_unlock(&mut self, id: &ProfileId, pin: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlocking.is_some() {
+            return;
+        }
+        self.flush_writes();
+        self.unlocking = Some(id.clone());
+        self.picker.error = None;
+        let id2 = id.clone();
+        let base = self.lib.filter.clone();
+        self.run_bg(
+            window,
+            cx,
+            move |b| -> Result<UnlockData, String> {
+                b.unlock_profile(&id2, pin.as_deref()).map_err(|e| e.to_string())?;
+                let settings = b.settings_all();
+                let (filter, _) = filter_from_settings(&settings, base);
+                Ok(UnlockData { profile: b.active_profile(), recent: b.recent(10), rows: b.list_games(&filter), filter, settings })
+            },
+            |this, res, window, cx| this.finish_unlock(res, window, cx),
+        );
+        cx.notify();
+    }
+
+    fn finish_unlock(&mut self, res: Result<UnlockData, String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.unlocking = None;
+        match res {
+            Ok(d) => {
+                self.profile = d.profile;
+                let auto = cx.global::<Prefs>().power_auto();
+                cx.set_global(Prefs::new(d.settings.clone()));
+                cx.global_mut::<Prefs>().set_power_auto(auto);
+                self.pal_usage = d.settings.get(crate::palette::USAGE_KEY).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.pal_index = None;
+                self.pad.bindings = d.settings.get(crate::pad::BINDINGS_KEY).map(crate::pad::bindings_from_json).unwrap_or_default();
                 self.picker.pin.clear();
                 self.picker.pin_for = None;
                 self.picker.error = None;
-                self.refresh_all(cx);
+                self.recent = d.recent;
+                if self.selected.is_none() {
+                    self.selected = self.default_row();
+                }
+                let (_, view) = filter_from_settings(&d.settings, GameFilter::default());
+                self.lib.view = view;
+                self.lib.filter = d.filter;
+                self.lib.rows = d.rows;
+                self.lib.sel = self.lib.sel.min(self.lib.rows.len().saturating_sub(1));
+                self.lib_rev += 1;
                 let start = self.prefs(cx).string("general.start_page");
-                let d = self.prefs(cx);
-                self.lib.view = ViewMode::from_str(&d.string("library.view"));
-                self.lib.filter.sort = SortKey::from_str(&d.string("library.sort"));
-                self.lib.filter.include_hidden = d.bool("library.show_hidden");
-                self.refresh_library();
                 let target = if start == "library" { Route::Library } else { Route::Home };
                 self.history.clear();
+                self.fx_restore.clear();
                 self.go(target, cx);
-                Ok(())
+                window.focus(&self.focus, cx);
+                if let Some(page) = self.pending_page.take() {
+                    self.apply_debug_page(&page, window, cx);
+                }
+                if self.prefs(cx).bool("stores.auto_sync") {
+                    self.start_sync(cx);
+                }
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                self.picker.error = Some(e);
+                self.picker.pin.clear();
+                if self.picker.pin_for.is_some() {
+                    window.focus(&self.picker.pin.focus, cx);
+                }
+                self.fx.borrow_mut().focused = None;
+            }
         }
+        cx.notify();
     }
 
     pub fn lock(&mut self, cx: &mut Context<Self>) {
+        self.flush_writes();
         self.backend.lock_profile();
+        self.pal_index = None;
+        self.fx.borrow_mut().focused = None;
         self.profile = None;
         self.history.clear();
         self.picker.pin_for = None;
@@ -349,6 +568,7 @@ impl AppRoot {
     }
 
     pub fn refresh_library(&mut self) {
+        self.lib_rev += 1;
         self.lib.rows = self.backend.list_games(&self.lib.filter);
         if self.lib.sel >= self.lib.rows.len() {
             self.lib.sel = self.lib.rows.len().saturating_sub(1);
@@ -362,6 +582,12 @@ impl AppRoot {
             return;
         }
         let motion = cx.global::<Prefs>().d.motion;
+        {
+            let mut f = self.fx.borrow_mut();
+            if let Some(cur) = f.focused.take() {
+                self.fx_restore.insert(crate::focus::page_id(&self.route), cur);
+            }
+        }
         self.hero_from = self.hero_h_now;
         self.route_started = Instant::now();
         self.transition_ms = if motion { 220.0 } else { 0.0 };
@@ -414,32 +640,152 @@ impl AppRoot {
     }
 
     pub fn play(&mut self, id: &GameId, window: &mut Window, cx: &mut Context<Self>) {
-        match self.backend.launch(id, None) {
-            Ok(()) => {
-                self.session_started = Some(Instant::now());
-                self.hero.borrow_mut().burst_at(0.16, 0.78, 220);
-                let title = self.detail.as_ref().filter(|d| &d.game.id == id).map(|d| d.game.title.clone()).or_else(|| self.selected.as_ref().map(|r| r.title.clone())).unwrap_or_default();
-                self.toast(format!("Launched {title}"), cx);
-                match self.prefs(cx).string("general.on_play").as_str() {
-                    "minimize" => window.minimize_window(),
-                    "close" => cx.quit(),
-                    _ => {}
-                }
-            }
-            Err(e) => self.toast(format!("Cannot launch: {e}"), cx),
+        if self.launching.is_some() {
+            return;
         }
+        self.launching = Some(id.clone());
+        let gid = id.clone();
+        let gid2 = id.clone();
+        self.run_bg(
+            window,
+            cx,
+            move |b| b.launch(&gid, None).map_err(|e| e.to_string()),
+            move |this, res, window, cx| {
+                this.launching = None;
+                match res {
+                    Ok(()) => {
+                        this.session_started = Some(Instant::now());
+                        this.hero.borrow_mut().burst_at(0.16, 0.78, 220);
+                        let title = this
+                            .detail
+                            .as_ref()
+                            .filter(|d| d.game.id == gid2)
+                            .map(|d| d.game.title.clone())
+                            .or_else(|| this.selected.as_ref().filter(|r| r.id == gid2).map(|r| r.title.clone()))
+                            .unwrap_or_default();
+                        this.toast(format!("Launched {title}"), cx);
+                        match this.prefs(cx).string("general.on_play").as_str() {
+                            "minimize" => window.minimize_window(),
+                            "close" => cx.quit(),
+                            _ => {}
+                        }
+                    }
+                    Err(e) => this.toast(format!("Cannot launch: {e}"), cx),
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
     pub fn stop(&mut self, id: &GameId, cx: &mut Context<Self>) {
-        let _ = self.backend.stop(id);
-        self.session_started = None;
-        self.recent = self.backend.recent(10);
-        if matches!(self.route, Route::Game(_)) {
-            self.detail = self.backend.game_detail(id);
+        if self.stopping {
+            return;
         }
+        self.stopping = true;
+        let gid = id.clone();
+        let gid2 = id.clone();
+        self.run_bg_nowin(
+            cx,
+            move |b| {
+                let _ = b.stop(&gid);
+            },
+            move |this, _, cx| {
+                this.stopping = false;
+                this.session_started = None;
+                this.recent = this.backend.recent(10);
+                if matches!(this.route, Route::Game(_)) {
+                    this.detail = this.backend.game_detail(&gid2);
+                }
+                this.refresh_library();
+                this.toast("Game stopped", cx);
+            },
+        );
+        cx.notify();
+    }
+
+    /// Start a library sync in the background.
+    pub fn start_sync(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        self.syncing = true;
+        self.run_bg_nowin(
+            cx,
+            |b| b.sync(),
+            |this, _, cx| {
+                this.syncing = false;
+                this.poll_backend(cx);
+                cx.notify();
+            },
+        );
+        self.toast("Syncing library...", cx);
+    }
+
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.run_bg_nowin(
+            cx,
+            |b| b.check_updates().map_err(|e| e.to_string()),
+            |this, res, cx| {
+                let msg = res.unwrap_or_else(|e| e);
+                this.settings.update_msg = Some(msg.clone());
+                this.toast(msg, cx);
+            },
+        );
+    }
+
+    /// Cheap backend poll (~500 ms): data changes and sync status.
+    pub fn poll_backend(&mut self, cx: &mut Context<Self>) {
+        let c = self.backend.change_counter();
+        if c != self.last_change {
+            self.last_change = c;
+            self.on_data_changed(cx);
+        }
+        let st = self.backend.sync_status();
+        if st != self.sync_status {
+            self.sync_status = st;
+            cx.notify();
+        }
+    }
+
+    /// Library data moved in the background: refresh lists, details and art.
+    pub fn on_data_changed(&mut self, cx: &mut Context<Self>) {
+        self.art.borrow_mut().invalidate();
+        if self.profile.is_none() {
+            return;
+        }
+        self.recent = self.backend.recent(10);
         self.refresh_library();
-        self.toast("Game stopped", cx);
+        self.home_detail = None;
+        self.lib.detail_cache = None;
+        if let Route::Game(id) = self.route.clone() {
+            self.detail = self.backend.game_detail(&id);
+        }
+        cx.notify();
+    }
+
+    /// Art for a game, loaded off-thread. `None` until it arrives or when none exists.
+    pub fn art_for(&self, id: &GameId, kind: ArtKind) -> Option<Arc<crate::backend::ArtImage>> {
+        self.art.borrow_mut().get(id, kind)
+    }
+
+    fn flush_art_requests(&mut self, cx: &mut Context<Self>) {
+        let reqs = self.art.borrow_mut().take_requests();
+        if reqs.is_empty() {
+            return;
+        }
+        self.run_bg_nowin(
+            cx,
+            move |b| reqs.into_iter().map(|(id, kind)| {
+                let img = b.art_image(&id, kind);
+                ((id, kind), img)
+            }).collect::<Vec<_>>(),
+            |this, results, cx| {
+                if this.art.borrow_mut().finish(results) {
+                    cx.notify();
+                }
+            },
+        );
     }
 
     // ----- ticking ---------------------------------------------------------------------------
@@ -467,8 +813,9 @@ impl AppRoot {
         .detach();
     }
 
-    /// Runs on the ticker. Returns the delay before the next tick: ~30 fps while the hero
-    /// is visible and the window focused, a slow poll otherwise (idle CPU stays near zero).
+    /// Runs on the ticker. Returns the delay before the next tick: the hero frame period
+    /// while it is visible and the window focused, a slow poll otherwise (idle CPU stays
+    /// near zero).
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Duration {
         let active = window.is_window_active() && window.is_visible();
         if active != self.window_active {
@@ -481,7 +828,28 @@ impl AppRoot {
                 cx.notify();
             }
         }
+        if self.last_poll.elapsed() >= Duration::from_millis(500) {
+            self.last_poll = Instant::now();
+            self.poll_backend(cx);
+        }
+        self.sample_power(cx);
         let d = cx.global::<Prefs>().d;
+        // Fullscreen shell mode follows the setting (F11 flips the setting).
+        let fs = window.is_fullscreen();
+        if d.fullscreen == fs {
+            self.fs_requested = None;
+        } else if self.fs_requested != Some(d.fullscreen) {
+            self.fs_requested = Some(d.fullscreen);
+            window.toggle_fullscreen();
+        }
+        // Handheld and TV are focus-first: always keep something focused with a visible ring.
+        if d.display.focus_first() && self.profile.is_some() && self.palette.is_none() {
+            self.fx.borrow_mut().visible = true;
+            self.fx_ensure(cx);
+        } else if d.display.focus_first() && self.picker.pin_for.is_some() {
+            self.fx.borrow_mut().visible = true;
+            self.fx_ensure(cx);
+        }
         let hero_visible = self.hero_h_now > 4.0;
         let preview_visible = matches!(self.route, Route::Settings);
         self.hero.borrow_mut().running = active && hero_visible && d.motion;
@@ -490,15 +858,44 @@ impl AppRoot {
             return Duration::from_millis(250);
         }
         let animating_art = d.motion && (hero_visible || preview_visible);
-        if animating_art || self.show_stats {
+        let progress = self.busy() && d.motion;
+        if animating_art || self.show_stats || progress {
             cx.notify();
         }
-        if d.battery_saver {
+        if animating_art || self.show_stats {
+            Duration::from_millis(1000 / d.hero_fps.max(1) as u64)
+        } else if progress {
             Duration::from_millis(100)
-        } else if animating_art || self.show_stats {
-            Duration::from_millis(33)
         } else {
             Duration::from_millis(250)
+        }
+    }
+
+    /// Battery state every ~20 s drives the auto battery saver.
+    fn sample_power(&mut self, cx: &mut Context<Self>) {
+        if self.last_power.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+            return;
+        }
+        self.last_power = Some(Instant::now());
+        let state = match std::env::var("GL_FAKE_BATTERY").ok().and_then(|v| v.parse::<u8>().ok()) {
+            Some(pct) => PowerState { has_battery: true, on_battery: true, percent: Some(pct) },
+            None => SystemPower.state(),
+        };
+        self.power = state;
+        let threshold = self.prefs(cx).num("power.threshold");
+        let auto = crate::style::auto_saver(state, threshold);
+        if auto != self.prefs(cx).power_auto() {
+            cx.global_mut::<Prefs>().set_power_auto(auto);
+            cx.notify();
+        }
+    }
+
+    /// Tint (hue, saturation) for a game: from its real art when loaded, else the row.
+    pub fn tint_of(&self, r: &GameRow) -> (f32, f32) {
+        let mut st = self.art.borrow_mut();
+        match st.get(&r.id, ArtKind::Hero).or_else(|| st.get(&r.id, ArtKind::Cover)) {
+            Some(a) => (a.hue.0, a.hue.1.max(0.25)),
+            None => (r.hue, r.sat.max(0.25)),
         }
     }
 
@@ -510,7 +907,7 @@ impl AppRoot {
         let motion = cx.global::<Prefs>().d.motion;
         let (th, ts) = match (&self.route, &self.selected, &self.profile) {
             (Route::Profiles, _, _) => (self.profiles.get(self.picker.sel).map(|p| p.hue).unwrap_or(self.tint_hue), 0.5),
-            (_, Some(r), _) => (r.hue, r.sat.max(0.25)),
+            (_, Some(r), _) => self.tint_of(r),
             _ => (190.0, 0.5),
         };
         let mut busy = false;
@@ -560,6 +957,13 @@ impl AppRoot {
                 return;
             }
             _ => {}
+        }
+        // Spatial focus handles directions, Accept and Alt on whatever is focused; pages keep
+        // their own handling for Back and as a fallback (e.g. Accept before anything is focused).
+        if !matches!(self.route, Route::Profiles) || self.picker.pin_for.is_some() {
+            if nav != Nav::Back && self.fx_nav(nav, window, cx) {
+                return;
+            }
         }
         match self.route.clone() {
             Route::Profiles => self.picker_nav(nav, window, cx),
@@ -623,23 +1027,6 @@ impl AppRoot {
         }
     }
 
-    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            return;
-        }
-        let st = PaletteState::new(cx.focus_handle());
-        window.focus(&st.input.focus, cx);
-        self.palette = Some(st);
-        self.update_palette(cx);
-        cx.notify();
-    }
-
-    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
     /// Key handling shared by text inputs: stops propagation when consumed so global
     /// navigation keys do not fire while typing.
     pub fn input_key(ev: &KeyDownEvent, input: &mut InputState, cx: &mut App) -> InputOutcome {
@@ -673,15 +1060,20 @@ impl Render for AppRoot {
             self.covers.borrow_mut().clear();
         }
         self.covers.borrow_mut().flush_dead(window);
+        self.rumble_enabled = cx.global::<Prefs>().bool("controller.rumble");
         let busy = self.animate(cx);
         if busy {
             window.request_animation_frame();
         }
         let t = self.theme(cx);
         let d = cx.global::<Prefs>().d;
+        self.fx.borrow_mut().begin(t.accent_hi);
+        if d.display.focus_first() {
+            self.fx.borrow_mut().visible = true;
+        }
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { t.scale * 44.0 };
+        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
         let content_h = (vh - top_h).max(0.0);
 
         // Shared hero layer: height eases between page targets.
@@ -704,7 +1096,11 @@ impl Render for AppRoot {
             hero.accent = t.accent_rgb;
             match (&self.route, &self.selected) {
                 (Route::Profiles, _) => hero.set_game("who", self.tint_hue, 0.5),
-                (_, Some(r)) => hero.set_game(r.id.as_str(), r.hue, r.sat.max(0.25)),
+                (_, Some(r)) => {
+                    let art = self.art_for(&r.id, ArtKind::Hero);
+                    let (h, s) = art.as_ref().map(|a| (a.hue.0, a.hue.1.max(0.25))).unwrap_or((r.hue, r.sat.max(0.25)));
+                    hero.set_game_art(r.id.as_str(), h, s, art);
+                }
                 _ => hero.set_game("gl", 190.0, 0.5),
             }
         }
@@ -722,11 +1118,13 @@ impl Render for AppRoot {
             });
             pv.accent = t.accent_rgb;
             if let Some(r) = &self.selected {
-                pv.set_game(r.id.as_str(), r.hue, r.sat.max(0.25));
+                let art = self.art_for(&r.id, ArtKind::Hero);
+                let (h, s) = art.as_ref().map(|a| (a.hue.0, a.hue.1.max(0.25))).unwrap_or((r.hue, r.sat.max(0.25)));
+                pv.set_game_art(r.id.as_str(), h, s, art);
             }
         }
 
-        let safe = if d.display == crate::style::DisplayMode::Tv { d.tv_safe / 100.0 } else { 0.0 };
+        let safe = d.safe_frac();
         let page: AnyElement = match self.route.clone() {
             Route::Profiles => self.render_picker(&t, window, cx),
             Route::Home => self.render_home(&t, window, cx),
@@ -787,6 +1185,19 @@ impl Render for AppRoot {
             .font_family(FONT_UI)
             .text_size(t.s(13.0))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_root_key(ev, window, cx)))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                // Mouse use hides the focus ring on desktop (handheld/TV keep it).
+                let focus_first = cx.global::<Prefs>().d.display.focus_first();
+                let mut f = this.fx.borrow_mut();
+                if f.visible && !focus_first {
+                    f.visible = false;
+                    drop(f);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, _, cx| {
+                this.toggle_pref("display.fullscreen", cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.palette.is_some() {
                     this.close_palette(window, cx);
@@ -840,6 +1251,7 @@ impl Render for AppRoot {
         if self.show_stats && cfg!(debug_assertions) {
             root = root.child(self.render_stats(&t, window));
         }
+        self.flush_art_requests(cx);
         root
     }
 }
@@ -885,6 +1297,24 @@ impl AppRoot {
 
     fn render_topbar(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
+        let safe_x = _window.viewport_size().width * cx.global::<Prefs>().d.safe_frac();
+        let motion = cx.global::<Prefs>().d.motion;
+        let phase = if motion { (self.started.elapsed().as_millis() / 110) as usize } else { 0 };
+        let activity: Option<String> = if let Some(id) = &self.unlocking {
+            let _ = id;
+            Some("Unlocking profile".into())
+        } else if let Some(id) = &self.launching {
+            let title = self.selected.as_ref().filter(|r| &r.id == id).map(|r| r.title.clone()).unwrap_or_else(|| id.to_string());
+            Some(format!("Launching {title}"))
+        } else if self.stopping {
+            Some("Stopping game".into())
+        } else if let Some(s) = &self.sync_status {
+            Some(s.clone())
+        } else if self.syncing {
+            Some("Syncing".into())
+        } else {
+            None
+        };
         let tabs: [(&str, Route); 4] =
             [("Home", Route::Home), ("Library", Route::Library), ("Profile", Route::Profile), ("Settings", Route::Settings)];
         let running = self.backend.running();
@@ -895,12 +1325,12 @@ impl AppRoot {
         let initial = self.profile.as_ref().and_then(|p| p.name.chars().next()).unwrap_or('?').to_uppercase().to_string();
         div()
             .w_full()
-            .h(t.s(44.0))
+            .h(t.target(44.0))
             .flex_none()
             .flex()
             .items_center()
             .gap(t.s(6.0))
-            .px(t.s(16.0))
+            .px(t.s(16.0) + safe_x)
             .bg(rgb_hsla(t.bg, 0.92))
             .border_b_1()
             .border_color(t.border)
@@ -924,6 +1354,22 @@ impl AppRoot {
                 b
             }))
             .child(div().flex_1())
+            .children(activity.map(|msg| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.s(8.0))
+                    .mr(t.s(8.0))
+                    .child(crate::components::dither_bar(&t, 8, phase))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.dim).child(SharedString::from(msg)))
+            }))
+            .child(
+                button("top-sync", "Sync", BtnKind::Subtle, &t)
+                    .font_family(FONT_MONO)
+                    .text_size(t.s(11.5))
+                    .disabled(self.syncing)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_sync(cx))),
+            )
             .children(running_title.map(|title| {
                 let rid = running.clone().unwrap();
                 div()
@@ -954,12 +1400,23 @@ impl AppRoot {
 
     /// Jump straight to a page (used by `--page` for screenshots and demos).
     pub fn debug_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self.profiles.first().map(|p| p.id.clone());
-        if page != "picker" && self.profile.is_none() {
-            if let Some(id) = first {
-                let _ = self.unlock(&id, None, cx);
-            }
+        if page == "picker" {
+            return;
         }
+        if self.profile.is_none() {
+            // Unlocking is asynchronous: remember the page and apply it when the profile is in.
+            self.pending_page = Some(page.to_string());
+            if self.unlocking.is_none() {
+                if let Some(id) = self.profiles.first().map(|p| p.id.clone()) {
+                    self.begin_unlock(&id, None, window, cx);
+                }
+            }
+            return;
+        }
+        self.apply_debug_page(page, window, cx);
+    }
+
+    pub fn apply_debug_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.transition_ms = 0.0;
         match page {
             "library" | "library-list" | "library-detail" => {
@@ -976,14 +1433,27 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" => {
+            "settings" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-controller" => Section::Controller,
                     "settings-stores" => Section::Stores,
+                    "settings-power" => Section::Power,
+                    "settings-library" => Section::Library,
                     _ => Section::Theme,
                 };
                 self.go(Route::Settings, cx);
+            }
+            "tv" | "handheld" | "desktop" => {
+                self.set_pref("display.mode", Value::String(page.to_string()), cx);
+                self.go(Route::Home, cx);
+            }
+            "pin" => {
+                if let Some(p) = self.profiles.iter().find(|p| p.has_pin).cloned() {
+                    self.lock(cx);
+                    self.picker.sel = self.profiles.iter().position(|x| x.id == p.id).unwrap_or(0);
+                    self.picker.pin_for = Some(p.id);
+                }
             }
             "palette" => {
                 self.open_palette(window, cx);
@@ -991,6 +1461,9 @@ impl AppRoot {
                     p.input.set("sc");
                 }
                 self.update_palette(cx);
+            }
+            "focus" => {
+                self.fx.borrow_mut().visible = true;
             }
             _ => {}
         }

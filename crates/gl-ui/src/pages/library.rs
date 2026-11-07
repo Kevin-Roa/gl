@@ -9,8 +9,11 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 
+use gl_input::controller::UiAction;
+
 use crate::{
     app::{AppRoot, Nav, ViewMode},
+    focus::{NodeKind, lib_key, tracker},
     backend::{GameRow, InstalledFilter, SortKey, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, segmented},
     pages::provider_code,
@@ -21,7 +24,7 @@ const GRID_GAP: f32 = 18.0;
 const PAD: f32 = 36.0;
 
 impl AppRoot {
-    fn lib_select(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub fn lib_select(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.lib.rows.is_empty() {
             return;
         }
@@ -83,7 +86,7 @@ impl AppRoot {
         self.lib.cols = cols;
         let n = self.lib.rows.len();
         let focused = self.lib.query.focus.is_focused(window);
-        let pad = t.s(PAD);
+        let pad = t.pad(PAD);
 
         // Header over the dim hero strip.
         let header = div()
@@ -181,6 +184,11 @@ impl AppRoot {
             }
         };
 
+        let hints = self.hint_bar(
+            &[(UiAction::Up, "Move"), (UiAction::Confirm, "Open"), (UiAction::Context, "Play"), (UiAction::Search, "Search"), (UiAction::PageRight, "Next page"), (UiAction::Menu, "Palette")],
+            &t,
+            cx,
+        );
         div()
             .size_full()
             .flex()
@@ -188,6 +196,7 @@ impl AppRoot {
             .child(header)
             .child(filters)
             .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).bg(rgb_hsla(t.bg, 0.94)).child(body))
+            .child(div().w_full().flex_none().px(pad).py(t.s(5.0)).bg(rgb_hsla(t.bg, 0.94)).border_t_1().border_color(t.border).child(hints))
             .into_any_element()
     }
 
@@ -281,6 +290,7 @@ impl AppRoot {
         let rrow = row.clone();
         div()
             .id(SharedString::from(format!("cell-{}", row.id)))
+            .relative()
             .flex_none()
             .w(px(cw + 8.0))
             .p(px(3.0))
@@ -303,6 +313,7 @@ impl AppRoot {
                 }
             }))
             .child(cover)
+            .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
             .child(div().overflow_hidden().whitespace_nowrap().text_size(t.s(12.5)).child(SharedString::from(row.title.clone())))
             .child(
                 div()
@@ -342,6 +353,7 @@ impl AppRoot {
                                     cx.notify();
                                 }
                             }))
+                            .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
                             .child(div().w(px(6.0)).h(px(6.0)).flex_none().bg(if row.installed { t.ok } else { t.faint }))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(if row.installed { t.text } else { t.dim }).child(SharedString::from(row.title.clone())));
                         if !compact {
@@ -374,10 +386,11 @@ impl AppRoot {
         let id = row.id.clone();
         let id2 = row.id.clone();
         let this_running = running.as_ref() == Some(&row.id);
+        let launching = self.launching.as_ref() == Some(&row.id);
         let primary: AnyElement = if this_running {
             button("dp-stop", "Stop", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.stop(&id, cx))).into_any_element()
         } else if row.installed {
-            button("dp-play", "Play", BtnKind::Primary, &t).w(t.s(100.0)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id, window, cx))).into_any_element()
+            button("dp-play", if launching { "Launching..." } else { "Play" }, BtnKind::Primary, &t).w(t.s(100.0)).disabled(launching).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play(&id, window, cx))).into_any_element()
         } else {
             button("dp-inst", "Not installed", BtnKind::Ghost, &t).into_any_element()
         };

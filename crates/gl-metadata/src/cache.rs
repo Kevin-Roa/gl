@@ -34,11 +34,17 @@ impl MemoryCache {
 impl Cache for MemoryCache {
     fn get(&self, key: &str) -> Option<CacheEntry> {
         let map = self.map.lock().unwrap();
-        map.get(key).map(|(d, exp)| CacheEntry { data: d.clone(), fresh: Instant::now() < *exp })
+        map.get(key).map(|(d, exp)| CacheEntry {
+            data: d.clone(),
+            fresh: Instant::now() < *exp,
+        })
     }
 
     fn put(&self, key: &str, data: &[u8], ttl: Duration) {
-        self.map.lock().unwrap().insert(key.to_string(), (data.to_vec(), Instant::now() + ttl));
+        self.map
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), (data.to_vec(), Instant::now() + ttl));
     }
 }
 
@@ -74,9 +80,18 @@ pub struct CachedSource<S, C> {
 }
 
 fn lookup_key(q: &LookupQuery) -> String {
-    let mut ids: Vec<String> = q.platform_ids.iter().map(|p| format!("{}:{}", p.provider, p.id)).collect();
+    let mut ids: Vec<String> = q
+        .platform_ids
+        .iter()
+        .map(|p| format!("{}:{}", p.provider, p.id))
+        .collect();
     ids.sort();
-    format!("meta/v1/{}/{}/{}", normalize_title(&q.title), q.year.map(|y| y.to_string()).unwrap_or_default(), ids.join(","))
+    format!(
+        "meta/v1/{}/{}/{}",
+        normalize_title(&q.title),
+        q.year.map(|y| y.to_string()).unwrap_or_default(),
+        ids.join(",")
+    )
 }
 
 impl<S: MetadataSource, C: Cache> CachedSource<S, C> {
@@ -85,11 +100,19 @@ impl<S: MetadataSource, C: Cache> CachedSource<S, C> {
     }
 
     pub fn with_ttls(inner: S, cache: C, ttls: Ttls) -> Self {
-        Self { inner, cache, ttls, offline_until: Mutex::new(None) }
+        Self {
+            inner,
+            cache,
+            ttls,
+            offline_until: Mutex::new(None),
+        }
     }
 
     fn is_offline(&self) -> bool {
-        self.offline_until.lock().unwrap().is_some_and(|t| Instant::now() < t)
+        self.offline_until
+            .lock()
+            .unwrap()
+            .is_some_and(|t| Instant::now() < t)
     }
 
     fn mark_offline(&self) {
@@ -126,10 +149,11 @@ impl<S: MetadataSource, C: Cache> MetadataSource for CachedSource<S, C> {
         let mut stale: Vec<Option<Option<GameMetadata>>> = vec![None; queries.len()];
         let mut miss = Vec::new();
         for (i, key) in keys.iter().enumerate() {
-            let decoded = self
-                .cache
-                .get(key)
-                .and_then(|e| serde_json::from_slice::<Option<GameMetadata>>(&e.data).ok().map(|v| (v, e.fresh)));
+            let decoded = self.cache.get(key).and_then(|e| {
+                serde_json::from_slice::<Option<GameMetadata>>(&e.data)
+                    .ok()
+                    .map(|v| (v, e.fresh))
+            });
             match decoded {
                 Some((v, true)) => out[i] = v,
                 Some((v, false)) => {
@@ -153,7 +177,11 @@ impl<S: MetadataSource, C: Cache> MetadataSource for CachedSource<S, C> {
         match fetched {
             Some(results) => {
                 for (&i, r) in miss.iter().zip(results) {
-                    let ttl = if r.is_some() { self.ttls.found } else { self.ttls.missing };
+                    let ttl = if r.is_some() {
+                        self.ttls.found
+                    } else {
+                        self.ttls.missing
+                    };
                     if let Ok(bytes) = serde_json::to_vec(&r) {
                         self.cache.put(&keys[i], &bytes, ttl);
                     }
@@ -171,7 +199,11 @@ impl<S: MetadataSource, C: Cache> MetadataSource for CachedSource<S, C> {
 
     fn art(&self, igdb_id: u64) -> Result<ArtOptions> {
         let key = format!("art/v1/{igdb_id}");
-        let cached = self.cache.get(&key).and_then(|e| serde_json::from_slice::<ArtOptions>(&e.data).ok().map(|a| (a, e.fresh)));
+        let cached = self.cache.get(&key).and_then(|e| {
+            serde_json::from_slice::<ArtOptions>(&e.data)
+                .ok()
+                .map(|a| (a, e.fresh))
+        });
         if let Some((a, true)) = &cached {
             return Ok(a.clone());
         }
@@ -198,7 +230,9 @@ impl<S: MetadataSource, C: Cache> MetadataSource for CachedSource<S, C> {
                 self.cache.put(&key, &bytes, self.ttls.image);
                 Ok(bytes)
             }
-            None => cached.map(|e| e.data).ok_or_else(|| Error::Io("offline and image not cached".into())),
+            None => cached
+                .map(|e| e.data)
+                .ok_or_else(|| Error::Io("offline and image not cached".into())),
         }
     }
 }
@@ -226,7 +260,11 @@ mod tests {
         }
         fn gate(&self) -> Result<()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.online.load(Ordering::SeqCst) { Ok(()) } else { Err(Error::Io("down".into())) }
+            if self.online.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(Error::Io("down".into()))
+            }
         }
     }
 
@@ -237,12 +275,21 @@ mod tests {
             Ok(qs
                 .iter()
                 .enumerate()
-                .map(|(i, q)| (q.title != "unknown").then(|| GameMetadata { igdb_id: i as u64 + 1, name: q.title.clone(), ..Default::default() }))
+                .map(|(i, q)| {
+                    (q.title != "unknown").then(|| GameMetadata {
+                        igdb_id: i as u64 + 1,
+                        name: q.title.clone(),
+                        ..Default::default()
+                    })
+                })
                 .collect())
         }
         fn art(&self, _: u64) -> Result<ArtOptions> {
             self.gate()?;
-            Ok(ArtOptions { heroes: vec!["h".into()], ..Default::default() })
+            Ok(ArtOptions {
+                heroes: vec!["h".into()],
+                ..Default::default()
+            })
         }
         fn fetch_image(&self, _: &str) -> Result<Vec<u8>> {
             self.gate()?;
@@ -278,7 +325,10 @@ mod tests {
     #[test]
     fn offline_returns_stale_or_none_and_backs_off() {
         let fake = Fake::up();
-        let ttls = Ttls { found: Duration::ZERO, ..Ttls::default() };
+        let ttls = Ttls {
+            found: Duration::ZERO,
+            ..Ttls::default()
+        };
         let c = CachedSource::with_ttls(fake.clone(), MemoryCache::new(), ttls);
         c.lookup(&[q("Hades")]).unwrap();
         fake.online.store(false, Ordering::SeqCst);
@@ -287,7 +337,11 @@ mod tests {
         assert!(out[1].is_none());
         let calls = fake.calls.load(Ordering::SeqCst);
         c.lookup(&[q("Another")]).unwrap();
-        assert_eq!(fake.calls.load(Ordering::SeqCst), calls, "no network while backing off");
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            calls,
+            "no network while backing off"
+        );
     }
 
     #[test]
@@ -311,7 +365,11 @@ mod tests {
     #[test]
     fn art_and_images_degrade_offline() {
         let fake = Fake::up();
-        let ttls = Ttls { art: Duration::ZERO, image: Duration::ZERO, ..Ttls::default() };
+        let ttls = Ttls {
+            art: Duration::ZERO,
+            image: Duration::ZERO,
+            ..Ttls::default()
+        };
         let c = CachedSource::with_ttls(fake.clone(), MemoryCache::new(), ttls);
         assert_eq!(c.art(1).unwrap().heroes, vec!["h"]);
         assert_eq!(c.fetch_image("https://x/a.png").unwrap(), vec![1, 2, 3]);
@@ -319,6 +377,9 @@ mod tests {
         assert_eq!(c.art(1).unwrap().heroes, vec!["h"]);
         assert_eq!(c.art(2).unwrap(), ArtOptions::default());
         assert_eq!(c.fetch_image("https://x/a.png").unwrap(), vec![1, 2, 3]);
-        assert!(matches!(c.fetch_image("https://x/b.png"), Err(Error::Io(_))));
+        assert!(matches!(
+            c.fetch_image("https://x/b.png"),
+            Err(Error::Io(_))
+        ));
     }
 }

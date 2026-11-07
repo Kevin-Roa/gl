@@ -7,9 +7,16 @@ pub enum CompatLayer {
     #[default]
     None,
     /// `path` is the `proton` script.
-    Proton { path: PathBuf, prefix: PathBuf },
-    Wine { prefix: PathBuf },
-    CrossOver { bottle: String },
+    Proton {
+        path: PathBuf,
+        prefix: PathBuf,
+    },
+    Wine {
+        prefix: PathBuf,
+    },
+    CrossOver {
+        bottle: String,
+    },
 }
 
 /// Effective options after layering global, platform and per-game settings.
@@ -21,11 +28,18 @@ pub struct LaunchOptions {
     pub compat: CompatLayer,
 }
 
-const CROSSOVER_WINE: &str = "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine";
+const CROSSOVER_WINE: &str =
+    "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine";
 
 /// Turn an `Exe` spec plus options into a concrete command, applying the compat layer.
 pub fn build_spawn_spec(spec: &LaunchSpec, opts: &LaunchOptions) -> Result<SpawnSpec> {
-    let LaunchSpec::Exe { path, args, cwd, env } = spec else {
+    let LaunchSpec::Exe {
+        path,
+        args,
+        cwd,
+        env,
+    } = spec
+    else {
         return Err(Error::Unsupported("only Exe specs build a command".into()));
     };
     let mut full_args = args.clone();
@@ -36,10 +50,17 @@ pub fn build_spawn_spec(spec: &LaunchSpec, opts: &LaunchOptions) -> Result<Spawn
 
     let (program, args) = match &opts.compat {
         CompatLayer::None => (path.clone(), full_args),
-        CompatLayer::Proton { path: proton, prefix } => {
-            env.insert("STEAM_COMPAT_DATA_PATH".into(), prefix.to_string_lossy().into_owned());
+        CompatLayer::Proton {
+            path: proton,
+            prefix,
+        } => {
+            env.insert(
+                "STEAM_COMPAT_DATA_PATH".into(),
+                prefix.to_string_lossy().into_owned(),
+            );
             if let Some(dir) = path.parent() {
-                env.entry("STEAM_COMPAT_INSTALL_PATH".into()).or_insert_with(|| dir.to_string_lossy().into_owned());
+                env.entry("STEAM_COMPAT_INSTALL_PATH".into())
+                    .or_insert_with(|| dir.to_string_lossy().into_owned());
             }
             let mut a = vec!["run".to_string(), exe];
             a.extend(full_args);
@@ -57,7 +78,12 @@ pub fn build_spawn_spec(spec: &LaunchSpec, opts: &LaunchOptions) -> Result<Spawn
             (PathBuf::from(CROSSOVER_WINE), a)
         }
     };
-    Ok(SpawnSpec { program, args, cwd: opts.cwd.clone().or_else(|| cwd.clone()), env })
+    Ok(SpawnSpec {
+        program,
+        args,
+        cwd: opts.cwd.clone().or_else(|| cwd.clone()),
+        env,
+    })
 }
 
 #[cfg(test)]
@@ -69,7 +95,11 @@ mod tests {
             path: "/g/game.exe".into(),
             args: vec!["-fullscreen".into()],
             cwd: Some("/g".into()),
-            env: [("A".to_string(), "1".to_string()), ("B".to_string(), "1".to_string())].into(),
+            env: [
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "1".to_string()),
+            ]
+            .into(),
         }
     }
 
@@ -92,7 +122,10 @@ mod tests {
     #[test]
     fn proton_wraps_with_run() {
         let o = LaunchOptions {
-            compat: CompatLayer::Proton { path: "/p/proton".into(), prefix: "/pfx".into() },
+            compat: CompatLayer::Proton {
+                path: "/p/proton".into(),
+                prefix: "/pfx".into(),
+            },
             ..Default::default()
         };
         let s = build_spawn_spec(&exe(), &o).unwrap();
@@ -104,12 +137,25 @@ mod tests {
 
     #[test]
     fn wine_and_crossover() {
-        let w = LaunchOptions { compat: CompatLayer::Wine { prefix: "/w".into() }, ..Default::default() };
+        let w = LaunchOptions {
+            compat: CompatLayer::Wine {
+                prefix: "/w".into(),
+            },
+            ..Default::default()
+        };
         let s = build_spawn_spec(&exe(), &w).unwrap();
-        assert_eq!((s.program, s.env["WINEPREFIX"].as_str()), (PathBuf::from("wine"), "/w"));
+        assert_eq!(
+            (s.program, s.env["WINEPREFIX"].as_str()),
+            (PathBuf::from("wine"), "/w")
+        );
         assert_eq!(s.args[0], "/g/game.exe");
 
-        let c = LaunchOptions { compat: CompatLayer::CrossOver { bottle: "Steam".into() }, ..Default::default() };
+        let c = LaunchOptions {
+            compat: CompatLayer::CrossOver {
+                bottle: "Steam".into(),
+            },
+            ..Default::default()
+        };
         let s = build_spawn_spec(&exe(), &c).unwrap();
         assert_eq!(&s.args[..3], ["--bottle", "Steam", "/g/game.exe"]);
     }

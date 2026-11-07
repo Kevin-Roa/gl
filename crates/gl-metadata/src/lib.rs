@@ -31,7 +31,10 @@ pub struct LookupQuery {
 
 impl LookupQuery {
     pub fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), ..Default::default() }
+        Self {
+            title: title.into(),
+            ..Default::default()
+        }
     }
 }
 
@@ -94,7 +97,12 @@ impl MetadataClient {
         twitch_secret: impl Into<String>,
         sgdb_key: impl Into<String>,
     ) -> Self {
-        Self::Direct(DirectSource::new(twitch_client_id, twitch_secret, sgdb_key, UreqHttp::shared()))
+        Self::Direct(DirectSource::new(
+            twitch_client_id,
+            twitch_secret,
+            sgdb_key,
+            UreqHttp::shared(),
+        ))
     }
 
     fn inner(&self) -> &dyn MetadataSource {

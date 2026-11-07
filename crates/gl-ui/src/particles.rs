@@ -85,7 +85,7 @@ impl Particles {
             vy: -(2.0 + self.rand() * 7.0),
             ox: 0.0,
             oy: 0.0,
-            ph: self.rand() * 6.28,
+            ph: self.rand() * std::f32::consts::TAU,
             size: if r > 0.9 { 2 } else { 1 },
             col: (self.rand() * 4.0) as u8,
             life: -1.0,
@@ -101,7 +101,7 @@ impl Particles {
     /// Radial burst of `n` particles at grid position (x, y).
     pub fn burst(&mut self, x: f32, y: f32, n: usize) {
         for _ in 0..n {
-            let a = self.rand() * 6.283;
+            let a = self.rand() * std::f32::consts::TAU;
             let s = 10.0 + self.rand() * 55.0;
             let life = 0.5 + self.rand() * 0.9;
             let p = P {
@@ -111,7 +111,7 @@ impl Particles {
                 vy: a.sin() * s - 6.0,
                 ox: 0.0,
                 oy: 0.0,
-                ph: self.rand() * 6.28,
+                ph: self.rand() * std::f32::consts::TAU,
                 size: if self.rand() > 0.7 { 2 } else { 1 },
                 col: 2 + (self.rand() * 2.0) as u8,
                 life,

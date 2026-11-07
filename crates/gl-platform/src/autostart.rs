@@ -61,7 +61,10 @@ mod tests {
     fn roundtrip() {
         let n = "gl-platform-test-entry";
         super::set(n, Some("C:\\x\\gl.exe --tray")).unwrap();
-        assert_eq!(super::get(n).unwrap().as_deref(), Some("C:\\x\\gl.exe --tray"));
+        assert_eq!(
+            super::get(n).unwrap().as_deref(),
+            Some("C:\\x\\gl.exe --tray")
+        );
         super::set(n, None).unwrap();
         assert!(!super::is_enabled(n).unwrap());
         super::set(n, None).unwrap();
@@ -72,6 +75,9 @@ mod tests {
 mod tests {
     #[test]
     fn unsupported() {
-        assert!(matches!(super::set("x", None), Err(gl_core::Error::Unsupported(_))));
+        assert!(matches!(
+            super::set("x", None),
+            Err(gl_core::Error::Unsupported(_))
+        ));
     }
 }

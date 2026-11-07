@@ -18,7 +18,11 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
 /// 1.0 identical, 0.0 nothing in common.
 pub fn levenshtein_similarity(a: &str, b: &str) -> f64 {
     let max = a.chars().count().max(b.chars().count());
-    if max == 0 { 1.0 } else { 1.0 - levenshtein(a, b) as f64 / max as f64 }
+    if max == 0 {
+        1.0
+    } else {
+        1.0 - levenshtein(a, b) as f64 / max as f64
+    }
 }
 
 pub fn jaro(a: &str, b: &str) -> f64 {
@@ -68,7 +72,12 @@ pub fn jaro(a: &str, b: &str) -> f64 {
 
 pub fn jaro_winkler(a: &str, b: &str) -> f64 {
     let j = jaro(a, b);
-    let prefix = a.chars().zip(b.chars()).take(4).take_while(|(x, y)| x == y).count();
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take(4)
+        .take_while(|(x, y)| x == y)
+        .count();
     j + prefix as f64 * 0.1 * (1.0 - j)
 }
 
