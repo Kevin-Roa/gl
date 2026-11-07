@@ -381,7 +381,7 @@ fn provider_note(id: &str) -> &'static str {
         "gog" => "Installed games come from the registry; the owned list reads the GOG Galaxy database.",
         "itch" => "Installed games come from the itch app. Add an itch.io API key for owned games.",
         "xbox" => "Scans XboxGames folders for installed Game Pass and Store games (Windows).",
-        "emu" => "Configure emulator profiles with ROM folders; ROMs become games.",
+        "emu" => "Set up emulators and ROM folders in Settings > Emulators; ROMs become games.",
         _ => "",
     }
 }

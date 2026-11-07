@@ -48,3 +48,7 @@ Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives t
 ## Storage and encryption
 
 One database per profile. The file is encrypted with SQLCipher (default feature `sqlcipher`) using a 256-bit data key: Argon2id from a PIN, or a random key in the OS keychain. Contributors can opt out with `--no-default-features`, which gives plain SQLite. `RealBackend` reports the result as the read-only setting `profile.encrypted`.
+
+## Emulators
+
+`gl-providers/src/emulator.rs` (+ `systems`, `presets`, `detect`) holds the model, scanner and launch resolution; the config is the `emu.config` profile setting. `gl-backend/src/emu.rs` re-resolves an emulator game command at launch (so overrides apply without a rescan) and adds an IGDB platform hint to metadata lookups. The UI is `gl-ui/src/pages/emulators.rs`, driven by `Backend::emu_*`. See EMULATORS.md.

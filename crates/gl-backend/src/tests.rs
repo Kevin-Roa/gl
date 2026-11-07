@@ -189,10 +189,17 @@ struct Rig {
 }
 
 fn rig_with(meta: bool) -> Rig {
+    rig_with_extra(meta, None)
+}
+
+fn rig_with_extra(meta: bool, extra: Option<Arc<dyn Provider>>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let provider = FakeProvider::new();
     let mut registry = ProviderRegistry::new();
     registry.register(provider.clone());
+    if let Some(p) = extra {
+        registry.register(p);
+    }
     let fm = Arc::new(FakeMeta { png: png_bytes(), ..Default::default() });
     let spawner = Arc::new(FakeSpawner::default());
     let secrets = Arc::new(MemorySecrets::new());
@@ -601,4 +608,50 @@ fn sync_requested_during_a_sync_runs_again() {
     r.be.setting_set("library.folders", json!([])).unwrap();
     r.be.sync(); // coalesced into a follow-up run, never dropped
     assert!(r.be.wait_idle(Duration::from_secs(10)));
+}
+
+#[test]
+fn emulator_roms_scan_and_launch_with_overrides() {
+    let r = rig_with_extra(false, Some(Arc::new(gl_providers::EmulatorProvider::new())));
+    let p = r.be.create_profile("Kev", 120.0).unwrap();
+    r.be.unlock_profile(&p.id, None).unwrap();
+    let roms = tempfile::tempdir().unwrap();
+    std::fs::write(roms.path().join("Chrono Trigger (USA).sfc"), "x").unwrap();
+    let emu = |id: &str| gl_providers::Emulator {
+        id: id.into(),
+        name: id.into(),
+        exe: format!("/emus/{id}").into(),
+        args: "--fs {rom}".into(),
+        systems: vec!["snes".into()],
+        ..Default::default()
+    };
+    let cfg = gl_providers::EmuConfig {
+        emulators: vec![emu("alpha"), emu("beta")],
+        folders: vec![gl_providers::RomFolder { path: roms.path().to_path_buf(), system: "snes".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    r.be.emu_set_config(&cfg).unwrap();
+    assert_eq!(r.be.emu_config(), cfg);
+    sync_now(&r);
+    assert!(titles(&r).contains(&"Chrono Trigger".to_string()));
+    let games = r.be.emu_games();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].external_id, "snes:Chrono Trigger (USA).sfc");
+
+    r.be.launch(&games[0].id, None).unwrap();
+    wait_for("spawn", || !r.spawner.specs.lock().unwrap().is_empty());
+    assert_eq!(r.spawner.specs.lock().unwrap()[0].program, std::path::PathBuf::from("/emus/alpha"));
+    r.be.stop(&games[0].id).unwrap();
+    wait_for("exit", || r.be.running().is_none());
+
+    // An override applies on the next launch without a rescan.
+    let mut cfg = r.be.emu_config();
+    cfg.overrides.insert(games[0].external_id.clone(), "beta".into());
+    r.be.emu_set_config(&cfg).unwrap();
+    r.be.launch(&games[0].id, None).unwrap();
+    wait_for("second spawn", || r.spawner.specs.lock().unwrap().len() == 2);
+    let spec = r.spawner.specs.lock().unwrap()[1].clone();
+    assert_eq!(spec.program, std::path::PathBuf::from("/emus/beta"));
+    assert_eq!(spec.args[0], "--fs");
+    assert!(spec.args[1].ends_with("Chrono Trigger (USA).sfc"));
 }
