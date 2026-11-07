@@ -12,6 +12,7 @@ mod art;
 mod blobcache;
 mod linking;
 mod emu;
+mod extras;
 mod meta;
 mod net;
 mod play;
@@ -354,6 +355,7 @@ impl RealBackend {
     }
 
     fn rows(&self, ctx: &Ctx, f: &GameFilter) -> Vec<GameRow> {
+        let infos = extras::all_infos(ctx);
         let (games, sources) = {
             let db = ctx.db.lock().unwrap();
             let g = db.list_games(&gl_store::GameFilter {
@@ -394,6 +396,7 @@ impl RealBackend {
                     year: g.release_year,
                     hue,
                     sat,
+                    extra: extras::row_extra(g, srcs, infos.get(g.id.as_str())),
                 }
             })
             .filter(|r| f.providers.is_empty() || r.providers.iter().any(|p| f.providers.contains(p)))

@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub const GAME_FIELDS: &str = "name,summary,genres.name,involved_companies.developer,involved_companies.publisher,\
-involved_companies.company.name,first_release_date,total_rating,cover.image_id,artworks.image_id,screenshots.image_id";
+involved_companies.company.name,first_release_date,total_rating,cover.image_id,artworks.image_id,screenshots.image_id,themes.name,game_modes.name,collection.name,platforms.name,age_ratings.category,age_ratings.rating";
 /// IGDB `external_game_source` value for Steam.
 pub const STEAM_SOURCE: u32 = 1;
 /// IGDB multiquery accepts at most 10 sub-queries.
@@ -166,7 +166,24 @@ pub fn map_game(v: &Value) -> Option<GameMetadata> {
             .take(8)
             .map(|id| image_url("screenshot_big", id))
             .collect(),
+        series: v["collection"]["name"].as_str().map(String::from),
+        themes: names(&v["themes"]),
+        features: names(&v["game_modes"]),
+        platforms: names(&v["platforms"]),
+        age_rating: age_rating(&v["age_ratings"]),
+        release_ts: v["first_release_date"].as_i64(),
     })
+}
+
+/// IGDB age rating enums: category 1 is ESRB (ratings 6..=12), 2 is PEGI (1..=5).
+/// ESRB wins when both exist.
+fn age_rating(v: &Value) -> Option<String> {
+    let list = v.as_array()?;
+    let find = |cat: u64| list.iter().find(|r| r["category"].as_u64() == Some(cat)).and_then(|r| r["rating"].as_u64());
+    if let Some(r) = find(1) {
+        return ["RP", "EC", "E", "E10+", "T", "M", "AO"].get((r as usize).checked_sub(6)?).map(|l| format!("ESRB {l}"));
+    }
+    find(2).and_then(|r| ["3", "7", "12", "16", "18"].get((r as usize).checked_sub(1)?).map(|l| format!("PEGI {l}")))
 }
 
 fn token_set(s: &str) -> HashSet<String> {
@@ -330,6 +347,26 @@ mod tests {
             "cover": {"image_id":"co1"}, "artworks":[{"image_id":"ar1"}],
             "screenshots":[{"image_id":"sc1"},{"image_id":"sc2"}]
         })
+    }
+
+    #[test]
+    fn maps_extras() {
+        let mut v = sample();
+        v["collection"] = json!({"name": "Underworld"});
+        v["themes"] = json!([{"name":"Fantasy"}]);
+        v["game_modes"] = json!([{"name":"Single player"}]);
+        v["platforms"] = json!([{"name":"PC (Microsoft Windows)"},{"name":"Nintendo Switch"}]);
+        v["age_ratings"] = json!([{"category":2,"rating":4},{"category":1,"rating":10}]);
+        let m = map_game(&v).unwrap();
+        assert_eq!(m.series.as_deref(), Some("Underworld"));
+        assert_eq!(m.themes, vec!["Fantasy"]);
+        assert_eq!(m.features, vec!["Single player"]);
+        assert_eq!(m.platforms.len(), 2);
+        assert_eq!(m.age_rating.as_deref(), Some("ESRB T"));
+        assert_eq!(m.release_ts, Some(1_600_300_800));
+        v["age_ratings"] = json!([{"category":2,"rating":4}]);
+        assert_eq!(map_game(&v).unwrap().age_rating.as_deref(), Some("PEGI 16"));
+        assert_eq!(map_game(&sample()).unwrap().age_rating, None);
     }
 
     #[test]

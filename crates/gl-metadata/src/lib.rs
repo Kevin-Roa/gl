@@ -61,6 +61,22 @@ pub struct GameMetadata {
     pub hero_url: Option<String>,
     #[serde(default)]
     pub screenshots: Vec<String>,
+    /// Series / franchise name.
+    #[serde(default)]
+    pub series: Option<String>,
+    #[serde(default)]
+    pub themes: Vec<String>,
+    /// Game modes ("Single player", "Co-operative", ...).
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// ESRB or PEGI label as the service reports it ("ESRB T", "PEGI 16").
+    #[serde(default)]
+    pub age_rating: Option<String>,
+    /// Exact first release date, unix seconds.
+    #[serde(default)]
+    pub release_ts: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

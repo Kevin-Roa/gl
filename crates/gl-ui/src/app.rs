@@ -1238,6 +1238,15 @@ impl AppRoot {
             self.palette_nav(nav, window, cx);
             return;
         }
+        if self.org.editor.is_some() {
+            // Modal: Back closes it and everything else stays inside it (see `fx_nodes`).
+            if nav == Nav::Back {
+                self.close_rule_editor(cx);
+            } else {
+                self.fx_nav(nav, window, cx);
+            }
+            return;
+        }
         match nav {
             Nav::Menu => {
                 if !matches!(self.route, Route::Profiles) {

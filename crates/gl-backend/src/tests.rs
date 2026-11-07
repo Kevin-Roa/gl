@@ -784,7 +784,7 @@ fn smart_collections_and_memberships_persist() {
     let mut rule = Rule::new(Field::Collection);
     rule.op = Op::AnyOf;
     rule.value = c.to_string();
-    let sc = SmartCollection { id: 1000, name: "Backlog games".into(), rules: RuleSet { mode: Mode::All, nodes: vec![Node::Rule(rule)] } };
+    let sc = SmartCollection { id: 1000, name: "Backlog games".into(), rules: RuleSet { mode: Mode::All, nodes: vec![Node::Rule(rule)] }, icon: None };
     r.be.set_smart_collections(std::slice::from_ref(&sc)).unwrap();
     assert_eq!(r.be.smart_collections(), vec![sc]);
 

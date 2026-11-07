@@ -259,6 +259,34 @@ fn row(g: &Game, sources: &[Source], sd: &Seed) -> GameRow {
         year: g.release_year,
         hue: sd.hue,
         sat: sd.sat,
+        extra: extra(g, sources, sd),
+    }
+}
+
+/// Demo values for the rule fields the seeds do not spell out, derived from the seed.
+fn extra(g: &Game, sources: &[Source], sd: &Seed) -> crate::backend::RowExtra {
+    let h = gl_core::stable_hash(sd.id);
+    let pick = |v: &[&str], n: u64| v[(n % v.len() as u64) as usize].to_string();
+    let retro = sd.tags.contains(&"Retro");
+    let mut features = vec![if sd.tags.contains(&"Multiplayer") { "Multiplayer" } else { "Single-player" }.to_string()];
+    if sd.tags.contains(&"Multiplayer") && h % 2 == 0 {
+        features.push("Co-op".into());
+    }
+    if sd.tags.contains(&"Controller") {
+        features.push("Controller support".into());
+    }
+    let release_day = crate::rules::civil_ts(sd.year, 1 + (h % 12) as u32, 1 + (h / 7 % 27) as u32).unwrap_or(0);
+    crate::backend::RowExtra {
+        developers: g.developers.clone(),
+        publishers: g.publishers.clone(),
+        platforms: if retro { vec![pick(&["NES", "Super Nintendo", "Game Boy"], h)] } else if sd.prov.contains(&"xbox") { vec!["Windows".into(), "Xbox".into()] } else { vec!["Windows".into()] },
+        series: ["Hollow", "Kestrel", "Ironveil", "Ashfall"].iter().find(|p| sd.title.starts_with(**p)).map(|p| format!("{p} Saga")).or_else(|| (h % 5 == 0).then(|| "Fieldnote Anthology".to_string())),
+        themes: vec![pick(&["Fantasy", "Science fiction", "Mystery", "Survival", "Comedy", "Historical"], h >> 3)],
+        features,
+        age_rating: Some(pick(&["Everyone", "Everyone 10+", "Teen", "Mature 17+"], h >> 5)),
+        release_ts: Some(release_day),
+        added_at: Some(now_unix() - (2 + (h >> 9) % 400) as i64 * 86_400),
+        size_bytes: sources.iter().map(|s| s.size_bytes).sum(),
     }
 }
 

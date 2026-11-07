@@ -557,6 +557,23 @@ impl ProfileDb {
             .map_err(Into::into)
     }
 
+    /// Every setting whose key matches the SQL `LIKE` pattern, with its parsed JSON value.
+    /// Values that do not parse are skipped.
+    pub fn settings_like(&self, pattern: &str) -> Result<Vec<(String, serde_json::Value)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE ?1")?;
+        let rows = stmt.query_map([pattern], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (k, v) = row?;
+            if let Ok(v) = serde_json::from_str(&v) {
+                out.push((k, v));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn set_setting<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings(key, value) VALUES(?1, ?2)
@@ -1356,6 +1373,12 @@ mod tests {
         );
         assert!(d.get_setting::<String>("scale").is_err());
         assert!(d.delete_setting("scale").unwrap());
+        d.set_setting("game.a.info", &serde_json::json!({"series": "X"})).unwrap();
+        d.set_setting("game.b.edit", &serde_json::json!({})).unwrap();
+        let found = d.settings_like("game.%.info").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "game.a.info");
+        assert_eq!(found[0].1["series"], "X");
 
         let acc = Account {
             provider: ProviderId::new("steam"),

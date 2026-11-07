@@ -393,6 +393,7 @@ mod tests {
             year: None,
             hue: 0.0,
             sat: 0.0,
+            extra: Default::default(),
         }
     }
 
