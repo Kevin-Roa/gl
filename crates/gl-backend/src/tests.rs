@@ -624,3 +624,5 @@ fn profile_edit_renames_recolours_and_changes_pin() {
     r.be.remove_profile_pin(&a.id, "1357").unwrap();
     r.be.unlock_profile(&a.id, None).unwrap();
 }
+
+include!("link_tests.inc.rs");

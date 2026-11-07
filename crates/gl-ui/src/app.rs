@@ -123,6 +123,14 @@ pub struct LibState {
     pub detail_cache: Option<GameDetail>,
 }
 
+/// State of the "add account" form in Settings > Stores.
+#[derive(Clone)]
+pub struct LinkForm {
+    pub method: crate::backend::LinkMethod,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 pub struct SettingsState {
     pub section: Section,
     pub search: InputState,
@@ -130,6 +138,10 @@ pub struct SettingsState {
     pub hover_key: Option<&'static str>,
     pub new_folder: InputState,
     pub new_profile: InputState,
+    /// Open "add account" form (one at a time) and its two shared inputs.
+    pub link: Option<LinkForm>,
+    pub link_a: InputState,
+    pub link_b: InputState,
     pub update: crate::update_ui::UpdateUi,
     pub scroll: gpui::ScrollHandle,
 }
@@ -381,6 +393,9 @@ impl AppRoot {
                 hover_key: None,
                 new_folder: mk(cx),
                 new_profile: mk(cx),
+                link: None,
+                link_a: mk(cx),
+                link_b: mk(cx),
                 update: Default::default(),
                 scroll: gpui::ScrollHandle::new(),
             },
@@ -666,8 +681,27 @@ impl AppRoot {
         self.detail = self.backend.game_detail(id);
     }
 
+    /// Open the store client's install prompt for an owned game that is not installed.
+    pub fn install(&mut self, id: &GameId, window: &mut Window, cx: &mut Context<Self>) {
+        let gid = id.clone();
+        self.run_bg(
+            window,
+            cx,
+            move |b| b.install_game(&gid, None).map_err(|e| e.to_string()),
+            |this, res, _, cx| match res {
+                Ok(m) => this.toast(m, cx),
+                Err(e) => this.toast(format!("Cannot install: {e}"), cx),
+            },
+        );
+    }
+
     pub fn play(&mut self, id: &GameId, window: &mut Window, cx: &mut Context<Self>) {
         if self.launching.is_some() {
+            return;
+        }
+        // Launching an owned but uninstalled game offers to install it instead.
+        if self.backend.game_detail(id).is_some_and(|d| !d.installed()) {
+            self.install(id, window, cx);
             return;
         }
         self.launching = Some(id.clone());
@@ -1093,7 +1127,7 @@ impl AppRoot {
     }
 
     fn text_input_focused(&self, window: &Window) -> bool {
-        [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args, &self.picker.pin]
+        [&self.lib.query, &self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b, &self.game.args, &self.picker.pin]
             .iter()
             .any(|i| i.focus.is_focused(window))
             || self.pedit.inputs().iter().any(|i| i.focus.is_focused(window))
@@ -1134,7 +1168,7 @@ impl AppRoot {
         for i in self.pedit.inputs() {
             i.take_external();
         }
-        for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.game.args] {
+        for i in [&self.settings.search, &self.settings.new_folder, &self.settings.new_profile, &self.settings.link_a, &self.settings.link_b, &self.game.args] {
             i.take_external();
         }
     }

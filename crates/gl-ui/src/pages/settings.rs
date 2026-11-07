@@ -267,7 +267,7 @@ impl AppRoot {
                 rows.push(self.setting_row(def, &t, window, cx));
             }
             match section {
-                Section::Stores => rows.push(self.stores_pane(&t, cx)),
+                Section::Stores => rows.push(self.stores_pane(&t, window, cx)),
                 Section::Controller => rows.push(self.controller_pane(&t, cx)),
                 Section::Profiles => rows.push(self.profiles_pane(&t, window, cx)),
                 Section::Updates => rows.push(self.updates_pane(&t, cx)),
@@ -362,9 +362,16 @@ impl AppRoot {
         root.into_any_element()
     }
 
-    fn stores_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn stores_pane(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
         let accounts = self.backend.accounts();
+        let linked = self.backend.linked_accounts();
+        let methods = self.backend.link_methods();
+        let mut extra: std::collections::HashMap<String, Vec<AnyElement>> = std::collections::HashMap::new();
+        for a in &accounts {
+            let rows = self.link_section(&a.provider, &linked, &methods, window, cx, &t);
+            extra.insert(a.provider.clone(), rows);
+        }
         let sync_line = self.sync_status.clone().unwrap_or_else(|| if self.syncing { "Syncing".into() } else { "Idle".into() });
         div()
             .flex()
@@ -386,7 +393,8 @@ impl AppRoot {
             .children(accounts.into_iter().map(|a| {
                 let p = a.provider.clone();
                 let connected = a.connected;
-                div()
+                let extra_rows = extra.remove(&a.provider).unwrap_or_default();
+                let header = div()
                     .py(t.s(12.0))
                     .px(t.s(14.0))
                     .flex()
@@ -418,9 +426,209 @@ impl AppRoot {
                                 cx.notify();
                             },
                         )),
-                    )
+                    );
+                div().flex().flex_col().child(header).children(extra_rows)
             }))
             .into_any_element()
+    }
+
+    /// Linked accounts of one store, the add-account button and (when open) the link form.
+    fn link_section(
+        &mut self,
+        provider: &str,
+        linked: &[crate::backend::LinkedAccountInfo],
+        methods: &[crate::backend::LinkMethod],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> Vec<AnyElement> {
+        use crate::stores::{AccountHealth, account_status};
+        let t = *t;
+        let now = crate::backend::now_unix();
+        let mut out: Vec<AnyElement> = Vec::new();
+        for a in linked.iter().filter(|a| a.provider == provider) {
+            let (health, line) = account_status(a, now);
+            let (prov, id) = (a.provider.clone(), a.id.clone());
+            out.push(
+                div()
+                    .py(t.s(8.0))
+                    .pl(t.s(46.0))
+                    .pr(t.s(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(t.s(12.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(div().w(t.s(8.0)).h(t.s(8.0)).flex_none().bg(match health {
+                        AccountHealth::Ok => t.ok,
+                        AccountHealth::Pending => t.faint,
+                        AccountHealth::Error => t.danger,
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.s(2.0))
+                            .child(div().text_size(t.s(13.0)).child(SharedString::from(a.label.clone())))
+                            .child(
+                                div()
+                                    .text_size(t.s(11.5))
+                                    .text_color(if health == AccountHealth::Error { t.danger } else { t.faint })
+                                    .child(SharedString::from(line)),
+                            ),
+                    )
+                    .child(
+                        button(SharedString::from(format!("unlink-{prov}-{id}")), "Remove", BtnKind::Danger, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let (p, i) = (prov.clone(), id.clone());
+                            this.run_bg(window, cx, move |b| b.unlink_account(&p, &i).map_err(|e| e.to_string()), |this, res, _, cx| {
+                                match res {
+                                    Ok(()) => this.toast("Account removed", cx),
+                                    Err(e) => this.toast(e, cx),
+                                }
+                                this.poll_backend(cx);
+                                cx.notify();
+                            });
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let Some(method) = methods.iter().find(|m| m.provider == provider).cloned() else { return out };
+        let open = self.settings.link.as_ref().filter(|f| f.method.provider == provider).cloned();
+        let Some(form) = open else {
+            let m = method.clone();
+            out.push(
+                div()
+                    .py(t.s(8.0))
+                    .pl(t.s(46.0))
+                    .pr(t.s(14.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(button(SharedString::from(format!("add-acct-{provider}")), "Add account", BtnKind::Ghost, &t).h(t.target(26.0)).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| this.open_link_form(m.clone(), window, cx),
+                    )))
+                    .into_any_element(),
+            );
+            return out;
+        };
+        let mut body = div()
+            .py(t.s(12.0))
+            .pl(t.s(46.0))
+            .pr(t.s(14.0))
+            .flex()
+            .flex_col()
+            .gap(t.s(8.0))
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.surface2_hsla())
+            .child(div().text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(form.method.instructions.clone())));
+        if let Some(url) = form.method.auth_url.clone() {
+            body = body.child(div().flex().child(button("link-open", "Open sign-in page", BtnKind::Ghost, &t).h(t.target(26.0)).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| match this.backend.open_url(&url) {
+                    Ok(()) => this.toast("Opened your browser", cx),
+                    Err(e) => this.toast(format!("Could not open the browser: {e}"), cx),
+                },
+            ))));
+        }
+        for (i, f) in form.method.fields.iter().enumerate().take(2) {
+            let focused = if i == 0 { self.settings.link_a.focus.is_focused(window) } else { self.settings.link_b.focus.is_focused(window) };
+            let last = i + 1 >= form.method.fields.len().min(2);
+            let st = if i == 0 { &self.settings.link_a } else { &self.settings.link_b };
+            let handler = cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let st = if i == 0 { &mut this.settings.link_a } else { &mut this.settings.link_b };
+                match AppRoot::input_key(ev, st, cx) {
+                    InputOutcome::Submit if last => this.submit_link(window, cx),
+                    InputOutcome::Submit => window.focus(&this.settings.link_b.focus, cx),
+                    InputOutcome::Cancel => this.close_link_form(cx),
+                    _ => {}
+                }
+                cx.notify();
+            });
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.s(3.0))
+                    .child(div().text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(if f.help.is_empty() { f.label.clone() } else { format!("{}  /  {}", f.label, f.help) })))
+                    .child(div().max_w(t.s(420.0)).child(input_box(SharedString::from(format!("link-{i}")), st, &f.label, focused, &t).on_key_down(handler))),
+            );
+        }
+        if let Some(e) = &form.error {
+            body = body.child(div().text_size(t.s(12.0)).text_color(t.danger).child(SharedString::from(e.clone())));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .gap(t.s(8.0))
+                .child(
+                    button("link-submit", if form.busy { "Linking..." } else { "Link account" }, BtnKind::Primary, &t)
+                        .disabled(form.busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit_link(window, cx))),
+                )
+                .child(button("link-cancel", "Cancel", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_link_form(cx)))),
+        );
+        out.push(body.into_any_element());
+        out
+    }
+
+    fn open_link_form(&mut self, method: crate::backend::LinkMethod, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.link_a.clear();
+        self.settings.link_b.clear();
+        self.settings.link_a.set_masked(method.fields.first().is_some_and(|f| f.secret));
+        self.settings.link_b.set_masked(method.fields.get(1).is_some_and(|f| f.secret));
+        self.settings.link = Some(crate::app::LinkForm { method, busy: false, error: None });
+        window.focus(&self.settings.link_a.focus, cx);
+        cx.notify();
+    }
+
+    fn close_link_form(&mut self, cx: &mut Context<Self>) {
+        self.settings.link_a.clear();
+        self.settings.link_b.clear();
+        self.settings.link = None;
+        cx.notify();
+    }
+
+    fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.settings.link.clone() else { return };
+        if form.busy {
+            return;
+        }
+        let values = [self.settings.link_a.text().to_string(), self.settings.link_b.text().to_string()];
+        let fields = match crate::stores::collect_link_fields(&form.method, &values) {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(f) = &mut self.settings.link {
+                    f.error = Some(e);
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(f) = &mut self.settings.link {
+            f.busy = true;
+            f.error = None;
+        }
+        let provider = form.method.provider.clone();
+        self.run_bg(window, cx, move |b| b.link_account(&provider, fields).map_err(|e| e.to_string()), |this, res, _, cx| {
+            match res {
+                Ok(a) => {
+                    this.settings.link_a.clear();
+                    this.settings.link_b.clear();
+                    this.settings.link = None;
+                    this.toast(format!("Linked {}", a.label), cx);
+                    this.poll_backend(cx);
+                }
+                Err(e) => {
+                    if let Some(f) = &mut this.settings.link {
+                        f.busy = false;
+                        f.error = Some(e);
+                    }
+                }
+            }
+            cx.notify();
+        });
     }
 
     fn profiles_pane(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

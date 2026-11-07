@@ -40,6 +40,11 @@ impl Inner {
         }
         let mut batches: Vec<DiscoveredBatch> = Vec::new();
         let mut scanned_ok: HashSet<ProviderId> = HashSet::new();
+        let mut account_batches: Vec<DiscoveredBatch> = Vec::new();
+        // (provider, external id) listed by a linked account and not known locally.
+        let mut account_keys: HashSet<(ProviderId, String)> = HashSet::new();
+        // (provider, external id) listed by a linked account that is also known locally.
+        let mut absorbed: HashSet<(ProviderId, String)> = HashSet::new();
 
         for p in self.cfg.registry.all() {
             if ctx.closed.load(Ordering::Relaxed) {
@@ -96,8 +101,32 @@ impl Inner {
                     Err(e) => notes.push(format!("{} library: {e}", p.name())),
                 }
             }
+            // Linked accounts: owned games per account. A game already known from the local scan (or the
+            // legacy key) only enriches that entry, so one install never shows up as two copies.
+            if !offline {
+                for (acct_id, res) in self.fetch_linked_owned(ctx, pid.as_str()) {
+                    self.record_account_sync(ctx, pid.as_str(), &acct_id, &res.as_ref().map(Vec::len).map_err(clone_err));
+                    match res {
+                        Ok(owned) => {
+                            let known: HashSet<&str> = items.iter().map(|g| g.external_id.as_str()).collect();
+                            let (dup, fresh): (Vec<_>, Vec<_>) = owned.into_iter().partition(|o| known.contains(o.external_id.as_str()));
+                            for d in &dup {
+                                absorbed.insert((pid.clone(), d.external_id.clone()));
+                            }
+                            items = combine(items, dup);
+                            let fresh = dedupe(fresh);
+                            for f in &fresh {
+                                account_keys.insert((pid.clone(), f.external_id.clone()));
+                            }
+                            account_batches.push(DiscoveredBatch { provider: pid.clone(), account: Some(acct_id), items: fresh });
+                        }
+                        Err(e) => notes.push(format!("{} account: {}", p.name(), crate::linking::describe_error(&e))),
+                    }
+                }
+            }
             batches.push(DiscoveredBatch { provider: pid, account: None, items: dedupe(items) });
         }
+        batches.extend(account_batches);
 
         // User library folders: one game per subfolder.
         let folders = ctx.setting("library.folders").map(|v| as_paths(&v)).unwrap_or_default();
@@ -175,18 +204,37 @@ impl Inner {
                 art_url: d.art_url.clone().or_else(|| old.and_then(|o| o.art_url.clone())),
             });
         }
-        // Installed sources that a successful scan no longer reports are marked not installed.
+        // Installed sources that a successful scan no longer reports are marked not installed. When a linked
+        // account lists the same game, its account copy represents it instead, so the local row is dropped.
+        let mut deletes: Vec<SourceId> = Vec::new();
         for s in &sources {
+            let pk = (s.provider.clone(), s.external_id.clone());
             if s.installed && scanned_ok.contains(&s.provider) && !seen.contains(&SourceKey::of(s)) {
-                let mut gone = s.clone();
-                gone.installed = false;
-                upserts.push(gone);
+                if s.account.is_none() && account_keys.contains(&pk) {
+                    deletes.push(s.id.clone());
+                } else {
+                    let mut gone = s.clone();
+                    gone.installed = false;
+                    upserts.push(gone);
+                }
+            } else if !s.installed && s.account.is_none() && account_keys.contains(&pk) {
+                deletes.push(s.id.clone());
+            } else if !s.installed && s.account.is_some() && absorbed.contains(&pk) {
+                // Now installed locally: the uninstalled account copy is redundant.
+                deletes.push(s.id.clone());
             }
         }
 
         let applied = {
             let mut db = ctx.db.lock().unwrap();
-            db.upsert_games(&new_games).and_then(|_| db.upsert_sources(&upserts))
+            let upserted: HashSet<&SourceId> = upserts.iter().map(|u| &u.id).collect();
+            deletes.retain(|d| !upserted.contains(d));
+            db.upsert_games(&new_games).and_then(|_| db.upsert_sources(&upserts)).and_then(|_| {
+                for d in &deletes {
+                    db.delete_source(d)?;
+                }
+                Ok(())
+            })
         };
         if let Err(e) = applied {
             notes.push(format!("Could not save the library: {e}"));
@@ -213,7 +261,7 @@ impl Inner {
     fn provider_config(&self, ctx: &Ctx, pid: &ProviderId) -> Option<ProviderConfig> {
         let acct = {
             let db = ctx.db.lock().unwrap();
-            db.list_accounts().ok()?.into_iter().find(|a| a.provider == *pid)?
+            db.list_accounts().ok()?.into_iter().find(|a| a.provider == *pid && !crate::linking::is_linked(a))?
         };
         if acct.config.get("connected").and_then(|v| v.as_bool()) == Some(false) {
             return None;
@@ -322,6 +370,17 @@ pub(crate) fn combine(installed: Vec<DiscoveredGame>, owned: Vec<DiscoveredGame>
         }
     }
     out
+}
+
+fn clone_err(e: &gl_core::Error) -> gl_core::Error {
+    use gl_core::Error as E;
+    match e {
+        E::NotFound(m) => E::NotFound(m.clone()),
+        E::Unsupported(m) => E::Unsupported(m.clone()),
+        E::Auth(m) => E::Auth(m.clone()),
+        E::Io(m) => E::Io(m.clone()),
+        E::Other(m) => E::Other(m.clone()),
+    }
 }
 
 fn dedupe(items: Vec<DiscoveredGame>) -> Vec<DiscoveredGame> {

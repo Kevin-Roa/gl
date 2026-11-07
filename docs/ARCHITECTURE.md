@@ -48,3 +48,7 @@ Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives t
 ## Storage and encryption
 
 One database per profile. The file is encrypted with SQLCipher (default feature `sqlcipher`) using a 256-bit data key: Argon2id from a PIN, or a random key in the OS keychain. Contributors can opt out with `--no-default-features`, which gives plain SQLite. `RealBackend` reports the result as the read-only setting `profile.encrypted`.
+
+## Linked store accounts
+
+`gl-providers/src/link.rs` has one `AccountLinker` per store (Steam key + SteamID/vanity, itch API key, GOG OAuth paste-code, Epic via legendary, Xbox label only) over a mockable `Transport`. `gl-backend/src/linking.rs` stores each account as a row in the profile database (non-secret config and sync status) with secrets in the keychain under the profile id, so accounts and credentials are per profile and a store can have several. Sync lists each account's owned games; games already known locally are merged into that entry, the rest become not-installed sources (badge in the library) with `Backend::install_game` opening a store deep link (e.g. `steam://install/<id>`).

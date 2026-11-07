@@ -73,6 +73,42 @@ pub fn store_initial(id: &str) -> Cow<'static, str> {
     }
 }
 
+/// Health of a linked account, for the dot colour and the status line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountHealth {
+    Ok,
+    Pending,
+    Error,
+}
+
+/// (health, status text) for a linked account row. Errors win over a stale last-sync time.
+pub fn account_status(a: &crate::backend::LinkedAccountInfo, now: i64) -> (AccountHealth, String) {
+    if let Some(e) = &a.error {
+        let when = a.last_sync.map(|t| format!(" Last good sync {}.", crate::backend::fmt_ago(Some(t), now))).unwrap_or_default();
+        return (AccountHealth::Error, format!("{e}{when}"));
+    }
+    match a.last_sync {
+        None => (AccountHealth::Pending, "Waiting for the first sync".to_string()),
+        Some(t) => {
+            let n = if a.games == 1 { "1 game".to_string() } else { format!("{} games", a.games) };
+            (AccountHealth::Ok, format!("{n}  /  synced {}", crate::backend::fmt_ago(Some(t), now)))
+        }
+    }
+}
+
+/// Values for the link form in field order; `Err` names the first required field left empty.
+pub fn collect_link_fields(method: &crate::backend::LinkMethod, values: &[String]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for (i, f) in method.fields.iter().enumerate() {
+        let v = values.get(i).map(|s| s.trim()).unwrap_or("");
+        if v.is_empty() {
+            return Err(format!("Enter {}", f.label.to_lowercase()));
+        }
+        out.insert(f.key.clone(), v.to_string());
+    }
+    Ok(out)
+}
+
 /// Square icon tile with the store initial (placeholder until brand logos are supplied).
 pub fn store_icon(id: &str, size: f32, t: &Theme) -> AnyElement {
     div()
@@ -114,6 +150,39 @@ mod tests {
         assert_eq!(store_initial("humble"), "H");
         assert_eq!(store_name(""), "Other");
         assert_eq!(store_code(""), "??");
+    }
+
+    fn acct(last: Option<i64>, games: usize, error: Option<&str>) -> crate::backend::LinkedAccountInfo {
+        crate::backend::LinkedAccountInfo { provider: "steam".into(), id: "1".into(), label: "Kev".into(), last_sync: last, games, error: error.map(str::to_string) }
+    }
+
+    #[test]
+    fn account_status_lines() {
+        assert_eq!(account_status(&acct(None, 0, None), 100).0, AccountHealth::Pending);
+        let (h, s) = account_status(&acct(Some(0), 1, None), 7200);
+        assert_eq!(h, AccountHealth::Ok);
+        assert!(s.starts_with("1 game") && s.contains("2 h ago"), "{s}");
+        let (h, s) = account_status(&acct(Some(0), 5, Some("Sign-in needed")), 7200);
+        assert_eq!(h, AccountHealth::Error);
+        assert!(s.starts_with("Sign-in needed") && s.contains("Last good sync"), "{s}");
+        assert_eq!(account_status(&acct(None, 0, Some("bad")), 1).1, "bad");
+    }
+
+    #[test]
+    fn link_fields_are_collected_and_validated() {
+        let m = crate::backend::LinkMethod {
+            provider: "steam".into(),
+            fields: vec![
+                crate::backend::LinkFieldInfo { key: "api_key".into(), label: "Web API key".into(), secret: true, help: String::new() },
+                crate::backend::LinkFieldInfo { key: "account".into(), label: "Profile".into(), secret: false, help: String::new() },
+            ],
+            instructions: String::new(),
+            auth_url: None,
+        };
+        let ok = collect_link_fields(&m, &[" K ".into(), "me".into()]).unwrap();
+        assert_eq!(ok["api_key"], "K");
+        assert_eq!(collect_link_fields(&m, &["K".into(), "  ".into()]).unwrap_err(), "Enter profile");
+        assert!(collect_link_fields(&m, &[]).is_err());
     }
 
     #[test]

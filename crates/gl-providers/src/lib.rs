@@ -4,6 +4,7 @@ pub mod emulator;
 pub mod epic;
 pub mod gog;
 pub mod itch;
+pub mod link;
 pub mod registry;
 pub mod scanner;
 pub(crate) mod sqlite;
