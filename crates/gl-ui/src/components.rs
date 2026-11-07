@@ -5,6 +5,8 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Window, div, px, relative,
 };
+
+pub use crate::scrollbar::{scrollbar, scrollbar_list};
 use gpui_base::{
     Button, Slider, SliderIndicator, SliderThumb, SliderTrack, Switch, slider::SliderState,
 };

@@ -28,6 +28,7 @@ impl Inner {
             self.enrich(ctx, &mut notes);
         }
         *self.sync_notes.lock().unwrap() = notes;
+        ctx.art.request_preload();
         self.set_status(None);
         self.bump();
     }

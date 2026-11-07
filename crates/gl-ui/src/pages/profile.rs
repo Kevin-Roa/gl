@@ -82,7 +82,7 @@ impl AppRoot {
         };
 
         let editor = self.profile_editor(&t, window, cx);
-        div()
+        let page = div()
             .id("profile-scroll")
             .size_full()
             .overflow_y_scroll()
@@ -137,7 +137,7 @@ impl AppRoot {
                             .child(panel("By store", prov_rows))
                             .child(panel("By genre", genre_rows)),
                     ),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-profile", &self.profile_scroll, &t)).into_any_element()
     }
 }

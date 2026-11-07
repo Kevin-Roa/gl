@@ -15,13 +15,24 @@ use crate::{
     app::{AppRoot, Nav, ViewMode},
     focus::{NodeKind, lib_key, tracker},
     backend::{GameRow, InstalledFilter, SortKey, fmt_ago, fmt_hours, now_unix},
-    components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, segmented},
+    components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, scrollbar, scrollbar_list, segmented},
     pages::provider_code,
     style::{FONT_MONO, Theme, rgb_hsla, transparent},
 };
 
 const GRID_GAP: f32 = 18.0;
 const PAD: f32 = 36.0;
+/// Horizontal chrome around a cover in a grid cell (3px padding + 1px border each side).
+const CELL_CHROME: f32 = 8.0;
+/// Space kept clear at the right edge for the overlay scrollbar.
+const SCROLLBAR_RESERVE: f32 = 12.0;
+
+/// Columns that fit in `vw` with `side` padding on each side and the scrollbar gutter, for
+/// cells `cell_w` wide separated by `gap`. Always at least 1, never wider than the row.
+fn grid_cols(vw: f32, side: f32, cell_w: f32, gap: f32) -> usize {
+    let avail = vw - side * 2.0 - SCROLLBAR_RESERVE.min(side);
+    (((avail + gap) / (cell_w + gap)).floor() as usize).max(1)
+}
 
 impl AppRoot {
     pub fn lib_select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -74,9 +85,8 @@ impl AppRoot {
 
     fn grid_metrics(&self, t: &Theme, cx: &gpui::App, vw: f32) -> (f32, usize) {
         let cw = (self.prefs(cx).num("library.cover_width") as f32 * t.scale.min(1.25)).round();
-        let avail = vw - PAD * 2.0 * t.scale.min(1.2);
-        let cols = (((avail + GRID_GAP) / (cw + GRID_GAP)).floor() as usize).max(1);
-        (cw, cols)
+        let side = f32::from(t.s(PAD));
+        (cw, grid_cols(vw, side, cw + CELL_CHROME, GRID_GAP))
     }
 
     pub fn render_library(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -151,7 +161,7 @@ impl AppRoot {
                 let rows_n = n.div_ceil(cols);
                 let ch = (cw * 1.4).round();
                 let row_h = ch + t.scale * 48.0 + GRID_GAP;
-                uniform_list(
+                let list = uniform_list(
                     "lib-grid",
                     rows_n,
                     cx.processor(move |this, range: Range<usize>, window, cx| {
@@ -168,8 +178,8 @@ impl AppRoot {
                     }),
                 )
                 .track_scroll(&self.lib.grid_scroll)
-                .size_full()
-                .into_any_element()
+                .size_full();
+                div().relative().size_full().child(list).child(scrollbar_list("sb-lib-grid", &self.lib.grid_scroll, &t)).into_any_element()
             }
             ViewMode::List => self.list_view(&t, false, cx),
             ViewMode::Detail => {
@@ -336,7 +346,7 @@ impl AppRoot {
         let n = self.lib.rows.len();
         let row_h = t.scale * if compact { 38.0 } else { 40.0 };
         let _ = t;
-        uniform_list(
+        let list = uniform_list(
             "lib-list",
             n,
             cx.processor(move |this, range: Range<usize>, _window, cx| {
@@ -376,8 +386,8 @@ impl AppRoot {
             }),
         )
         .track_scroll(&self.lib.list_scroll)
-        .size_full()
-        .into_any_element()
+        .size_full();
+        div().relative().size_full().child(list).child(scrollbar_list("sb-lib-list", &self.lib.list_scroll, &t)).into_any_element()
     }
 
     fn detail_panel(&mut self, sel: Option<GameRow>, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -401,10 +411,12 @@ impl AppRoot {
         } else {
             button("dp-inst", "Install", BtnKind::Primary, &t).w(t.s(100.0)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.install(&id, window, cx))).into_any_element()
         };
-        div()
+        let bar = scrollbar("sb-lib-detail", &self.lib.detail_scroll, &t);
+        let panel = div()
             .id("detail-panel")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.lib.detail_scroll)
             .p(t.s(24.0))
             .flex()
             .gap(t.s(24.0))
@@ -428,7 +440,30 @@ impl AppRoot {
                         fmt_ago(row.last_played, now_unix()),
                         row.rating.map(|r| format!("{r:.0}")).unwrap_or("-".into())
                     )))),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(panel).child(bar).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_never_overflows_at_any_width() {
+        for scale in [1.0f32, 1.25, 1.5] {
+            let side = (PAD * scale).round();
+            for cw in [140.0f32, 180.0, 220.0] {
+                let cell = cw * scale.min(1.25) + CELL_CHROME;
+                for vw in (500..3000).step_by(7) {
+                    let vw = vw as f32;
+                    let cols = grid_cols(vw, side, cell, GRID_GAP);
+                    let used = cols as f32 * cell + (cols as f32 - 1.0) * GRID_GAP + side * 2.0;
+                    if cols > 1 {
+                        assert!(used <= vw, "vw {vw} cw {cw} cols {cols} used {used}");
+                    }
+                }
+            }
+        }
     }
 }

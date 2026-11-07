@@ -401,10 +401,10 @@ fn art_never_blocks_arrives_later_and_persists_in_the_blob_store() {
     let r = unlocked(true);
     sync_now(&r);
     let id = r.be.list_games(&GameFilter::default())[0].id.clone();
-    let before = r.be.change_counter();
+    let before = r.be.art_counter();
     assert!(r.be.art_image(&id, ArtKind::Hero).is_none(), "first call must not block or return data");
     wait_for("art", || r.be.art_image(&id, ArtKind::Hero).is_some());
-    assert!(r.be.change_counter() > before);
+    assert!(r.be.art_counter() > before);
     let img = r.be.art_image(&id, ArtKind::Hero).unwrap();
     assert_eq!((img.w, img.h), (64, 32));
     assert_eq!(img.luma.len(), 64 * 32);

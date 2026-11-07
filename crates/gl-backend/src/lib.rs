@@ -37,7 +37,6 @@ use std::{
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
     },
     time::Duration,
 };
@@ -128,6 +127,10 @@ pub(crate) struct Inner {
     pub secrets: Arc<dyn SecretStore>,
     pub mgr: ProfileManager,
     pub counter: AtomicU64,
+    /// Bumped when art arrives; polled separately so scrolling does not refresh the library.
+    pub art_counter: AtomicU64,
+    /// The profile context most recently locked; background jobs may briefly outlive it.
+    pub released: Mutex<Option<std::sync::Weak<Ctx>>>,
     pub ctx: RwLock<Option<Arc<Ctx>>>,
     pub status: Mutex<Option<String>>,
     pub syncing: AtomicBool,
@@ -189,6 +192,10 @@ impl Inner {
         self.counter.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn bump_art(&self) {
+        self.art_counter.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn ctx(&self) -> Option<Arc<Ctx>> {
         self.ctx.read().ok()?.clone()
     }
@@ -221,6 +228,8 @@ impl RealBackend {
             cfg,
             mgr,
             counter: AtomicU64::new(0),
+            art_counter: AtomicU64::new(0),
+            released: Mutex::new(None),
             ctx: RwLock::new(None),
             status: Mutex::new(None),
             syncing: AtomicBool::new(false),
@@ -418,6 +427,15 @@ impl Backend for RealBackend {
         self.inner.counter.load(Ordering::Relaxed)
     }
 
+    fn art_counter(&self) -> u64 {
+        self.inner.art_counter.load(Ordering::Relaxed)
+    }
+
+    fn art_cache_dir(&self) -> Option<std::path::PathBuf> {
+        let ctx = self.inner.ctx()?;
+        Some(self.inner.data_dir.join("cache").join("grids").join(ctx.profile.id.to_string()))
+    }
+
     fn art_image(&self, id: &GameId, kind: ArtKind) -> Option<Arc<ArtImage>> {
         self.inner.ctx()?.art.get_or_schedule(id, kind)
     }
@@ -591,7 +609,6 @@ impl Backend for RealBackend {
         }
         let hues = db.get_setting::<HashMap<String, (f32, f32)>>("art.hues").ok().flatten().unwrap_or_default();
 
-        let (tx, rx) = mpsc::channel();
         let ctx = Arc::new(Ctx {
             profile,
             db: Mutex::new(db),
@@ -600,10 +617,12 @@ impl Backend for RealBackend {
             settings: RwLock::new(settings),
             hues: Mutex::new(hues),
             hues_dirty: AtomicBool::new(false),
-            art: ArtState::new(tx),
+            art: ArtState::new(),
             net: Mutex::new(None),
         });
-        art::spawn_worker(self.inner.clone(), Arc::downgrade(&ctx), rx);
+        art::spawn_worker(self.inner.clone(), Arc::downgrade(&ctx), ctx.art.shared());
+        // Warm the art cache for the whole library right away (cached rows paint first).
+        ctx.art.request_preload();
         self.lock_profile();
         *self.inner.ctx.write().unwrap() = Some(ctx);
         self.inner.bump();
@@ -617,6 +636,7 @@ impl Backend for RealBackend {
     fn lock_profile(&self) {
         let old = self.inner.ctx.write().unwrap().take();
         if let Some(c) = old {
+            *self.inner.released.lock().unwrap() = Some(Arc::downgrade(&c));
             c.closed.store(true, Ordering::Relaxed);
             c.art.close();
             if c.hues_dirty.swap(false, Ordering::Relaxed) {
@@ -667,7 +687,46 @@ impl Backend for RealBackend {
         if self.inner.ctx().is_some_and(|c| &c.profile.id == id) {
             self.lock_profile();
         }
-        self.inner.mgr.delete(id).map_err(se)?;
+        // A background art job may still hold the database for a moment after locking.
+        let released = self.inner.released.lock().unwrap().take();
+        if let Some(w) = released {
+            for _ in 0..80 {
+                if w.strong_count() == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        if let Err(e) = self.inner.mgr.delete(id) {
+            // The registry entry goes first; if only removing the (briefly locked) folder
+            // failed, finish that part with a few retries instead of leaving it behind.
+            let gone = self.inner.mgr.list().is_ok_and(|l| l.iter().all(|p| &p.id != id));
+            if !gone {
+                return Err(se(e));
+            }
+            let dir = self.inner.mgr.profile_dir(id);
+            let mut last = None;
+            for _ in 0..40 {
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => {
+                        last = None;
+                        break;
+                    }
+                    Err(e) if !dir.exists() => {
+                        let _ = e;
+                        last = None;
+                        break;
+                    }
+                    Err(e) => last = Some(e),
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if let Some(e) = last {
+                return Err(Error::Other(format!("io: {e}")));
+            }
+        }
+        let _ = std::fs::remove_dir_all(self.inner.data_dir.join("cache").join("art").join(id.to_string()));
+        let _ = std::fs::remove_dir_all(self.inner.data_dir.join("cache").join("grids").join(id.to_string()));
         self.inner.bump();
         Ok(())
     }

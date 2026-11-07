@@ -167,15 +167,15 @@ impl AppRoot {
             .child(self.sources_card(&d, &t, this_running, window, cx))
             .child(self.launch_options_card(&d, &t, window, cx));
 
-        div()
+        let page = div()
             .id("game-scroll")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.game.scroll)
             .child(div().relative().w_full().h(px(hero_h)).child(hero_block))
             .child(div().px(pad).pb(t.s(48.0)).flex().gap(t.s(40.0)).child(left).child(right))
-            .child(div().px(pad).pb(t.s(24.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play / stop"), (UiAction::Back, "Back")], &t, cx)))
-            .into_any_element()
+            .child(div().px(pad).pb(t.s(24.0)).child(self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play / stop"), (UiAction::Back, "Back")], &t, cx)));
+        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-game", &self.game.scroll, &t)).into_any_element()
     }
 
     fn playtime_card(&self, d: &GameDetail, t: &Theme, now: i64) -> AnyElement {

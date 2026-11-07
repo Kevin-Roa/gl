@@ -947,7 +947,7 @@ impl AppRoot {
             .child(footer);
 
         let scroll = self.onboard.as_ref().map(|o| o.scroll.clone()).unwrap_or_default();
-        div()
+        let page = div()
             .id("ob-scroll")
             .size_full()
             .overflow_y_scroll()
@@ -963,7 +963,7 @@ impl AppRoot {
                     .py(t.s(24.0))
                     .child(card)
                     .child(hints),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-onboarding", &scroll, &t)).into_any_element()
     }
 }

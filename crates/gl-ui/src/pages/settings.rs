@@ -340,6 +340,13 @@ impl AppRoot {
                 Section::Controller => Preview::Controller,
                 Section::Library => Preview::LibraryView,
             });
+        let center = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(center.size_full())
+            .child(crate::components::scrollbar("sb-settings", &self.settings.scroll, &t));
         let mut root = div().size_full().flex().child(nav).child(center);
         if vw >= 1040.0 {
             let preview = self.render_preview(kind, &t, window, cx);

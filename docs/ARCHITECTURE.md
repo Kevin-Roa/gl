@@ -41,6 +41,16 @@ gl-launch: Source + settings layers -> gl-platform spawn -> session -> PlaySessi
 
 `gl-ui/src/onboarding.rs` is the pure wizard (steps, name/PIN validation, transitions, the settings the library step writes); `pages/onboarding.rs` renders it over the profile-picker route and calls `Backend::create_profile_full` (name, hue, optional PIN; returns the one-time recovery key), then `unlock_profile`, settings and `sync`. Library choices are held in the wizard and written after unlock because settings live in the profile database. `RealBackend::sync` coalesces a request made during a running sync into one follow-up run so those settings are picked up.
 
+## Art caching
+
+Art is cached in three layers so scrolling and restarts never decode or dither on the UI thread:
+
+1. `gl-backend/src/art.rs` decodes sources off-thread into 8-bit luma and persists the result under `<data>/cache/art/<profile>/` (keyed by game id, kind and a hash of the source bytes). Visible requests use a high-priority queue (newest first); a preloader warms the whole library at low priority after unlock and after each sync. A separate `art_counter` signals arrivals without a full library refresh.
+2. `gl-ui/src/gridcache.rs` holds dithered `LevelGrid`s (key: id, variant, grid size, mask, light/dark) in memory and in `<data>/cache/grids/<profile>/`. The previous session's grids are read back at startup and shown immediately, then verified against the decoded image and recomputed only if the art changed.
+3. `ImageCache` keeps the rendered textures (LRU). While a grid is pending it paints a flat placeholder and the app repaints when `GridCache::done()` ticks.
+
+Scrollbars: `components::scrollbar` / `scrollbar_list` (implemented in `scrollbar.rs`) are thin overlay bars that fade after inactivity and can be dragged. Add one as a child of the `.relative()` container around the scrolling element.
+
 ## Settings
 
 Settings are declared once in `gl-ui/src/schema.rs` (`DEFS`). One `Def` drives the control, its live preview, the command palette entry and the search entry.

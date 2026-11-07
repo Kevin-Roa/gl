@@ -198,7 +198,7 @@ impl AppRoot {
             &t,
             cx,
         );
-        div()
+        let page = div()
             .id("home-scroll")
             .size_full()
             .overflow_y_scroll()
@@ -228,8 +228,8 @@ impl AppRoot {
                             .child(div().id("ready-row").flex().gap(t.s(14.0)).overflow_x_scroll().track_scroll(&self.home_ready_scroll).children(ready_cards)),
                     )
                     .child(hints),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(page).child(crate::components::scrollbar("sb-home", &self.home_scroll, &t)).into_any_element()
     }
 }
 
