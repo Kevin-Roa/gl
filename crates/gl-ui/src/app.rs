@@ -252,6 +252,8 @@ pub struct AppRoot {
     pub art: Rc<RefCell<ArtStore>>,
     writer: mpsc::Sender<WriteMsg>,
     pub last_change: u64,
+    pub last_art: u64,
+    pub last_grids: u64,
     pub last_poll: Instant,
     pub sync_status: Option<String>,
     pub syncing: bool,
@@ -325,6 +327,8 @@ impl AppRoot {
             art: Rc::new(RefCell::new(ArtStore::default())),
             writer,
             last_change,
+            last_art: 0,
+            last_grids: 0,
             last_poll: Instant::now(),
             sync_status: None,
             syncing: false,
@@ -812,6 +816,32 @@ impl AppRoot {
         }
     }
 
+    /// Every tick: art that finished loading or processing in the background.
+    fn poll_art(&mut self, cx: &mut Context<Self>) {
+        // Re-ask only for entries that had none, without the full library refresh a data
+        // change implies.
+        let ac = self.backend.art_counter();
+        if ac != self.last_art {
+            self.last_art = ac;
+            self.art.borrow_mut().retry_unready();
+            cx.notify();
+        }
+        // Processed-art cache follows the active profile; finished grids repaint.
+        let dir = self.backend.art_cache_dir();
+        {
+            let covers = self.covers.borrow();
+            if covers.grids.dir() != dir {
+                covers.grids.set_dir(dir);
+                cx.notify();
+            }
+            let done = covers.grids.done();
+            if done != self.last_grids {
+                self.last_grids = done;
+                cx.notify();
+            }
+        }
+    }
+
     /// Library data moved in the background: refresh lists, details and art.
     pub fn on_data_changed(&mut self, cx: &mut Context<Self>) {
         self.art.borrow_mut().invalidate();
@@ -891,6 +921,7 @@ impl AppRoot {
                 self.toast = None;
                 cx.notify();
             }
+        self.poll_art(cx);
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
             self.last_poll = Instant::now();
             self.poll_backend(cx);

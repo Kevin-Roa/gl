@@ -90,6 +90,16 @@ impl ArtStore {
         }
     }
 
+    /// New art may have arrived: entries without an image are asked for again on next use.
+    /// Entries that already have one are untouched.
+    pub fn retry_unready(&mut self) {
+        for (slot, stale) in self.map.values_mut() {
+            if !matches!(slot, Slot::Ready(_)) {
+                *stale = true;
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -119,6 +129,20 @@ mod tests {
         assert!(s.get(&id, ArtKind::Hero).is_some());
         assert!(s.get(&id, ArtKind::Cover).is_none());
         assert_eq!(s.take_requests().len(), 1);
+    }
+
+    #[test]
+    fn retry_unready_requeues_only_entries_without_art() {
+        let mut s = ArtStore::default();
+        let (a, b) = (GameId::new("a"), GameId::new("b"));
+        s.get(&a, ArtKind::Cover);
+        s.get(&b, ArtKind::Cover);
+        s.take_requests();
+        s.finish(vec![((a.clone(), ArtKind::Cover), Some(img(1))), ((b.clone(), ArtKind::Cover), None)]);
+        s.retry_unready();
+        assert!(s.get(&a, ArtKind::Cover).is_some());
+        assert!(s.get(&b, ArtKind::Cover).is_none());
+        assert_eq!(s.take_requests(), vec![(b, ArtKind::Cover)]);
     }
 
     #[test]

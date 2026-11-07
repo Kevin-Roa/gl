@@ -12,7 +12,11 @@ use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, canvas};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
-use crate::{backend::ArtImage, particles::Particles};
+use crate::{
+    backend::ArtImage,
+    gridcache::{GridCache, GridKey, Lookup, compute},
+    particles::Particles,
+};
 
 /// Dither a real image into a `gw x gh` grid. The source is centre-cropped (biased a little
 /// toward the top) to the target aspect, then quantized with the mask. `shift` is the
@@ -471,6 +475,9 @@ pub struct StaticKey {
     pub mask: Mask,
     /// Pointer identity of the real art used (0 for generated).
     pub art: usize,
+    /// Where the grid came from: 0 generated, 1 persisted real grid (image not loaded yet),
+    /// 2 real grid for the loaded image.
+    pub src: u8,
 }
 
 /// LRU of rendered static textures. Evicted images are queued in `dead` so the caller can
@@ -481,14 +488,39 @@ pub struct ImageCache {
     cap: usize,
     pub dead: Vec<Arc<RenderImage>>,
     generator: Generator,
-    grid: LevelGrid,
     pub hits: u64,
     pub misses: u64,
+    /// Processed-grid cache (persistent, background): real art is never dithered here.
+    pub grids: GridCache,
+    grid_epoch: u64,
+    blanks: HashMap<(u32, u32, [u8; 3]), Arc<RenderImage>>,
 }
 
 impl ImageCache {
     pub fn new(cap: usize) -> Self {
-        Self { map: HashMap::new(), tick: 0, cap, dead: Vec::new(), generator: Generator::new(), grid: LevelGrid::default(), hits: 0, misses: 0 }
+        Self {
+            map: HashMap::new(),
+            tick: 0,
+            cap,
+            dead: Vec::new(),
+            generator: Generator::new(),
+            hits: 0,
+            misses: 0,
+            grids: GridCache::new(),
+            grid_epoch: 0,
+            blanks: HashMap::new(),
+        }
+    }
+
+    /// Flat page-coloured placeholder shown while a grid is being prepared in the background.
+    fn blank(&mut self, pw: usize, ph: usize, bg: Rgb) -> Arc<RenderImage> {
+        if self.blanks.len() > 32 {
+            self.dead.extend(self.blanks.drain().map(|(_, i)| i));
+        }
+        self.blanks
+            .entry((pw as u32, ph as u32, bg))
+            .or_insert_with(|| render_image([bg[2], bg[1], bg[0], 255].repeat(pw * ph), pw as u32, ph as u32))
+            .clone()
     }
 
     pub fn len(&self) -> usize {
@@ -502,6 +534,7 @@ impl ImageCache {
     /// Drop everything (e.g. theme or scale changed).
     pub fn clear(&mut self) {
         self.dead.extend(self.map.drain().map(|(_, (i, _))| i));
+        self.dead.extend(self.blanks.drain().map(|(_, i)| i));
     }
 
     pub fn flush_dead(&mut self, window: &mut Window) {
@@ -528,7 +561,20 @@ impl ImageCache {
     ) -> Arc<RenderImage> {
         let (pw, ph) = ((w * sf).round().max(1.0) as usize, (h * sf).round().max(1.0) as usize);
         let cell = cell_px(scale, sf);
-        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, art: real.map_or(0, |a| Arc::as_ptr(a) as usize) };
+        let epoch = self.grids.epoch();
+        if epoch != self.grid_epoch {
+            self.grid_epoch = epoch;
+            self.clear();
+        }
+        let (gw, gh) = (pw.div_ceil(cell), ph.div_ceil(cell));
+        let gkey = GridKey { id: id.to_string(), variant, gw: gw as u32, gh: gh as u32, mask, light, real: true };
+        let (cached_grid, src) = match self.grids.lookup(&gkey, real) {
+            Lookup::Ready(g) => (Some(g), if real.is_some() { 2 } else { 1 }),
+            // Being prepared off-thread: flat placeholder now, the app repaints when done.
+            Lookup::Pending => return self.blank(pw, ph, bg),
+            Lookup::Absent => (None, 0),
+        };
+        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, art: real.map_or(0, |a| Arc::as_ptr(a) as usize), src };
         self.tick += 1;
         if let Some((img, used)) = self.map.get_mut(&key) {
             *used = self.tick;
@@ -536,17 +582,18 @@ impl ImageCache {
             return img.clone();
         }
         self.misses += 1;
-        let (gw, gh) = (pw.div_ceil(cell), ph.div_ceil(cell));
-        let hash = gl_core::stable_hash(id) ^ (variant as u64).wrapping_mul(0x9E37_79B9);
-        let params = GenParams::from_hash(hash);
-        let t = 4.0 + (hash % 400) as f32 / 10.0;
-        match real {
-            Some(art) => self.grid = real_grid(art, gw, gh, mask, 0.0, light),
-            None => self.generator.levels(&mut self.grid, gw, gh, &params, t, mask, None, 0.0),
-        }
+        // Real art comes from the grid cache; only the generated landscape (no art exists)
+        // is made here.
+        let grid = match &cached_grid {
+            Some(g) => g.clone(),
+            None => {
+                let gk = GridKey { real: false, ..gkey };
+                Arc::new(compute(&mut self.generator, &gk, None))
+            }
+        };
         let pal = Palette::for_theme(hue, sat, light);
         let mut rgba = vec![0u8; gw * gh * 4];
-        self.grid.to_rgba(&pal, bg, &mut rgba);
+        grid.to_rgba(&pal, bg, &mut rgba);
         let mut bgra = Vec::new();
         upscale_bgra(&rgba, gw, cell, pw, ph, &mut bgra);
         let img = render_image(bgra, pw as u32, ph as u32);

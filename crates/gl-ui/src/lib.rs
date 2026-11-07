@@ -6,6 +6,7 @@ pub mod components;
 pub mod demo;
 pub mod edit;
 pub mod focus;
+pub mod gridcache;
 pub mod input;
 pub mod onboarding;
 pub mod pad;
