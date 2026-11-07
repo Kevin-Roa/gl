@@ -1004,6 +1004,13 @@ impl AppRoot {
     // ----- navigation commands (keyboard now, gamepad later) ---------------------------------
 
     pub fn dispatch_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pad.test_mode {
+            // Controller test mode swallows navigation; Esc leaves it.
+            if nav == Nav::Back {
+                self.pad_exit_test(cx);
+            }
+            return;
+        }
         if self.palette.is_some() {
             self.palette_nav(nav, window, cx);
             return;
@@ -1091,6 +1098,9 @@ impl AppRoot {
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pad.test_mode {
+            return;
+        }
         match self.route {
             Route::Library => window.focus(&self.lib.query.focus, cx),
             Route::Settings => window.focus(&self.settings.search.focus, cx),

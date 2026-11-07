@@ -156,6 +156,8 @@ pub fn to_do(a: &Action) -> Option<Do> {
 pub enum HitKind {
     Command(Action),
     Game(GameId),
+    /// A tier: entering it lists its children. Holds the full path of the category.
+    Category(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +170,144 @@ pub struct PalHit {
     pub score: i64,
     pub kind: HitKind,
     pub installed: bool,
+    /// Hierarchical location, ending in the entry itself (e.g. Settings / Display / Theme).
+    pub path: Vec<String>,
+}
+
+/// Where a command lives in the palette hierarchy; the last element is the entry itself.
+pub fn cmd_path(id: &str, group: &str, title: &str) -> Vec<String> {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    if id.starts_with("nav.") {
+        return v(&["Go to", title.strip_prefix("Go to ").unwrap_or(title)]);
+    }
+    if id == "settings.reset" {
+        return v(&["Settings", title]);
+    }
+    if id.starts_with("settings.") {
+        return v(&["Settings", title.strip_prefix("Settings: ").unwrap_or(title)]);
+    }
+    if let Some(sec) = group.strip_prefix("Setting: ") {
+        return v(&["Settings", sec, title]);
+    }
+    if group == "Game" {
+        return v(&["Current game", title]);
+    }
+    v(&[group, title])
+}
+
+const ROOT_ORDER: [&str; 6] = ["Go to", "Games", "Current game", "Library", "Settings", "Appearance"];
+
+/// Entries of one tier. `path` is the category being browsed (empty for the top level).
+pub fn browse(idx: &mut PaletteIndex, path: &[String], ctx: &CommandContext) -> Vec<PalHit> {
+    // (path, hit) for every enabled command.
+    let cmds: Vec<(Vec<String>, PalHit)> = idx
+        .registry
+        .search("", ctx, usize::MAX)
+        .into_iter()
+        .filter_map(|h| {
+            let cmd = idx.registry.get(&h.id)?;
+            let p = cmd_path(&h.id, &h.group, &h.title);
+            Some((
+                p.clone(),
+                PalHit {
+                    segs: vec![Segment { text: h.title.clone(), hit: false }],
+                    kind: HitKind::Command(cmd.action.clone()),
+                    id: h.id,
+                    title: h.title,
+                    group: h.group,
+                    shortcut: h.shortcut,
+                    score: h.score,
+                    installed: true,
+                    path: p,
+                },
+            ))
+        })
+        .collect();
+    // Paths that have something below them (a section command is also a category).
+    let parents: std::collections::HashSet<Vec<String>> = cmds.iter().flat_map(|(p, _)| (1..p.len()).map(|n| p[..n].to_vec())).collect();
+    let mut cats: Vec<(String, usize)> = Vec::new();
+    let mut leaves: Vec<PalHit> = Vec::new();
+    let mut open: Option<PalHit> = None;
+    let mut add_cat = |name: &str, n: usize| match cats.iter_mut().find(|(c, _)| c == name) {
+        Some(c) => c.1 += n,
+        None => cats.push((name.to_string(), n)),
+    };
+    for (p, hit) in cmds {
+        if p.len() <= path.len() || p[..path.len()] != *path {
+            // A command that sits exactly on this category is offered first as its "open" entry.
+            if p == path && !path.is_empty() {
+                let mut h = hit;
+                h.title = format!("Open {}", path.last().unwrap());
+                h.segs = vec![Segment { text: h.title.clone(), hit: false }];
+                open = Some(h);
+            }
+            continue;
+        }
+        if p.len() == path.len() + 1 {
+            // A leaf, unless a deeper category shares its name (section command vs its settings).
+            if parents.contains(&p) {
+                add_cat(&p[path.len()], 0);
+            } else {
+                leaves.push(hit);
+            }
+        } else {
+            add_cat(&p[path.len()], 1);
+        }
+    }
+    if path.is_empty() {
+        if !idx.info.is_empty() {
+            add_cat("Games", idx.info.len());
+        }
+    } else if path.len() == 1 && path[0] == "Games" {
+        let mut games: Vec<(String, String, GameId, bool)> = idx
+            .info
+            .iter()
+            .map(|(eid, (gid, _, inst))| (eid.clone(), idx.games.text_of(eid).unwrap_or_default().to_string(), gid.clone(), *inst))
+            .map(|(e, t, g, i)| (t.to_lowercase() + "|" + &e, t, g, i))
+            .collect();
+        games.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, title, gid, installed) in games {
+            leaves.push(PalHit {
+                id: game_entry_id(&gid),
+                segs: vec![Segment { text: title.clone(), hit: false }],
+                path: vec!["Games".into(), title.clone()],
+                title,
+                group: "Game".into(),
+                shortcut: None,
+                score: 0,
+                kind: HitKind::Game(gid),
+                installed,
+            });
+        }
+    }
+    let rank = |n: &str| ROOT_ORDER.iter().position(|r| *r == n).unwrap_or(ROOT_ORDER.len());
+    if path.is_empty() {
+        cats.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
+    } else {
+        cats.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let mut out: Vec<PalHit> = open.into_iter().collect();
+    let mut cat_hits: Vec<PalHit> = cats
+        .into_iter()
+        .map(|(name, n)| {
+            let mut full = path.to_vec();
+            full.push(name.clone());
+            PalHit {
+                id: format!("cat:{}", full.join("/")),
+                segs: vec![Segment { text: name.clone(), hit: false }],
+                title: name,
+                group: if n > 0 { format!("{n}") } else { String::new() },
+                shortcut: None,
+                score: 0,
+                kind: HitKind::Category(full.clone()),
+                installed: true,
+                path: full,
+            }
+        })
+        .collect();
+    out.append(&mut cat_hits);
+    out.extend(leaves);
+    out
 }
 
 /// Commands plus a searcher over games.
@@ -210,6 +350,7 @@ pub fn search(idx: &mut PaletteIndex, q: &str, ctx: &CommandContext, limit: usiz
         let Some(cmd) = idx.registry.get(&h.id) else { continue };
         hits.push(PalHit {
             segs: segments(&h.title, &h.match_indices),
+            path: cmd_path(&h.id, &h.group, &h.title),
             kind: HitKind::Command(cmd.action.clone()),
             id: h.id,
             title: h.title,
@@ -242,6 +383,7 @@ pub fn search(idx: &mut PaletteIndex, q: &str, ctx: &CommandContext, limit: usiz
             shortcut: None,
             score: h.score,
             installed: *installed,
+            path: vec!["Games".into(), title.clone()],
             title,
         });
     }
@@ -255,11 +397,14 @@ pub struct PaletteState {
     pub input: InputState,
     pub sel: usize,
     pub results: Vec<PalHit>,
+    /// Category being browsed; empty at the top level. Ignored while a query is typed.
+    pub path: Vec<String>,
+    pub scroll: gpui::ScrollHandle,
 }
 
 impl PaletteState {
     pub fn new(focus: FocusHandle) -> Self {
-        Self { input: InputState::new(focus), sel: 0, results: vec![] }
+        Self { input: InputState::new(focus), sel: 0, results: vec![], path: vec![], scroll: gpui::ScrollHandle::new() }
     }
 }
 
@@ -303,15 +448,17 @@ impl AppRoot {
             self.rebuild_palette_index(cx);
         }
         let Some((_, idx)) = &mut self.pal_index else { return };
-        let results = search(idx, &q, &ctx, 40);
+        let path = self.palette.as_ref().map(|p| p.path.clone()).unwrap_or_default();
+        let results = if q.trim().is_empty() { browse(idx, &path, &ctx) } else { search(idx, &q, &ctx, 40) };
         if let Some(p) = &mut self.palette {
             p.results = results;
             p.sel = p.sel.min(p.results.len().saturating_sub(1));
+            p.scroll.scroll_to_item(p.sel);
         }
     }
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette.is_some() || self.pad.test_mode {
             return;
         }
         self.rebuild_palette_index(cx);
@@ -329,8 +476,24 @@ impl AppRoot {
             Nav::Down => p.sel = (p.sel + 1).min(p.results.len().saturating_sub(1)),
             Nav::PagePrev => p.sel = p.sel.saturating_sub(8),
             Nav::PageNext => p.sel = (p.sel + 8).min(p.results.len().saturating_sub(1)),
+            Nav::Right => {
+                if let Some(HitKind::Category(path)) = p.results.get(p.sel).map(|h| h.kind.clone()) {
+                    self.palette_enter(path, cx);
+                }
+                return;
+            }
+            Nav::Left => {
+                if p.input.text().trim().is_empty() && !p.path.is_empty() {
+                    self.palette_up(cx);
+                }
+                return;
+            }
             Nav::Back | Nav::Menu => {
-                self.close_palette(window, cx);
+                if nav == Nav::Back && p.input.text().trim().is_empty() && !p.path.is_empty() {
+                    self.palette_up(cx);
+                } else {
+                    self.close_palette(window, cx);
+                }
                 return;
             }
             Nav::Accept | Nav::Alt => {
@@ -339,7 +502,30 @@ impl AppRoot {
                 }
                 return;
             }
-            _ => {}
+        }
+        p.scroll.scroll_to_item(p.sel);
+        cx.notify();
+    }
+
+    fn palette_enter(&mut self, path: Vec<String>, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.palette else { return };
+        p.path = path;
+        p.sel = 0;
+        self.update_palette(cx);
+        cx.notify();
+    }
+
+    /// Go up one tier, putting the selection back on the category just left.
+    fn palette_up(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.palette else { return };
+        let left = p.path.pop();
+        p.sel = 0;
+        self.update_palette(cx);
+        if let (Some(left), Some(p)) = (left, &mut self.palette)
+            && let Some(i) = p.results.iter().position(|h| h.title == left)
+        {
+            p.sel = i;
+            p.scroll.scroll_to_item(i);
         }
         cx.notify();
     }
@@ -366,6 +552,10 @@ impl AppRoot {
 
     /// Run a result. `alt` launches a game instead of opening its page.
     pub fn run_hit(&mut self, h: PalHit, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let HitKind::Category(path) = h.kind {
+            self.palette_enter(path, cx);
+            return;
+        }
         self.record_palette_use(&h.id, cx);
         self.close_palette(window, cx);
         match h.kind {
@@ -384,6 +574,7 @@ impl AppRoot {
                     self.run_do(d, &h.title, window, cx);
                 }
             }
+            HitKind::Category(_) => {}
         }
     }
 
@@ -459,13 +650,27 @@ impl AppRoot {
         let focused = p.input.focus.is_focused(window);
         let sel = p.sel;
         let row_h = t.target(34.0);
+        let searching = !p.input.text().trim().is_empty();
+        let crumb = (!searching && !p.path.is_empty()).then(|| p.path.join(" / "));
+        let list_max = (row_h * 10.0).min(px(f32::from(vp.height) - 340.0).max(row_h * 3.0));
+        let scroll = p.scroll.clone();
         let rows: Vec<AnyElement> = p
             .results
             .iter()
-            .take(10)
             .enumerate()
             .map(|(i, c)| {
                 let hit = c.clone();
+                let right = if matches!(c.kind, HitKind::Category(_)) {
+                    if c.group.is_empty() { "\u{203a}".to_string() } else { format!("{}  \u{203a}", c.group) }
+                } else if searching {
+                    let parent = c.path[..c.path.len().saturating_sub(1)].join(" / ");
+                    match &c.shortcut {
+                        Some(s) => format!("{parent}  {s}"),
+                        None => parent,
+                    }
+                } else {
+                    c.shortcut.clone().unwrap_or_default()
+                };
                 div()
                     .id(SharedString::from(format!("pal-{i}")))
                     .w_full()
@@ -492,17 +697,14 @@ impl AppRoot {
                             .font_family(FONT_MONO)
                             .text_size(t.s(10.5))
                             .text_color(t.faint)
-                            .child(SharedString::from(match &c.shortcut {
-                                Some(s) => format!("{}  {s}", c.group),
-                                None => c.group.clone(),
-                            })),
+                            .child(SharedString::from(right)),
                     )
                     .into_any_element()
             })
             .collect();
         let empty = rows.is_empty();
         let footer = self.hint_bar(
-            &[(UiAction::Up, "Select"), (UiAction::Confirm, "Run"), (UiAction::Context, "Play game"), (UiAction::Back, "Close")],
+            &[(UiAction::Up, "Select"), (UiAction::Confirm, "Run / open"), (UiAction::Context, "Play game"), (UiAction::Back, "Back / close")],
             &t,
             cx,
         );
@@ -565,24 +767,24 @@ impl AppRoot {
                             )),
                         ),
                     )
-                    .child(div().flex().flex_col().py(t.s(4.0)).children(rows).when_empty(empty, &t))
+                    .children(crumb.map(|c| {
+                        div().px(t.s(14.0)).py(t.s(5.0)).border_b_1().border_color(t.border).font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.dim).child(SharedString::from(c))
+                    }))
+                    .child(
+                        div()
+                            .id("pal-list")
+                            .flex()
+                            .flex_col()
+                            .py(t.s(4.0))
+                            .max_h(list_max)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .children(rows)
+                            .children(empty.then(|| div().px(t.s(14.0)).py(t.s(10.0)).text_color(t.faint).child("No matches"))),
+                    )
                     .child(div().px(t.s(14.0)).py(t.s(6.0)).border_t_1().border_color(t.border).child(footer)),
             )
             .into_any_element()
-    }
-}
-
-trait EmptyNote: Sized {
-    fn when_empty(self, empty: bool, t: &Theme) -> Self;
-}
-
-impl EmptyNote for gpui::Div {
-    fn when_empty(self, empty: bool, t: &Theme) -> Self {
-        if empty {
-            self.child(div().px(t.s(14.0)).py(t.s(10.0)).text_color(t.faint).child("No matches"))
-        } else {
-            self
-        }
     }
 }
 
@@ -706,5 +908,35 @@ mod tests {
         assert_eq!(to_do(&a), Some(Do::SetSetting("theme.mode".into(), Value::String("light".into()))));
         let t = Action::SetSetting { key: "theme.particles".into(), value: "toggle".into() };
         assert_eq!(to_do(&t), Some(Do::ToggleSetting("theme.particles".into())));
+    }
+
+    #[test]
+    fn top_level_shows_categories_and_drills_down() {
+        let rows = [row("hades", "Hades", false, true)];
+        let c = ctx(Page::Home, false, false);
+        let mut i = index(false, &rows, true, UsageStats::default());
+        let top = browse(&mut i, &[], &c);
+        let names: Vec<&str> = top.iter().map(|h| h.title.as_str()).collect();
+        assert!(names.contains(&"Settings") && names.contains(&"Go to") && names.contains(&"Games"), "{names:?}");
+        assert!(top.iter().all(|h| matches!(h.kind, HitKind::Category(_))));
+        let settings = browse(&mut i, &["Settings".to_string()], &c);
+        assert!(settings.iter().any(|h| h.title == "Theme" && matches!(h.kind, HitKind::Category(_))));
+        let display = browse(&mut i, &["Settings".to_string(), "Theme".to_string()], &c);
+        assert_eq!(display[0].title, "Open Theme");
+        assert!(display.len() > 1);
+        assert!(display.iter().all(|h| h.path.starts_with(&["Settings".to_string(), "Theme".to_string()])));
+        let games = browse(&mut i, &["Games".to_string()], &c);
+        assert_eq!(games.len(), 1);
+        assert!(matches!(games[0].kind, HitKind::Game(_)));
+    }
+
+    #[test]
+    fn flat_search_carries_full_path() {
+        let mut i = index(false, &[], true, UsageStats::default());
+        let hits = search(&mut i, "particles", &ctx(Page::Home, false, false), 20);
+        let h = hits.iter().find(|h| h.id.starts_with("pref.theme.particles")).expect("hit");
+        assert_eq!(h.path.len(), 3);
+        assert_eq!(h.path[0], "Settings");
+        assert_eq!(h.path[1], h.group.trim_start_matches("Setting: "));
     }
 }

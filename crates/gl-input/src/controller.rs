@@ -489,6 +489,9 @@ impl std::error::Error for InputError {}
 pub trait Rumble {
     fn rumble(&mut self, strong: f32, weak: f32, duration: Duration) -> Result<(), InputError>;
 
+    /// Stop any rumble in progress.
+    fn stop_rumble(&mut self) {}
+
     /// Short light tick for focus changes / confirmations.
     fn tick(&mut self) -> Result<(), InputError> {
         self.rumble(0.0, 0.4, Duration::from_millis(40))
@@ -608,7 +611,7 @@ impl GamepadPoller {
 
 impl Rumble for GamepadPoller {
     fn rumble(&mut self, strong: f32, weak: f32, duration: Duration) -> Result<(), InputError> {
-        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
         let id = self.active.ok_or(InputError::NoGamepad)?;
         let mag = |v: f32| (v.clamp(0.0, 1.0) * u16::MAX as f32) as u16;
         let play_for = Ticks::from_ms(duration.as_millis().min(u32::MAX as u128) as u32);
@@ -622,15 +625,17 @@ impl Rumble for GamepadPoller {
                     magnitude: mag(strong),
                 },
                 scheduling: replay,
-                ..Default::default()
+                envelope: Default::default(),
             })
             .add_effect(BaseEffect {
                 kind: BaseEffectType::Weak {
                     magnitude: mag(weak),
                 },
                 scheduling: replay,
-                ..Default::default()
+                envelope: Default::default(),
             })
+            // gilrs repeats forever by default; bound it to the requested pulse.
+            .repeat(Repeat::For(play_for))
             .gamepads(&[id])
             .finish(&mut self.gilrs)
             .map_err(|e| InputError::Rumble(e.to_string()))?;
@@ -639,6 +644,12 @@ impl Rumble for GamepadPoller {
             .map_err(|e| InputError::Rumble(e.to_string()))?;
         self.effect = Some(effect);
         Ok(())
+    }
+
+    fn stop_rumble(&mut self) {
+        if let Some(e) = self.effect.take() {
+            let _ = e.stop();
+        }
     }
 }
 

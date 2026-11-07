@@ -2,7 +2,10 @@
 //! user's `Bindings` onto `AppRoot::dispatch_nav`, keeps live state for the input tester, and
 //! renders glyph hint bars and the Controller settings pane.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use gl_input::controller::{
     Axis, Bindings, Button, GamepadPoller, GlyphSet, InputEvent, RepeatConfig, Rumble, UiAction,
@@ -113,6 +116,22 @@ pub struct PadState {
     pub used: bool,
     pub applied_gen: u64,
     pub rumble_note: Option<String>,
+    /// When the running rumble pulse should be stopped.
+    pub rumble_until: Option<Instant>,
+    /// Dedicated controller test mode: pad buttons only drive the visualization.
+    pub test_mode: bool,
+    /// Since when the exit combo has been held.
+    pub exit_hold: Option<Instant>,
+}
+
+/// How long the exit combo must be held to leave controller test mode.
+pub const TEST_EXIT_HOLD: Duration = Duration::from_millis(1000);
+/// Length of the rumble test pulse.
+pub const RUMBLE_PULSE: Duration = Duration::from_millis(450);
+
+/// Hold B (East) or Start+Select to leave the controller test.
+pub fn exit_combo_held(pressed: &HashSet<Button>) -> bool {
+    pressed.contains(&Button::East) || (pressed.contains(&Button::Start) && pressed.contains(&Button::Select))
 }
 
 impl PadState {
@@ -136,6 +155,9 @@ impl PadState {
             used: false,
             applied_gen: 0,
             rumble_note: None,
+            rumble_until: None,
+            test_mode: false,
+            exit_hold: None,
         };
         if let Some(p) = &s.poller
             && p.is_connected() {
@@ -224,6 +246,7 @@ impl AppRoot {
     /// Timer body: returns the delay until the next poll.
     pub fn pad_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Duration {
         self.pad_apply_prefs(cx);
+        self.pad_test_tick(cx);
         let Some(poller) = self.pad.poller.as_mut() else { return Duration::from_secs(5) };
         let events = poller.poll();
         let connected = poller.is_connected();
@@ -256,10 +279,16 @@ impl AppRoot {
                 cx.notify();
             }
         }
+        self.pad_test_tick(cx);
         if connected { Duration::from_millis(12) } else { Duration::from_millis(250) }
     }
 
     fn pad_button(&mut self, button: Button, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pad.test_mode {
+            // Test mode: show the press only, never trigger UI actions.
+            self.pad.used = true;
+            return;
+        }
         if let Some(action) = self.pad.rebinding.take() {
             self.pad.bindings.rebind(button, action);
             let v = bindings_to_json(&self.pad.bindings);
@@ -289,15 +318,71 @@ impl AppRoot {
     }
 
     pub fn pad_rumble_test(&mut self, cx: &mut Context<Self>) {
+        if self.pad.rumble_until.is_some() {
+            self.pad_stop_rumble();
+            self.pad.rumble_note = Some("Rumble stopped".to_string());
+            cx.notify();
+            return;
+        }
         let note = match self.pad.poller.as_mut() {
-            Some(p) => match p.rumble(0.8, 0.6, Duration::from_millis(450)) {
-                Ok(()) => "Rumble sent".to_string(),
+            Some(p) => match p.rumble(0.8, 0.6, RUMBLE_PULSE) {
+                Ok(()) => {
+                    self.pad.rumble_until = Some(Instant::now() + RUMBLE_PULSE);
+                    "Rumble sent".to_string()
+                }
                 Err(e) => e.to_string(),
             },
             None => "Gamepad support is unavailable".to_string(),
         };
         self.pad.rumble_note = Some(note);
         cx.notify();
+    }
+
+    pub fn pad_stop_rumble(&mut self) {
+        self.pad.rumble_until = None;
+        if let Some(p) = self.pad.poller.as_mut() {
+            p.stop_rumble();
+        }
+    }
+
+    pub fn pad_enter_test(&mut self, cx: &mut Context<Self>) {
+        self.pad.test_mode = true;
+        self.pad.exit_hold = None;
+        self.pad.rebinding = None;
+        cx.notify();
+    }
+
+    pub fn pad_exit_test(&mut self, cx: &mut Context<Self>) {
+        self.pad.test_mode = false;
+        self.pad.exit_hold = None;
+        self.pad_stop_rumble();
+        cx.notify();
+    }
+
+    /// Per-poll upkeep: end finished rumble pulses, track the test-mode exit hold, and leave
+    /// test mode when the user navigates away from Settings.
+    fn pad_test_tick(&mut self, cx: &mut Context<Self>) {
+        if self.pad.rumble_until.is_some_and(|t| Instant::now() >= t) {
+            self.pad_stop_rumble();
+            cx.notify();
+        }
+        if !self.pad.test_mode {
+            return;
+        }
+        if !matches!(self.route, Route::Settings) {
+            self.pad_exit_test(cx);
+            return;
+        }
+        if exit_combo_held(&self.pad.pressed) {
+            let since = *self.pad.exit_hold.get_or_insert_with(Instant::now);
+            if since.elapsed() >= TEST_EXIT_HOLD {
+                self.pad_exit_test(cx);
+            } else {
+                cx.notify();
+            }
+        } else if self.pad.exit_hold.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn pad_reset_bindings(&mut self, cx: &mut Context<Self>) {
@@ -423,9 +508,33 @@ impl AppRoot {
                         div().text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(status)),
                     ))
                     .child(
-                        button("rumble-test", "Test rumble", BtnKind::Ghost, &t).disabled(!connected).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pad_rumble_test(cx))),
-                    ),
+                        button("rumble-test", if self.pad.rumble_until.is_some() { "Stop rumble" } else { "Test rumble" }, BtnKind::Ghost, &t)
+                            .disabled(!connected)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pad_rumble_test(cx))),
+                    )
+                    .child(if self.pad.test_mode {
+                        button("test-exit", "Exit test", BtnKind::Subtle, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pad_exit_test(cx)))
+                    } else {
+                        button("test-enter", "Test controller", BtnKind::Ghost, &t)
+                            .disabled(!connected)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pad_enter_test(cx)))
+                    }),
             )
+            .children(self.pad.test_mode.then(|| {
+                let held = self.pad.exit_hold.map_or(0.0, |s| (s.elapsed().as_secs_f32() / TEST_EXIT_HOLD.as_secs_f32()).min(1.0));
+                div()
+                    .px(t.s(14.0))
+                    .py(t.s(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(t.s(4.0))
+                    .bg(t.accent_dim)
+                    .font_family(FONT_MONO)
+                    .text_size(t.s(11.0))
+                    .text_color(t.text)
+                    .child("CONTROLLER TEST MODE: buttons do not navigate. Hold B (or Start+Select) for 1s, press Esc, or click Exit test to leave.")
+                    .child(div().h(t.s(4.0)).w_full().bg(t.border).child(div().h_full().w(gpui::relative(held)).bg(t.accent)))
+            }))
             .children(self.pad.rumble_note.clone().map(|n| div().px(t.s(14.0)).py(t.s(6.0)).font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.dim).child(SharedString::from(n))))
             .child(div().px(t.s(14.0)).pt(t.s(12.0)).pb(t.s(4.0)).child(crate::components::eyebrow("Button bindings", &t)))
             .children(rows)
@@ -615,5 +724,16 @@ mod tests {
         let c = repeat_config(10.0);
         assert_eq!(c.interval, Duration::from_millis(100));
         assert!(repeat_config(0.0).interval <= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn exit_combo_is_b_or_start_select() {
+        let mut p = HashSet::new();
+        assert!(!exit_combo_held(&p));
+        p.insert(Button::Start);
+        assert!(!exit_combo_held(&p));
+        p.insert(Button::Select);
+        assert!(exit_combo_held(&p));
+        assert!(exit_combo_held(&HashSet::from([Button::East])));
     }
 }
