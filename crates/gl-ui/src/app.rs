@@ -125,6 +125,8 @@ pub struct LibState {
     pub list_scroll: gpui::UniformListScrollHandle,
     pub detail_scroll: gpui::ScrollHandle,
     pub detail_cache: Option<GameDetail>,
+    /// The profile has no games at all (not just none matching the filters).
+    pub empty: bool,
 }
 
 /// State of the "add account" form in Settings > Stores.
@@ -480,6 +482,7 @@ impl AppRoot {
                 list_scroll: gpui::UniformListScrollHandle::new(),
                 detail_scroll: gpui::ScrollHandle::new(),
                 detail_cache: None,
+                empty: false,
             },
             pedit: crate::pages::ProfileEdit::new(cx),
             settings: SettingsState {
@@ -652,6 +655,9 @@ impl AppRoot {
                 self.picker.error = None;
                 let onboarding = self.onboard.take();
                 self.recent = d.recent;
+                self.selected = None;
+                self.home_detail = None;
+                self.home_sel = 0;
                 if self.selected.is_none() {
                     self.selected = self.default_row();
                 }
@@ -660,6 +666,7 @@ impl AppRoot {
                 self.lib.filter = d.filter;
                 self.lib.rows = d.rows;
                 self.lib.sel = self.lib.sel.min(self.lib.rows.len().saturating_sub(1));
+                self.update_lib_empty();
                 self.lib_rev += 1;
                 let start = self.prefs(cx).string("general.start_page");
                 let target = if start == "library" { Route::Library } else { Route::Home };
@@ -693,6 +700,17 @@ impl AppRoot {
         self.flush_writes();
         self.backend.lock_profile();
         self.pal_index = None;
+        // Nothing from this profile may linger on screen for the next one.
+        self.selected = None;
+        self.recent.clear();
+        self.home_detail = None;
+        self.home_sel = 0;
+        self.detail = None;
+        self.lib.rows.clear();
+        self.lib.detail_cache = None;
+        self.lib.sel = 0;
+        self.lib.empty = false;
+        self.lib_rev += 1;
         self.fx.borrow_mut().focused = None;
         self.profile = None;
         self.history.clear();
@@ -711,6 +729,12 @@ impl AppRoot {
         self.refresh_library();
     }
 
+    /// Recompute whether the profile has no games at all (hidden ones count as games).
+    fn update_lib_empty(&mut self) {
+        self.lib.empty = self.lib.rows.is_empty()
+            && self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).is_empty();
+    }
+
     pub fn refresh_library(&mut self) {
         self.lib_rev += 1;
         let mut rows = self.backend.list_games(&self.lib.filter);
@@ -727,6 +751,7 @@ impl AppRoot {
             rows.retain(|r| r.providers.is_empty() || r.providers.iter().any(|p| !off.contains(p)));
         }
         self.lib.rows = self.org_apply(rows);
+        self.update_lib_empty();
         if self.lib.sel >= self.lib.rows.len() {
             self.lib.sel = self.lib.rows.len().saturating_sub(1);
         }
@@ -761,6 +786,7 @@ impl AppRoot {
         match &route {
             Route::Home => {
                 self.recent = self.backend.recent(10);
+                self.update_lib_empty();
                 if self.home_sel > self.recent.len() {
                     self.home_sel = 0;
                 }

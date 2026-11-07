@@ -47,6 +47,8 @@ impl Inner {
         // (provider, external id) listed by a linked account that is also known locally.
         let mut absorbed: HashSet<(ProviderId, String)> = HashSet::new();
 
+        let linked_providers: HashSet<String> =
+            self.linked_rows(ctx).into_iter().map(|a| a.provider.as_str().to_string()).collect();
         for p in self.cfg.registry.all() {
             if ctx.closed.load(Ordering::Relaxed) {
                 return;
@@ -55,11 +57,20 @@ impl Inner {
             if pid.as_str() == ProviderId::MANUAL {
                 continue;
             }
-            let enabled = ctx
-                .setting(&format!("stores.{pid}.enabled"))
-                .and_then(|v| as_bool(&v))
-                .unwrap_or(true);
-            if !enabled {
+            let is_emu = pid.as_str() == gl_providers::EMU_ID;
+            let explicit = ctx.setting(&format!("stores.{pid}.enabled")).and_then(|v| as_bool(&v));
+            if explicit == Some(false) {
+                continue;
+            }
+            // Profiles are a hard isolation boundary: a store is only scanned (locally or by account) when
+            // this profile connected it or opted in to its local scan. Emulators follow their own config.
+            let has_folders = ctx
+                .setting(&format!("stores.{pid}.folders"))
+                .map(|v| !as_paths(&v).is_empty())
+                .unwrap_or(false);
+            let local_ok = is_emu || explicit == Some(true) || has_folders || self.store_connected(ctx, &pid);
+            let has_linked = linked_providers.contains(pid.as_str());
+            if !local_ok && !has_linked {
                 continue;
             }
             // Emulator config lives in the profile settings (`emu.config`; legacy `stores.emu.profiles`).
@@ -79,14 +90,18 @@ impl Inner {
                 extra_dirs: ctx.setting(&format!("stores.{pid}.folders")).map(|v| as_paths(&v)).unwrap_or_default(),
                 max_depth: Some(depth),
             };
-            let mut items = match p.scan_installed(&opts) {
-                Ok(v) => {
-                    scanned_ok.insert(pid.clone());
-                    v
-                }
-                Err(e) => {
-                    notes.push(format!("{}: {e}", p.name()));
-                    Vec::new()
+            let mut items = if !local_ok {
+                Vec::new()
+            } else {
+                match p.scan_installed(&opts) {
+                    Ok(v) => {
+                        scanned_ok.insert(pid.clone());
+                        v
+                    }
+                    Err(e) => {
+                        notes.push(format!("{}: {e}", p.name()));
+                        Vec::new()
+                    }
                 }
             };
             let cfg = if offline { None } else { self.provider_config(ctx, &pid) };
@@ -251,6 +266,16 @@ impl Inner {
             .collect();
         let _ = ctx.db.lock().unwrap().set_setting("merge.suggestions", &sugg);
         self.bump();
+    }
+
+    /// True when this profile has a connected (not unlinked) account row for the store.
+    fn store_connected(&self, ctx: &Ctx, pid: &ProviderId) -> bool {
+        let db = ctx.db.lock().unwrap();
+        db.list_accounts().unwrap_or_default().iter().any(|a| {
+            a.provider == *pid
+                && !crate::linking::is_linked(a)
+                && a.config.get("connected").and_then(|v| v.as_bool()) != Some(false)
+        })
     }
 
     /// Account configuration for owned-game listing, only when the user connected the provider.
