@@ -108,7 +108,7 @@ impl AppRoot {
 
     pub fn render_library(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let vw = f32::from(window.viewport_size().width);
+        let vw = f32::from(window.viewport_size().width) - Self::sidebar_px(&t);
         let (cw, cols) = self.grid_metrics(&t, cx, vw);
         self.lib.cols = cols;
         let n = self.lib.rows.len();
@@ -130,7 +130,7 @@ impl AppRoot {
                     .flex()
                     .flex_col()
                     .gap(t.s(4.0))
-                    .child(eyebrow("Library", &t))
+                    .child(eyebrow(&self.org.scope_title(), &t))
                     .child(div().text_size(t.s(30.0)).font_weight(FontWeight::BOLD).child(SharedString::from(format!("{n} games")))),
             )
             .child(
@@ -160,11 +160,11 @@ impl AppRoot {
                             },
                         ))),
                     )
-                    .child(segmented("lib-view", &["Grid", "List", "Detail"], self.lib.view.index(), &t, {
+                    .child(segmented("lib-view", &["Grid", "List", "Detail", "Shelf"], self.lib.view.index(), &t, {
                         let h = cx.entity();
                         move |i, _, cx| {
                             h.update(cx, |this, cx| {
-                                this.lib.view = [ViewMode::Grid, ViewMode::List, ViewMode::Detail][i];
+                                this.lib.view = [ViewMode::Grid, ViewMode::List, ViewMode::Detail, ViewMode::Shelf][i];
                                 cx.notify();
                             })
                         }
@@ -199,6 +199,7 @@ impl AppRoot {
                 div().relative().size_full().child(list).child(scrollbar_list("sb-lib-grid", &self.lib.grid_scroll, &t)).into_any_element()
             }
             ViewMode::List => self.list_view(&t, false, cx),
+            ViewMode::Shelf => self.shelf_view(&t, cw, window, cx),
             ViewMode::Detail => {
                 let sel = self.lib.rows.get(self.lib.sel).cloned();
                 let panel = self.detail_panel(sel, &t, window, cx);
@@ -216,13 +217,35 @@ impl AppRoot {
             &t,
             cx,
         );
+        let sidebar = self.render_lib_sidebar(&t, window, cx);
+        let editor = self.render_rule_editor(&t, window, cx);
+        let menu = self.render_game_menu(&t, window, cx);
         let page = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
-            .child(filters)
-            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(sidebar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(filters)
+                            .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body)),
+                    ),
+            )
+            .children(editor)
+            .children(menu)
             .into_any_element();
         self.pin_hints(hints);
         page
@@ -354,6 +377,10 @@ impl AppRoot {
                 this.select_game(&rrow);
                 this.open_game(&rid, cx);
             }))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener({
+                let id = row.id.clone();
+                move |this, ev: &gpui::MouseDownEvent, _, cx| this.open_game_menu(&id, ev.position, cx)
+            }))
             .child(cover)
             .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
             .child(div().overflow_hidden().whitespace_nowrap().text_size(t.s(12.5)).child(SharedString::from(row.title.clone())))
@@ -394,6 +421,10 @@ impl AppRoot {
                                     this.select_game(&rrow);
                                     cx.notify();
                                 }
+                            }))
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener({
+                                let id = row.id.clone();
+                                move |this, ev: &gpui::MouseDownEvent, _, cx| this.open_game_menu(&id, ev.position, cx)
                             }))
                             .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
                             .child(div().w(px(6.0)).h(px(6.0)).flex_none().bg(if row.installed { t.ok } else { t.faint }))

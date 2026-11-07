@@ -74,3 +74,7 @@ One database per profile. The file is encrypted with SQLCipher (default feature 
 ## Emulators
 
 `gl-providers/src/emulator.rs` (+ `systems`, `presets`, `detect`) holds the model, scanner and launch resolution; the config is the `emu.config` profile setting. `gl-backend/src/emu.rs` re-resolves an emulator game command at launch (so overrides apply without a rescan) and adds an IGDB platform hint to metadata lookups. The UI is `gl-ui/src/pages/emulators.rs`, driven by `Backend::emu_*`. See EMULATORS.md.
+
+## Library organisation
+
+The library has a left sidebar (`pages/library_sidebar.rs`): All games, built-in and saved smart collections, manual collections and tags. `pages/org.rs` holds the state (`OrgState`, the selected `Scope`) and `refresh_library` narrows rows to the scope via `org_apply`. Manual collections and tags are rows in the profile database; smart collections are JSON in the `library.smart` profile setting (`Backend::smart_collections`). The rules engine is the pure `gl-ui/src/rules.rs` (rules and nested groups, match-all/any; incomplete rules are ignored). `pages/rule_editor.rs` is the builder modal with a live match count; "Save filters as smart collection" seeds it with `rules::from_filter`. Right-click a game for `pages/game_menu.rs` (favorite, collections, tags). `ViewMode::Shelf` (`pages/shelf.rs`) shows horizontal shelves per collection.

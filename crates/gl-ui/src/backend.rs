@@ -91,6 +91,9 @@ pub struct LaunchOptions {
     pub on_play: String,
 }
 
+/// Profile setting that holds the user's smart collections.
+pub const SMART_SETTING: &str = "library.smart";
+
 /// The tag that marks a favourite (stored as an ordinary user tag, so it survives re-syncs).
 pub const FAVORITE_TAG: &str = "Favorite";
 
@@ -451,6 +454,24 @@ pub trait Backend: Send + Sync {
     }
     fn set_in_collection(&self, _id: &GameId, _collection: i64, _member: bool) -> Result<()> {
         Err(gl_core::Error::Unsupported("collections".into()))
+    }
+    fn rename_collection(&self, _id: i64, _name: &str) -> Result<()> {
+        Err(gl_core::Error::Unsupported("collections".into()))
+    }
+    fn delete_collection(&self, _id: i64) -> Result<()> {
+        Err(gl_core::Error::Unsupported("collections".into()))
+    }
+    /// Collection ids per game, for every game that is in at least one collection.
+    fn collection_memberships(&self) -> BTreeMap<GameId, Vec<i64>> {
+        BTreeMap::new()
+    }
+    /// The user's smart collections (built-ins are added by the UI). Stored as the
+    /// `library.smart` profile setting.
+    fn smart_collections(&self) -> Vec<crate::rules::SmartCollection> {
+        self.setting_get(SMART_SETTING).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+    fn set_smart_collections(&self, list: &[crate::rules::SmartCollection]) -> Result<()> {
+        self.setting_set(SMART_SETTING, serde_json::to_value(list).unwrap_or(Value::Null))
     }
     /// Save (or clear, when empty) the user's metadata edits.
     fn set_game_edit(&self, _id: &GameId, _edit: GameEdit) -> Result<()> {

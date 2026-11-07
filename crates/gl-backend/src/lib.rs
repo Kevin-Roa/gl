@@ -575,6 +575,34 @@ impl Backend for RealBackend {
         Ok(())
     }
 
+    fn rename_collection(&self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Other("Enter a collection name".into()));
+        }
+        let ctx = self.require_ctx()?;
+        ctx.db.lock().unwrap().rename_collection(id, name).map_err(se)?;
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn delete_collection(&self, id: i64) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        ctx.db.lock().unwrap().delete_collection(id).map_err(se)?;
+        self.inner.bump();
+        Ok(())
+    }
+
+    fn collection_memberships(&self) -> std::collections::BTreeMap<GameId, Vec<i64>> {
+        let mut out: std::collections::BTreeMap<GameId, Vec<i64>> = Default::default();
+        if let Some(ctx) = self.inner.ctx() {
+            for (c, g) in ctx.db.lock().unwrap().collection_memberships().unwrap_or_default() {
+                out.entry(g).or_default().push(c);
+            }
+        }
+        out
+    }
+
     fn set_game_edit(&self, id: &GameId, edit: gl_ui::backend::GameEdit) -> Result<()> {
         let ctx = self.require_ctx()?;
         meta::save_edit(&ctx, id, &edit)?;
