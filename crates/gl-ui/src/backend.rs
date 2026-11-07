@@ -213,6 +213,13 @@ pub trait Backend: Send + Sync {
         self.create_profile(name, hue).map(|p| (p, None))
     }
     fn delete_profile(&self, id: &ProfileId) -> Result<()>;
+    /// Rename a profile and/or change its hue. Returns the updated profile.
+    fn update_profile(&self, id: &ProfileId, name: &str, hue: f32) -> Result<Profile>;
+    /// Set or change a profile's PIN (`current` required when it has one). Returns a fresh
+    /// recovery key where the backend supports one.
+    fn set_profile_pin(&self, id: &ProfileId, current: Option<&str>, new_pin: &str) -> Result<Option<String>>;
+    /// Remove a profile's PIN; `current` must be the existing PIN.
+    fn remove_profile_pin(&self, id: &ProfileId, current: &str) -> Result<()>;
     fn stats(&self) -> ProfileStats;
 
     // Stores and maintenance

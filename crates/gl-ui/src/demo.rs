@@ -409,6 +409,28 @@ impl Backend for DemoBackend {
         Ok((p, has_pin.then(|| "DEMO-KEY0-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF".to_string())))
     }
 
+    fn update_profile(&self, id: &ProfileId, name: &str, hue: f32) -> Result<Profile> {
+        let mut st = self.st.lock().unwrap();
+        let p = st.profiles.iter_mut().find(|p| &p.id == id).ok_or_else(|| Error::NotFound("profile".into()))?;
+        p.name = name.trim().to_string();
+        p.hue = hue;
+        Ok(p.clone())
+    }
+
+    fn set_profile_pin(&self, id: &ProfileId, _current: Option<&str>, _new_pin: &str) -> Result<Option<String>> {
+        let mut st = self.st.lock().unwrap();
+        let p = st.profiles.iter_mut().find(|p| &p.id == id).ok_or_else(|| Error::NotFound("profile".into()))?;
+        p.has_pin = true;
+        Ok(Some("DEMO-KEY0-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF".to_string()))
+    }
+
+    fn remove_profile_pin(&self, id: &ProfileId, _current: &str) -> Result<()> {
+        let mut st = self.st.lock().unwrap();
+        let p = st.profiles.iter_mut().find(|p| &p.id == id).ok_or_else(|| Error::NotFound("profile".into()))?;
+        p.has_pin = false;
+        Ok(())
+    }
+
     fn delete_profile(&self, id: &ProfileId) -> Result<()> {
         let mut st = self.st.lock().unwrap();
         if st.profiles.len() <= 1 {

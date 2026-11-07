@@ -602,3 +602,25 @@ fn sync_requested_during_a_sync_runs_again() {
     r.be.sync(); // coalesced into a follow-up run, never dropped
     assert!(r.be.wait_idle(Duration::from_secs(10)));
 }
+
+#[test]
+fn profile_edit_renames_recolours_and_changes_pin() {
+    let r = rig_with(false);
+    let (a, _) = r.be.create_profile_full("Ann", 10.0, None).unwrap();
+    let (b, _) = r.be.create_profile_full("Bob", 20.0, None).unwrap();
+    let up = r.be.update_profile(&a.id, "  Anna ", 370.0).unwrap();
+    assert_eq!((up.name.as_str(), up.hue), ("Anna", 10.0));
+    assert!(r.be.update_profile(&a.id, "bob", 0.0).is_err());
+    assert!(r.be.update_profile(&a.id, "  ", 0.0).is_err());
+    assert!(r.be.list_profiles().iter().any(|p| p.id == a.id && p.name == "Anna"));
+    // Keeping its own name is fine.
+    r.be.update_profile(&b.id, "Bob", 99.0).unwrap();
+
+    assert!(r.be.set_profile_pin(&a.id, None, "2468").unwrap().is_some());
+    assert!(r.be.list_profiles().iter().any(|p| p.id == a.id && p.has_pin));
+    assert!(r.be.set_profile_pin(&a.id, Some("0000"), "1357").is_err());
+    r.be.set_profile_pin(&a.id, Some("2468"), "1357").unwrap();
+    assert!(r.be.remove_profile_pin(&a.id, "2468").is_err());
+    r.be.remove_profile_pin(&a.id, "1357").unwrap();
+    r.be.unlock_profile(&a.id, None).unwrap();
+}
