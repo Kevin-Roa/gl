@@ -1030,6 +1030,13 @@ impl Backend for RealBackend {
         Ok(info)
     }
 
+    fn link_account_browser(&self, provider: &str) -> Result<LinkedAccountInfo> {
+        let ctx = self.require_ctx()?;
+        let info = self.inner.link_account_browser(&ctx, provider)?;
+        Backend::sync(self);
+        Ok(info)
+    }
+
     fn unlink_account(&self, provider: &str, id: &str) -> Result<()> {
         let ctx = self.require_ctx()?;
         self.inner.unlink_account(&ctx, provider, id)

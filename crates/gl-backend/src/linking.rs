@@ -113,6 +113,7 @@ impl Inner {
                     .collect(),
                 instructions: l.instructions().to_string(),
                 auth_url: l.auth_url(),
+                browser_sign_in: l.supports_browser_sign_in(),
             })
             .collect()
     }
@@ -144,6 +145,17 @@ impl Inner {
         ctx.db.lock().unwrap().upsert_account(&row).map_err(se)?;
         self.bump();
         Ok(info(&row))
+    }
+
+    /// Sign in through the system browser (store-specific), then link the resulting account.
+    pub(crate) fn link_account_browser(&self, ctx: &Ctx, provider: &str) -> Result<LinkedAccountInfo> {
+        if ctx.offline() {
+            return Err(Error::Unsupported("Offline mode is on; turn it off to link an account".into()));
+        }
+        let linker = self.linkers().get(provider).ok_or_else(|| Error::NotFound(format!("no account linking for {provider}")))?;
+        let open = self.opener();
+        let fields = linker.browser_sign_in(&*open, std::time::Duration::from_secs(180))?;
+        self.link_account(ctx, provider, fields)
     }
 
     pub(crate) fn unlink_account(&self, ctx: &Ctx, provider: &str, id: &str) -> Result<()> {

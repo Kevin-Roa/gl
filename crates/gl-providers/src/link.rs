@@ -181,6 +181,15 @@ pub trait AccountLinker: Send + Sync {
     fn auth_url(&self) -> Option<String> {
         None
     }
+    /// True when [`AccountLinker::browser_sign_in`] works (sign-in in the system browser).
+    fn supports_browser_sign_in(&self) -> bool {
+        false
+    }
+    /// Sign in through the system browser (`open` shows a URL) and return the input for [`AccountLinker::link`].
+    /// Blocks until the user finishes or `timeout` passes.
+    fn browser_sign_in(&self, _open: &dyn Fn(&str) -> Result<()>, _timeout: Duration) -> Result<BTreeMap<String, String>> {
+        Err(Error::Unsupported("this store has no browser sign-in".into()))
+    }
     /// Validate input against the store and describe the account.
     fn link(&self, input: &BTreeMap<String, String>) -> Result<LinkedAccount>;
     /// Owned games. May refresh tokens in `acct.secrets`; callers persist them afterwards.
@@ -263,7 +272,35 @@ impl AccountLinker for SteamLinker {
     fn instructions(&self) -> &'static str {
         "Enter a Steam Web API key and your profile. Your Steam game details must be public for the owned list."
     }
+    fn supports_browser_sign_in(&self) -> bool {
+        true
+    }
+    fn browser_sign_in(&self, open: &dyn Fn(&str) -> Result<()>, timeout: Duration) -> Result<BTreeMap<String, String>> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| Error::Other(format!("could not start the sign-in listener: {e}")))?;
+        let port = listener.local_addr().map_err(|e| Error::Other(e.to_string()))?.port();
+        let return_to = format!("http://127.0.0.1:{port}{STEAM_CALLBACK_PATH}");
+        let realm = format!("http://127.0.0.1:{port}/");
+        open(&steam_openid_login_url(&return_to, &realm))?;
+        let id = await_steam_openid(&listener, &return_to, timeout, self.http.as_ref())?;
+        Ok(BTreeMap::from([("steamid".to_string(), id)]))
+    }
     fn link(&self, input: &BTreeMap<String, String>) -> Result<LinkedAccount> {
+        // Browser sign-in supplies a verified SteamID64 and needs no API key.
+        if let Some(id) = field(input, "steamid") {
+            if !is_steam_id64(id) {
+                return Err(Error::NotFound("that is not a SteamID64".into()));
+            }
+            let key = field(input, "api_key");
+            let name = key
+                .and_then(|k| self.persona_via_api(k, id).ok())
+                .or_else(|| self.persona_via_community(id))
+                .unwrap_or_else(|| format!("Steam {id}"));
+            let mut secrets = BTreeMap::new();
+            if let Some(k) = key {
+                secrets.insert("api_key".to_string(), k.to_string());
+            }
+            return Ok(LinkedAccount { provider: "steam".into(), id: id.to_string(), label: name, config: json!({"steamid": id, "keyless": key.is_none()}), secrets });
+        }
         let key = field(input, "api_key").ok_or_else(|| Error::Auth("enter a Steam Web API key".into()))?;
         let who = field(input, "account").ok_or_else(|| Error::NotFound("enter a SteamID64, vanity name or profile URL".into()))?;
         let id = match parse_steam_ref(who).ok_or_else(|| Error::NotFound("that is not a Steam profile".into()))? {
@@ -278,14 +315,7 @@ impl AccountLinker for SteamLinker {
                 r.get("steamid").and_then(Value::as_str).map(str::to_string).ok_or_else(|| Error::Other("steam api: no steamid".into()))?
             }
         };
-        let body = self.api("ISteamUser/GetPlayerSummaries/v2/", &[("key", key), ("steamids", &id)])?;
-        let j: Value = serde_json::from_str(&body).map_err(|e| Error::Other(format!("steam api: bad json: {e}")))?;
-        let name = j
-            .pointer("/response/players/0/personaname")
-            .and_then(Value::as_str)
-            .map(|n| sanitize_text(n, 64))
-            .filter(|n| !n.is_empty())
-            .ok_or_else(|| Error::NotFound("Steam does not know that profile".into()))?;
+        let name = self.persona_via_api(key, &id)?;
         Ok(LinkedAccount {
             provider: "steam".into(),
             id: id.clone(),
@@ -295,13 +325,146 @@ impl AccountLinker for SteamLinker {
         })
     }
     fn list_owned(&self, acct: &mut LinkedAccount) -> Result<Vec<DiscoveredGame>> {
-        let key = secret(acct, "api_key")?.to_string();
+        let keyless = acct.config.get("keyless").and_then(Value::as_bool) == Some(true);
+        let key = if keyless { secret(acct, "api_key").map(str::to_string) } else { Ok(secret(acct, "api_key")?.to_string()) };
+        let Ok(key) = key else {
+            // Signed in with the browser only: read the public profile's game list.
+            let url = format!("{STEAM_COMMUNITY}/profiles/{}/games?xml=1", acct.id);
+            return parse_steam_games_xml(&check(self.http.get(&url, &[])?, "Steam")?);
+        };
         let body = self.api(
             "IPlayerService/GetOwnedGames/v1/",
             &[("key", &key), ("steamid", &acct.id), ("include_appinfo", "1"), ("include_played_free_games", "1"), ("format", "json")],
         )?;
         parse_owned_games(&body)
     }
+}
+
+const STEAM_COMMUNITY: &str = "https://steamcommunity.com";
+const STEAM_CALLBACK_PATH: &str = "/steam-callback";
+
+fn is_steam_id64(s: &str) -> bool {
+    s.len() == 17 && s.starts_with("7656") && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl SteamLinker {
+    fn persona_via_api(&self, key: &str, id: &str) -> Result<String> {
+        let body = self.api("ISteamUser/GetPlayerSummaries/v2/", &[("key", key), ("steamids", id)])?;
+        let j: Value = serde_json::from_str(&body).map_err(|e| Error::Other(format!("steam api: bad json: {e}")))?;
+        j.pointer("/response/players/0/personaname")
+            .and_then(Value::as_str)
+            .map(|n| sanitize_text(n, 64))
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| Error::NotFound("Steam does not know that profile".into()))
+    }
+
+    /// Public profile name without an API key; `None` when it cannot be read.
+    fn persona_via_community(&self, id: &str) -> Option<String> {
+        let r = self.http.get(&format!("{STEAM_COMMUNITY}/profiles/{id}?xml=1"), &[]).ok()?;
+        let name = xml_tag(&r.body, "steamID").map(|n| sanitize_text(&n, 64))?;
+        (r.status < 300 && !name.is_empty()).then_some(name)
+    }
+}
+
+/// Text of the first `<tag>` element (CDATA unwrapped, the common entities decoded).
+fn xml_tag(body: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let start = body.find(&open)? + open.len();
+    let end = start + body[start..].find(&format!("</{tag}>"))?;
+    let raw = body[start..end].trim();
+    Some(match raw.strip_prefix("<![CDATA[").and_then(|r| r.strip_suffix("]]>")) {
+        Some(c) => c.to_string(),
+        None => raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"),
+    })
+}
+
+/// Parse `steamcommunity.com/profiles/<id>/games?xml=1` (public profiles, no API key).
+pub fn parse_steam_games_xml(body: &str) -> Result<Vec<DiscoveredGame>> {
+    if let Some(e) = xml_tag(body, "error") {
+        return Err(Error::Auth(format!("Steam says: {}. Make your game details public", e.trim_end_matches('.'))));
+    }
+    if !body.contains("<gamesList") {
+        return Err(Error::Other("Steam returned an unexpected games list".into()));
+    }
+    let mut out = Vec::new();
+    for chunk in body.split("<game>").skip(1) {
+        let chunk = chunk.split("</game>").next().unwrap_or("");
+        let Some(appid) = xml_tag(chunk, "appID").and_then(|a| a.trim().parse::<u64>().ok()) else { continue };
+        let name = xml_tag(chunk, "name").map(|n| sanitize_text(&n, 256)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("App {appid}"));
+        if crate::steam::is_non_game(appid, &name) {
+            continue;
+        }
+        let hours: f64 = xml_tag(chunk, "hoursOnRecord").map(|h| h.replace(',', "")).and_then(|h| h.trim().parse().ok()).unwrap_or(0.0);
+        out.push(DiscoveredGame {
+            external_id: appid.to_string(),
+            title: name,
+            install_path: None,
+            installed: false,
+            launch: crate::steam::launch_uri(appid),
+            playtime_secs: Some((hours * 3600.0) as u64),
+            last_played: None,
+            size_bytes: None,
+            art_url: Some(crate::steam::header_art_url(appid)),
+            xrefs: vec![("steam".into(), appid.to_string())],
+        });
+    }
+    Ok(out)
+}
+
+/// Serve the OpenID callback on `listener` until Steam's redirect to `return_to` arrives, then verify it
+/// with Steam and return the SteamID64. Other requests (favicon, probes) get a 404.
+pub fn await_steam_openid(listener: &std::net::TcpListener, return_to: &str, timeout: Duration, http: &dyn Transport) -> Result<String> {
+    use std::io::{Read, Write};
+    listener.set_nonblocking(true).map_err(|e| Error::Other(e.to_string()))?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::Auth("Steam sign-in timed out; try again".into()));
+        }
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(40));
+                continue;
+            }
+            Err(e) => return Err(Error::Other(format!("sign-in listener failed: {e}"))),
+        };
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        while buf.len() < 16 * 1024 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let head = String::from_utf8_lossy(&buf);
+        let target = head.lines().next().and_then(|l| l.strip_prefix("GET ")).and_then(|l| l.split(' ').next()).unwrap_or("");
+        let Some(query) = target.strip_prefix(STEAM_CALLBACK_PATH).and_then(|r| r.strip_prefix('?')) else {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            continue;
+        };
+        let result = if urldecode_param(query, "openid.return_to").as_deref() == Some(return_to) {
+            verify_steam_openid(query, http)
+        } else {
+            Err(Error::Auth("sign-in response was for a different request".into()))
+        };
+        let msg = match &result {
+            Ok(_) => "Signed in. You can close this tab and return to gl_.".to_string(),
+            Err(e) => format!("Sign-in failed: {e}. Return to gl_ and try again."),
+        };
+        let page = format!(
+            "<!doctype html><meta charset=utf-8><title>gl_</title><body style=\"font-family:sans-serif;background:#111;color:#eee;padding:3em\"><h2>{}</h2>",
+            msg.replace('<', "&lt;")
+        );
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+        return result;
+    }
+}
+
+fn urldecode_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| urldecode(k) == key).map(|(_, v)| urldecode(v))
 }
 
 const STEAM_OPENID: &str = "https://steamcommunity.com/openid/login";
@@ -793,6 +956,75 @@ mod tests {
         assert_eq!(owned.len(), 1);
         assert!(!owned[0].installed);
         assert_eq!(owned[0].playtime_secs, Some(3600));
+    }
+
+    #[test]
+    fn steam_keyless_link_reads_public_profile() {
+        let xml = r#"<?xml version="1.0"?><gamesList><steamID64>76561198000000001</steamID64><games>
+<game><appID>220</appID><name><![CDATA[Half-Life 2 & Co]]></name><hoursOnRecord>1,234.5</hoursOnRecord></game>
+<game><appID>228980</appID><name><![CDATA[Steamworks Common Redistributables]]></name></game>
+<game><appID>10</appID><name>Counter-Strike</name></game></games></gamesList>"#;
+        let mock = Arc::new(
+            Mock::default()
+                .on("/games?xml=1", 200, xml)
+                .on("?xml=1", 200, r#"<profile><steamID><![CDATA[Kev]]></steamID></profile>"#),
+        );
+        let l = SteamLinker::new(mock);
+        let mut a = l.link(&input(&[("steamid", "76561198000000001")])).unwrap();
+        assert_eq!((a.id.as_str(), a.label.as_str()), ("76561198000000001", "Kev"));
+        assert!(a.secrets.is_empty());
+        let owned = l.list_owned(&mut a).unwrap();
+        let names: Vec<_> = owned.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(names, ["Half-Life 2 & Co", "Counter-Strike"]);
+        assert_eq!(owned[0].playtime_secs, Some(4_444_200));
+        assert!(l.link(&input(&[("steamid", "123")])).is_err());
+    }
+
+    #[test]
+    fn steam_games_xml_private_profile_is_an_auth_error() {
+        let e = parse_steam_games_xml("<response><error><![CDATA[This profile is private.]]></error></response>").unwrap_err();
+        assert!(matches!(e, Error::Auth(_)), "{e}");
+    }
+
+    fn get_local(port: u16, path: &str) {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+    }
+
+    #[test]
+    fn steam_browser_sign_in_end_to_end() {
+        let mock = Arc::new(Mock::default().on("openid/login", 200, "ns:http://specs.openid.net/auth/2.0\nis_valid:true\n"));
+        let l = SteamLinker::new(mock);
+        assert!(l.supports_browser_sign_in());
+        let open = |url: &str| -> Result<()> {
+            assert!(url.starts_with("https://steamcommunity.com/openid/login?"));
+            let rt = url.split("openid.return_to=").nth(1).unwrap().split('&').next().unwrap();
+            let rt = urldecode(rt);
+            let port: u16 = rt.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
+            let path = rt.split(&format!(":{port}")).nth(1).unwrap().to_string();
+            std::thread::spawn(move || {
+                get_local(port, "/favicon.ico");
+                let cb = format!(
+                    "{path}?openid.ns=x&openid.mode=id_res&openid.return_to={}&openid.claimed_id={}",
+                    urlencode(&format!("http://127.0.0.1:{port}{path}")),
+                    urlencode("https://steamcommunity.com/openid/id/76561198000000001")
+                );
+                get_local(port, &cb);
+            });
+            Ok(())
+        };
+        let got = l.browser_sign_in(&open, Duration::from_secs(10)).unwrap();
+        assert_eq!(got["steamid"], "76561198000000001");
+    }
+
+    #[test]
+    fn steam_browser_sign_in_times_out() {
+        let l = SteamLinker::new(Arc::new(Mock::default()));
+        let e = l.browser_sign_in(&|_| Ok(()), Duration::from_millis(150)).unwrap_err();
+        assert!(matches!(e, Error::Auth(_)), "{e}");
     }
 
     #[test]

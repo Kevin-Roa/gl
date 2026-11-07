@@ -554,7 +554,7 @@ impl AppRoot {
                     .child(button("g-back", "Back", BtnKind::Subtle, &t).h(t.target(22.0)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))))
                     .child(eyebrow(&d.game.genres.join(" / "), &t)),
             )
-            .child(div().text_size(t.s(42.0)).font_weight(FontWeight::BOLD).line_height(t.s(46.0)).child(SharedString::from(d.game.title.clone())))
+            .child(div().text_size(t.s(42.0)).font_weight(FontWeight::BOLD).line_height(t.s(46.0)).child(crate::decrypt::decrypt("game.title", &d.game.title)))
             .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(subtitle)))
             .child(
                 div()

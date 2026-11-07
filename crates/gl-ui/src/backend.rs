@@ -369,6 +369,8 @@ pub struct LinkMethod {
     pub fields: Vec<LinkFieldInfo>,
     pub instructions: String,
     pub auth_url: Option<String>,
+    /// The store can sign in through the system browser (no key to paste).
+    pub browser_sign_in: bool,
 }
 
 /// A store account linked to the active profile.
@@ -539,6 +541,10 @@ pub trait Backend: Send + Sync {
     /// Validate the fields against the store, save the account and start a sync. Blocking (network).
     fn link_account(&self, _provider: &str, _fields: BTreeMap<String, String>) -> Result<LinkedAccountInfo> {
         Err(gl_core::Error::Unsupported("account linking is not available in this build".into()))
+    }
+    /// Sign in through the system browser and link the account. Blocks until done; run in the background.
+    fn link_account_browser(&self, _provider: &str) -> Result<LinkedAccountInfo> {
+        Err(gl_core::Error::Unsupported("browser sign-in is not available in this build".into()))
     }
     fn unlink_account(&self, _provider: &str, _id: &str) -> Result<()> {
         Err(gl_core::Error::Unsupported("account linking is not available in this build".into()))

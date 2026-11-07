@@ -528,7 +528,7 @@ impl AppRoot {
                     .flex_col()
                     .gap(t.s(10.0))
                     .child(eyebrow(&row.genres.join(" / "), &t))
-                    .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(row.title.clone())))
+                    .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("library.title", &row.title)))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(detail.chapter.clone().unwrap_or_default())))
                     .child(div().flex().gap(t.s(6.0)).children(self.provider_tags(&row, &t)))
                     .child(div().flex().gap(t.s(10.0)).child(primary).child(button("dp-open", "Open page", BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx)))))

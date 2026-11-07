@@ -98,6 +98,8 @@ pub struct Wizard {
     pub saved: bool,
     pub stores: Vec<StoreChoice>,
     pub folders: Vec<String>,
+    /// Stores that can sign in through the browser; ticked ones start sign-in once the profile opens.
+    pub signin: Vec<StoreChoice>,
     pub error: Option<String>,
     /// A backend call (create / unlock) is running.
     pub busy: bool,
@@ -203,6 +205,7 @@ impl Wizard {
             saved: false,
             stores: stores.into_iter().map(|(id, name)| StoreChoice { id, name, enabled: true }).collect(),
             folders: Vec::new(),
+            signin: Vec::new(),
             error: None,
             busy: false,
         }
@@ -330,6 +333,21 @@ impl Wizard {
         }
     }
 
+    pub fn offer_signin(&mut self, stores: Vec<(String, String)>) {
+        self.signin = stores.into_iter().map(|(id, name)| StoreChoice { id, name, enabled: false }).collect();
+    }
+
+    pub fn toggle_signin(&mut self, i: usize) {
+        if let Some(s) = self.signin.get_mut(i) {
+            s.enabled = !s.enabled;
+        }
+    }
+
+    /// Provider ids to sign in to after setup.
+    pub fn signin_selected(&self) -> Vec<String> {
+        self.signin.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect()
+    }
+
     pub fn toggle_store(&mut self, i: usize) {
         if let Some(s) = self.stores.get_mut(i) {
             s.enabled = !s.enabled;
@@ -368,7 +386,7 @@ impl Wizard {
 
     /// True when the Library step still has nothing chosen (button reads "Skip").
     pub fn library_untouched(&self) -> bool {
-        self.folders.is_empty() && self.stores.iter().all(|s| s.enabled)
+        self.folders.is_empty() && self.signin_selected().is_empty() && self.stores.iter().all(|s| s.enabled)
     }
 
     /// Validate the current step and advance. Typed text must already be copied into the fields.
@@ -470,6 +488,18 @@ mod tests {
 
     fn profile(pin: bool) -> Profile {
         Profile { id: ProfileId::new("p1"), name: "Kev".into(), hue: 210.0, has_pin: pin }
+    }
+
+    #[test]
+    fn signin_choices_are_opt_in() {
+        let mut w = wiz(true);
+        assert!(w.signin_selected().is_empty());
+        w.offer_signin(vec![("steam".into(), "Steam".into())]);
+        assert!(w.library_untouched());
+        w.toggle_signin(0);
+        assert_eq!(w.signin_selected(), vec!["steam".to_string()]);
+        assert!(!w.library_untouched());
+        w.toggle_signin(9);
     }
 
     #[test]

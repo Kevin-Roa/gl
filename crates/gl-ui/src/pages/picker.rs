@@ -233,7 +233,7 @@ impl AppRoot {
             .items_center()
             .justify_center()
             .gap(t.s(24.0))
-            .child(div().flex().flex_col().items_center().gap(t.s(6.0)).child(eyebrow("gl_", &t)).child(div().text_size(t.s(30.0)).child("Who's playing?")))
+            .child(div().flex().flex_col().items_center().gap(t.s(6.0)).child(eyebrow("gl_", &t)).child(div().text_size(t.s(30.0)).child(crate::decrypt::decrypt("picker.title", "Who's playing?"))))
             .child(div().flex().gap(t.s(18.0)).children(tiles).child(add_tile))
             .children(pin_dialog)
             .children((pin_for.is_none() && unlocking).then(|| {

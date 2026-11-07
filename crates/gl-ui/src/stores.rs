@@ -178,6 +178,7 @@ mod tests {
             ],
             instructions: String::new(),
             auth_url: None,
+            browser_sign_in: false,
         };
         let ok = collect_link_fields(&m, &[" K ".into(), "me".into()]).unwrap();
         assert_eq!(ok["api_key"], "K");

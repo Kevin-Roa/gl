@@ -58,7 +58,11 @@ impl AppRoot {
         let os_user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok();
         self.onboard = Some(Onboard {
             suggestions: suggested_names(os_user.as_deref(), &existing),
-            wiz: Wizard::new(first_run, existing, stores),
+            wiz: {
+                let mut wiz = Wizard::new(first_run, existing, stores);
+                wiz.offer_signin(self.backend.link_methods().into_iter().filter(|m| m.browser_sign_in).map(|m| (m.provider.clone(), crate::stores::store_name(&m.provider).into_owned())).collect());
+                wiz
+            },
             name: InputState::new(cx.focus_handle()),
             pin: masked(cx),
             confirm: masked(cx),
@@ -252,6 +256,9 @@ impl AppRoot {
         self.flush_writes();
         self.profiles = self.backend.list_profiles();
         self.start_sync(cx);
+        for id in ob.wiz.signin_selected() {
+            self.sign_in_browser(&id, cx);
+        }
         self.toast(format!("Welcome, {}. Syncing your library...", ob.wiz.name), cx);
     }
 
@@ -428,7 +435,7 @@ impl AppRoot {
             .flex()
             .flex_col()
             .gap(t.s(6.0))
-            .child(div().text_size(t.s(24.0)).child(SharedString::from(title.to_string())))
+            .child(div().text_size(t.s(24.0)).child(crate::decrypt::decrypt("ob.heading", title)))
             .child(div().text_color(t.dim).child(SharedString::from(sub.to_string())))
             .into_any_element()
     }
@@ -847,6 +854,30 @@ impl AppRoot {
                             .into_any_element()
                     })
                     .collect();
+                let signin_rows: Vec<AnyElement> = w
+                    .signin
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let h = h.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.s(12.0))
+                            .child(toggle(SharedString::from(format!("ob-signin-{i}")), s.enabled, &t, move |_, _, _, cx| {
+                                h.update(cx, |this, cx| {
+                                    if let Some(ob) = this.onboard.as_mut() {
+                                        ob.wiz.toggle_signin(i);
+                                    }
+                                    cx.notify();
+                                })
+                            }))
+                            .child(crate::stores::store_icon(&s.id, 24.0, &t))
+                            .child(div().flex_1().child(SharedString::from(format!("Sign in to {}", s.name))))
+                            .child(tag(if s.enabled { "After setup" } else { "Later" }, &t))
+                            .into_any_element()
+                    })
+                    .collect();
                 let field = self.ob_field(3, &t, window, cx);
                 div()
                     .flex()
@@ -855,10 +886,12 @@ impl AppRoot {
                     .child(self.ob_heading("Set up your library", "Optional. Choose where gl looks for games. Installed games from these stores are found automatically; you can skip this and sync later.", &t))
                     .child(eyebrow("Stores to scan", &t))
                     .child(div().flex().flex_col().gap(t.s(8.0)).children(rows))
+                    .children((!signin_rows.is_empty()).then(|| eyebrow("Owned games", &t)))
+                    .children((!signin_rows.is_empty()).then(|| div().flex().flex_col().gap(t.s(8.0)).children(signin_rows)))
                     .child(eyebrow("Games folders", &t))
                     .child(div().flex().flex_col().gap(t.s(6.0)).children(folders))
                     .child(div().flex().gap(t.s(6.0)).child(div().flex_1().child(field)).child(button("ob-add-folder", "Add", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ob_add_folder(cx)))))
-                    .child(div().text_size(t.s(11.5)).text_color(t.faint).child("Each subfolder of a games folder becomes one game. Accounts and API keys for owned-game lists can be added later in Settings > Stores."))
+                    .child(div().text_size(t.s(11.5)).text_color(t.faint).child("Each subfolder of a games folder becomes one game. Other accounts and API keys for owned-game lists can be added later in Settings > Stores."))
                     .into_any_element()
             }
             Step::Done => {
