@@ -1,0 +1,17 @@
+[package]
+name = "gl-ui"
+description = "GPUI views, components and pages for gl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gl-art = { path = "../gl-art" }
+gl-core = { path = "../gl-core" }
+gpui-kit = { version = "0.9.0", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.11" }
+gpui-base = "0.9.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false }
+smallvec = "1"

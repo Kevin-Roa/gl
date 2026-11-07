@@ -1,0 +1,30 @@
+name = "gl-proxy"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Secrets (set with `wrangler secret put`): TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, SGDB_KEY
+
+[vars]
+RATE_LIMIT_PER_MIN = "120"
+
+# Create with `wrangler kv namespace create CACHE` and paste the id.
+[[kv_namespaces]]
+binding = "CACHE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Create with `wrangler r2 bucket create gl-proxy-images`.
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "gl-proxy-images"
+
+# Global IGDB throttle (4 req/s) needs a single coordinating instance.
+[[durable_objects.bindings]]
+name = "IGDB_GATE"
+class_name = "IgdbGate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["IgdbGate"]
+
+[observability]
+enabled = false

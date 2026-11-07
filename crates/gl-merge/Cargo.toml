@@ -1,0 +1,10 @@
+[package]
+name = "gl-merge"
+description = "Duplicate detection and canonical game resolution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gl-core = { path = "../gl-core" }
+serde = { version = "1", features = ["derive"] }

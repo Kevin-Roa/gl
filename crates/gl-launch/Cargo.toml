@@ -1,0 +1,10 @@
+[package]
+name = "gl-launch"
+description = "Launch pipeline, sessions and playtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gl-core = { path = "../gl-core" }
+gl-platform = { path = "../gl-platform" }

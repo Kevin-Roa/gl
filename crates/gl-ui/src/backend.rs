@@ -1,0 +1,244 @@
+//! The UI talks to the rest of the system only through [`Backend`].
+//!
+//! Methods are blocking, mirroring the other gl crates. The demo UI calls them on the
+//! UI thread because the demo is in-memory; a real backend should be wrapped so slow
+//! calls (sync, DB unlock, launch) run on a background executor. Nothing here is GPUI
+//! specific, so a backend can live in a different crate.
+
+use std::collections::BTreeMap;
+
+use gl_core::{Game, GameId, Profile, ProfileId, Result, Source, SourceId};
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum SortKey {
+    #[default]
+    Title,
+    LastPlayed,
+    Playtime,
+    Rating,
+    Year,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 5] = [SortKey::Title, SortKey::LastPlayed, SortKey::Playtime, SortKey::Rating, SortKey::Year];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Title => "Title",
+            SortKey::LastPlayed => "Last played",
+            SortKey::Playtime => "Playtime",
+            SortKey::Rating => "Rating",
+            SortKey::Year => "Year",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "last_played" => SortKey::LastPlayed,
+            "playtime" => SortKey::Playtime,
+            "rating" => SortKey::Rating,
+            "year" => SortKey::Year,
+            _ => SortKey::Title,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum InstalledFilter {
+    #[default]
+    Any,
+    Installed,
+    NotInstalled,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameFilter {
+    pub query: String,
+    /// Empty means all providers.
+    pub providers: Vec<String>,
+    pub installed: InstalledFilter,
+    pub tag: Option<String>,
+    pub include_hidden: bool,
+    pub sort: SortKey,
+    pub descending: bool,
+}
+
+/// Lightweight row for lists, grids and the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameRow {
+    pub id: GameId,
+    pub title: String,
+    pub installed: bool,
+    pub providers: Vec<String>,
+    pub playtime_secs: u64,
+    pub last_played: Option<i64>,
+    pub tags: Vec<String>,
+    pub genres: Vec<String>,
+    pub hidden: bool,
+    pub rating: Option<f32>,
+    pub year: Option<i32>,
+    /// Art hue (degrees) and saturation used to tint the UI for this game.
+    pub hue: f32,
+    pub sat: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaunchOptions {
+    pub args: String,
+    pub compat_layer: String,
+    pub on_play: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameDetail {
+    pub game: Game,
+    pub sources: Vec<Source>,
+    pub hue: f32,
+    pub sat: f32,
+    /// (main story, completionist) hours.
+    pub how_long_to_beat: Option<(f32, f32)>,
+    pub protondb: Option<String>,
+    pub screenshots: u32,
+    pub launch_options: LaunchOptions,
+    pub chapter: Option<String>,
+}
+
+impl GameDetail {
+    pub fn playtime_secs(&self) -> u64 {
+        self.sources.iter().map(|s| s.playtime_secs).sum()
+    }
+
+    pub fn last_played(&self) -> Option<i64> {
+        self.sources.iter().filter_map(|s| s.last_played).max()
+    }
+
+    pub fn installed(&self) -> bool {
+        self.sources.iter().any(|s| s.installed)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProfileStats {
+    pub games: usize,
+    pub installed: usize,
+    pub hidden: usize,
+    pub total_secs: u64,
+    pub last_30_days_secs: u64,
+    pub top: Vec<(GameId, String, u64)>,
+    /// (provider, games, seconds)
+    pub by_provider: Vec<(String, usize, u64)>,
+    /// (genre, seconds)
+    pub by_genre: Vec<(String, u64)>,
+    /// Hours per week for the last 12 weeks, oldest first.
+    pub weekly_hours: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountInfo {
+    pub provider: String,
+    pub name: String,
+    pub connected: bool,
+    pub account: Option<String>,
+    pub games: usize,
+    pub note: String,
+}
+
+/// A decoded image for the dithering pipeline (8-bit luma plus dominant hue).
+#[derive(Clone, Debug)]
+pub struct ArtImage {
+    pub w: usize,
+    pub h: usize,
+    pub luma: Vec<u8>,
+    /// (hue degrees, saturation) from `gl_art::dominant_hue`.
+    pub hue: (f32, f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtKind {
+    Hero,
+    Cover,
+}
+
+pub trait Backend: Send + Sync {
+    /// Increments whenever library data changes in the background (sync finished, playtime
+    /// updated, metadata arrived, ...). The UI polls this cheaply and refreshes when it moves.
+    fn change_counter(&self) -> u64 {
+        0
+    }
+    /// Real art for a game if any is cached locally (never blocks on the network).
+    /// `None` means the UI should use the generated landscape.
+    fn art_image(&self, _id: &GameId, _kind: ArtKind) -> Option<std::sync::Arc<ArtImage>> {
+        None
+    }
+    /// Start a library sync in the background. Returns immediately.
+    fn sync(&self) {}
+    /// Human-readable sync state for the UI, e.g. "Syncing Steam..." or `None` when idle.
+    fn sync_status(&self) -> Option<String> {
+        None
+    }
+    // Library
+    fn list_games(&self, filter: &GameFilter) -> Vec<GameRow>;
+    fn game_detail(&self, id: &GameId) -> Option<GameDetail>;
+    fn recent(&self, limit: usize) -> Vec<GameRow>;
+    fn all_tags(&self) -> Vec<String>;
+    /// (provider id, display name)
+    fn providers(&self) -> Vec<(String, String)>;
+    fn set_hidden(&self, id: &GameId, hidden: bool) -> Result<()>;
+    fn set_launch_options(&self, id: &GameId, opts: LaunchOptions) -> Result<()>;
+
+    // Launching
+    fn launch(&self, id: &GameId, source: Option<&SourceId>) -> Result<()>;
+    fn stop(&self, id: &GameId) -> Result<()>;
+    fn running(&self) -> Option<GameId>;
+
+    // Settings (JSON values keyed by schema key, per profile)
+    fn setting_get(&self, key: &str) -> Option<Value>;
+    fn setting_set(&self, key: &str, value: Value) -> Result<()>;
+    fn settings_all(&self) -> BTreeMap<String, Value>;
+
+    // Profiles
+    fn list_profiles(&self) -> Vec<Profile>;
+    fn active_profile(&self) -> Option<Profile>;
+    /// Unlock and activate a profile. `pin` is required when `has_pin`.
+    fn unlock_profile(&self, id: &ProfileId, pin: Option<&str>) -> Result<()>;
+    fn lock_profile(&self);
+    fn create_profile(&self, name: &str, hue: f32) -> Result<Profile>;
+    fn delete_profile(&self, id: &ProfileId) -> Result<()>;
+    fn stats(&self) -> ProfileStats;
+
+    // Stores and maintenance
+    fn accounts(&self) -> Vec<AccountInfo>;
+    fn set_account_connected(&self, provider: &str, connected: bool) -> Result<()>;
+    fn check_updates(&self) -> Result<String>;
+}
+
+/// Format seconds as "38.2 h" / "42 min" / "-".
+pub fn fmt_hours(secs: u64) -> String {
+    if secs == 0 {
+        "\u{2014}".to_string()
+    } else if secs < 3600 {
+        format!("{} min", (secs / 60).max(1))
+    } else {
+        format!("{:.1} h", secs as f64 / 3600.0)
+    }
+}
+
+/// Human relative time for a unix timestamp.
+pub fn fmt_ago(ts: Option<i64>, now: i64) -> String {
+    let Some(ts) = ts else { return "Never".into() };
+    let d = (now - ts).max(0);
+    match d {
+        0..=119 => "Just now".into(),
+        120..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        86_400..=172_799 => "Yesterday".into(),
+        172_800..=1_209_599 => format!("{} days ago", d / 86_400),
+        1_209_600..=5_183_999 => format!("{} weeks ago", d / 604_800),
+        _ => format!("{} months ago", d / 2_592_000),
+    }
+}
+
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}

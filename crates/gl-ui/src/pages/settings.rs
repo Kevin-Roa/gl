@@ -1,0 +1,671 @@
+//! Settings: left nav, schema-driven rows and a live preview pane. Controls, previews and
+//! palette entries all come from `schema::DEFS`.
+
+use gpui::{
+    AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use gpui_base::slider::SliderEvent;
+use serde_json::{Value, json};
+
+use crate::{
+    app::{AppRoot, Nav},
+    art::hero_canvas,
+    components::{BtnKind, InputOutcome, button, chip, eyebrow, hairline, input_box, list_row, segmented, slider, tag, toggle},
+    schema::{DEFS, Def, Dv, Kind, Preview, Section, defs_in, find_def},
+    style::{FONT_MONO, Theme, rgb_hsla},
+};
+
+impl AppRoot {
+    pub fn settings_nav(&mut self, nav: Nav, _window: &mut Window, cx: &mut Context<Self>) {
+        let ix = Section::ALL.iter().position(|s| *s == self.settings.section).unwrap_or(0);
+        match nav {
+            Nav::Up => self.settings.section = Section::ALL[ix.saturating_sub(1)],
+            Nav::Down => self.settings.section = Section::ALL[(ix + 1).min(Section::ALL.len() - 1)],
+            Nav::Back => self.back(cx),
+            _ => return,
+        }
+        self.settings.hover_key = None;
+        cx.notify();
+    }
+
+    fn slider_state(&mut self, def: &'static Def, cx: &mut Context<Self>) -> gpui::Entity<gpui_base::slider::SliderState> {
+        if let Some(s) = self.settings.sliders.get(def.key) {
+            return s.clone();
+        }
+        let Kind::Range { min, max, step, .. } = def.kind else { unreachable!() };
+        let v = self.prefs(cx).num(def.key) as f32;
+        let s = cx.new(|_| gpui_base::slider::SliderState::new().max(max as f32).min(min as f32).step(step as f32).default_value(v));
+        let key = def.key;
+        cx.subscribe(&s, move |this, _s, ev: &SliderEvent, cx| {
+            if let SliderEvent::Change(v) = ev {
+                this.settings.hover_key = Some(key);
+                this.set_pref(key, json!(v.end() as f64), cx);
+            }
+        })
+        .detach();
+        self.settings.sliders.insert(def.key, s.clone());
+        s
+    }
+
+    fn folders(&self, cx: &gpui::App) -> Vec<String> {
+        self.prefs(cx).get("library.folders").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+    }
+
+    fn def_matches(def: &Def, q: &str) -> bool {
+        let q = q.to_lowercase();
+        def.label.to_lowercase().contains(&q) || def.keywords.contains(&q) || def.help.to_lowercase().contains(&q)
+    }
+
+    fn setting_control(&mut self, def: &'static Def, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let key = def.key;
+        let h = cx.entity();
+        match def.kind {
+            Kind::Toggle => {
+                let on = self.prefs(cx).bool(key);
+                toggle(SharedString::from(format!("set-{key}")), on, &t, move |v, _, _, cx| {
+                    h.update(cx, |this, cx| {
+                        this.settings.hover_key = Some(key);
+                        this.set_pref(key, Value::Bool(v), cx)
+                    })
+                })
+                .into_any_element()
+            }
+            Kind::Choice(opts) => {
+                let cur = self.prefs(cx).string(key);
+                let ix = opts.iter().position(|(v, _)| *v == cur).unwrap_or(0);
+                let labels: Vec<&str> = opts.iter().map(|(_, l)| *l).collect();
+                segmented(&format!("set-{key}"), &labels, ix, &t, move |i, _, cx| {
+                    h.update(cx, |this, cx| {
+                        this.settings.hover_key = Some(key);
+                        this.set_pref(key, json!(opts[i].0), cx)
+                    })
+                })
+            }
+            Kind::Range { unit, step, .. } => {
+                let st = self.slider_state(def, cx);
+                let want = self.prefs(cx).num(key) as f32;
+                if (st.read(cx).value().end() - want).abs() > 1e-3 {
+                    st.update(cx, |s, cx| s.set_value(want, window, cx));
+                }
+                let shown = if step < 1.0 { format!("{want:.1}{unit}") } else { format!("{want:.0}{unit}") };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.s(12.0))
+                    .child(slider(&st, &t, 180.0 * t.scale, cx))
+                    .child(div().w(t.s(58.0)).font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(shown)))
+                    .into_any_element()
+            }
+            Kind::Folders => self.folders_editor(&t, window, cx),
+        }
+    }
+
+    fn folders_editor(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let folders = self.folders(cx);
+        let focused = self.settings.new_folder.focus.is_focused(window);
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.s(6.0))
+            .w(t.s(380.0))
+            .children(folders.iter().enumerate().map(|(i, f)| {
+                let fc = f.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(t.s(28.0))
+                    .px(t.s(8.0))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).overflow_hidden().whitespace_nowrap().child(SharedString::from(f.clone())))
+                    .child(button(SharedString::from(format!("rm-folder-{i}")), "Remove", BtnKind::Subtle, &t).h(t.s(22.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let mut v = this.folders(cx);
+                        v.retain(|x| x != &fc);
+                        this.set_pref("library.folders", json!(v), cx);
+                    })))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap(t.s(6.0))
+                    .child(div().flex_1().child(input_box("new-folder", &self.settings.new_folder, "Add folder path, e.g. D:/Games", focused, &t).on_key_down(cx.listener(
+                        |this, ev: &KeyDownEvent, window, cx| {
+                            match AppRoot::input_key(ev, &mut this.settings.new_folder, cx) {
+                                InputOutcome::Submit => this.add_folder(cx),
+                                InputOutcome::Cancel => window.focus(&this.focus, cx),
+                                _ => {}
+                            }
+                            cx.notify();
+                        },
+                    ))))
+                    .child(button("add-folder", "Add", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_folder(cx)))),
+            )
+            .into_any_element()
+    }
+
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        let p = self.settings.new_folder.text.trim().to_string();
+        if p.is_empty() {
+            return;
+        }
+        let mut v = self.folders(cx);
+        if !v.contains(&p) {
+            v.push(p);
+        }
+        self.settings.new_folder.clear();
+        self.set_pref("library.folders", json!(v), cx);
+    }
+
+    fn setting_row(&mut self, def: &'static Def, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let key = def.key;
+        let control = self.setting_control(def, &t, window, cx);
+        let stacked = matches!(def.kind, Kind::Folders);
+        let hovered = self.settings.hover_key == Some(key);
+        let mut row = div()
+            .id(SharedString::from(format!("row-{key}")))
+            .py(t.s(14.0))
+            .px(t.s(14.0))
+            .flex()
+            .gap(t.s(20.0))
+            .border_b_1()
+            .border_color(t.border)
+            .bg(if hovered { t.tinted(0.07) } else { crate::style::transparent() })
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                if *h && this.settings.hover_key != Some(key) {
+                    this.settings.hover_key = Some(key);
+                    cx.notify();
+                }
+            }));
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(t.s(3.0))
+            .child(div().text_size(t.s(14.0)).child(def.label))
+            .children((!def.help.is_empty()).then(|| div().text_size(t.s(12.0)).text_color(t.faint).child(def.help)));
+        if stacked {
+            row = row.flex_col().child(label).child(control);
+        } else {
+            row = row.items_center().child(label).child(control);
+        }
+        row.into_any_element()
+    }
+
+    pub fn render_settings(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let vw = f32::from(window.viewport_size().width);
+        let section = self.settings.section;
+        let query = self.settings.search.text.trim().to_string();
+        let focused = self.settings.search.focus.is_focused(window);
+
+        let nav = div()
+            .w(t.s(230.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(t.s(2.0))
+            .p(t.s(12.0))
+            .border_r_1()
+            .border_color(t.border)
+            .bg(rgb_hsla(t.bg, 0.92))
+            .child(
+                div().mb(t.s(8.0)).child(input_box("set-search", &self.settings.search, "Search settings", focused, &t).on_key_down(cx.listener(
+                    |this, ev: &KeyDownEvent, window, cx| {
+                        match AppRoot::input_key(ev, &mut this.settings.search, cx) {
+                            InputOutcome::Submit | InputOutcome::Cancel => window.focus(&this.focus, cx),
+                            _ => {}
+                        }
+                        cx.notify();
+                    },
+                ))),
+            )
+            .children(Section::ALL.iter().map(|s| {
+                let s = *s;
+                list_row(SharedString::from(format!("nav-{s:?}")), s == section && query.is_empty(), &t)
+                    .focusable(false)
+                    .child(s.title())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.section = s;
+                        this.settings.search.clear();
+                        this.settings.hover_key = None;
+                        cx.notify();
+                    }))
+            }));
+
+        // Center pane.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let title;
+        let blurb;
+        if query.is_empty() {
+            title = section.title().to_string();
+            blurb = section.blurb().to_string();
+            for def in defs_in(section) {
+                rows.push(self.setting_row(def, &t, window, cx));
+            }
+            match section {
+                Section::Stores => rows.push(self.stores_pane(&t, cx)),
+                Section::Profiles => rows.push(self.profiles_pane(&t, window, cx)),
+                Section::Updates => rows.push(self.updates_pane(&t, cx)),
+                Section::General => rows.push(
+                    div()
+                        .py(t.s(14.0))
+                        .px(t.s(14.0))
+                        .child(button("reset-all", "Reset all settings", BtnKind::Danger, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.global_mut::<crate::style::Prefs>().reset_all();
+                            this.settings.sliders.clear();
+                            this.toast("Settings reset to defaults", cx);
+                        })))
+                        .into_any_element(),
+                ),
+                _ => {}
+            }
+        } else {
+            title = format!("Search: {query}");
+            blurb = String::new();
+            let hits: Vec<&'static Def> = DEFS.iter().filter(|d| Self::def_matches(d, &query)).collect();
+            if hits.is_empty() {
+                rows.push(div().p(t.s(14.0)).text_color(t.faint).child("No settings match.").into_any_element());
+            }
+            for def in hits {
+                rows.push(div().px(t.s(14.0)).pt(t.s(10.0)).child(eyebrow(def.section.title(), &t)).into_any_element());
+                rows.push(self.setting_row(def, &t, window, cx));
+            }
+        }
+
+        let center = div()
+            .id("settings-center")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(t.s(28.0))
+            .pb(t.s(40.0))
+            .child(
+                div()
+                    .h(px(96.0))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .pb(t.s(14.0))
+                    .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(SharedString::from(title)))
+                    .child(div().text_color(t.dim).child(SharedString::from(blurb))),
+            )
+            .child(div().flex().flex_col().bg(rgb_hsla(t.bg, 0.94)).border_1().border_color(t.border).children(rows));
+
+        let kind = self
+            .settings
+            .hover_key
+            .and_then(find_def)
+            .map(|d| d.preview)
+            .filter(|p| *p != Preview::None)
+            .unwrap_or(match section {
+                Section::Theme | Section::General | Section::Updates | Section::Stores | Section::Profiles => Preview::Theme,
+                Section::Display => Preview::Display,
+                Section::Controller => Preview::Controller,
+                Section::Library => Preview::LibraryView,
+            });
+        let mut root = div().size_full().flex().child(nav).child(center);
+        if vw >= 1040.0 {
+            let preview = self.render_preview(kind, &t, window, cx);
+            root = root.child(
+                div()
+                    .w(t.s(400.0))
+                    .h_full()
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(t.border)
+                    .bg(rgb_hsla(t.bg, 0.92))
+                    .p(t.s(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(t.s(12.0))
+                    .child(eyebrow("Live preview", &t))
+                    .child(preview),
+            );
+        }
+        root.into_any_element()
+    }
+
+    fn stores_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let accounts = self.backend.accounts();
+        div()
+            .flex()
+            .flex_col()
+            .children(accounts.into_iter().map(|a| {
+                let p = a.provider.clone();
+                let connected = a.connected;
+                div()
+                    .py(t.s(12.0))
+                    .px(t.s(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(t.s(14.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(div().w(t.s(8.0)).h(t.s(8.0)).bg(if connected { t.ok } else { t.faint }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(t.s(2.0))
+                            .child(div().text_size(t.s(14.0)).child(SharedString::from(a.name.clone())))
+                            .child(div().text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(if connected {
+                                format!("{}  /  {} games", a.account.clone().unwrap_or_default(), a.games)
+                            } else if a.note.is_empty() {
+                                "Not connected".to_string()
+                            } else {
+                                a.note.clone()
+                            }))),
+                    )
+                    .child(
+                        button(SharedString::from(format!("acct-{p}")), if connected { "Disconnect" } else { "Connect" }, if connected { BtnKind::Ghost } else { BtnKind::Primary }, &t).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                let _ = this.backend.set_account_connected(&p, !connected);
+                                cx.notify();
+                            },
+                        )),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    fn profiles_pane(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        self.profiles = self.backend.list_profiles();
+        let active = self.profile.as_ref().map(|p| p.id.clone());
+        let focused = self.settings.new_profile.focus.is_focused(window);
+        let count = self.profiles.len();
+        let list: Vec<AnyElement> = self
+            .profiles
+            .clone()
+            .into_iter()
+            .map(|p| {
+                let pid = p.id.clone();
+                let is_active = active.as_ref() == Some(&p.id);
+                div()
+                    .py(t.s(10.0))
+                    .px(t.s(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(t.s(12.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(div().w(t.s(22.0)).h(t.s(22.0)).bg(rgb_hsla(gl_art::Palette::for_theme(p.hue, 0.55, t.light).0[2], 1.0)))
+                    .child(div().flex_1().child(SharedString::from(p.name.clone())))
+                    .children(is_active.then(|| tag("Active", &t)))
+                    .child(tag(if p.has_pin { "PIN" } else { "No PIN" }, &t))
+                    .child(
+                        button(SharedString::from(format!("del-{}", p.id)), "Delete", BtnKind::Danger, &t)
+                            .h(t.s(24.0))
+                            .disabled(count <= 1 || is_active)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                match this.backend.delete_profile(&pid) {
+                                    Ok(()) => this.toast("Profile deleted", cx),
+                                    Err(e) => this.toast(e.to_string(), cx),
+                                }
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .children(list)
+            .child(
+                div()
+                    .py(t.s(12.0))
+                    .px(t.s(14.0))
+                    .flex()
+                    .gap(t.s(8.0))
+                    .child(div().w(t.s(240.0)).child(input_box("new-profile", &self.settings.new_profile, "New profile name", focused, &t).on_key_down(cx.listener(
+                        |this, ev: &KeyDownEvent, window, cx| {
+                            match AppRoot::input_key(ev, &mut this.settings.new_profile, cx) {
+                                InputOutcome::Submit => this.add_profile(cx),
+                                InputOutcome::Cancel => window.focus(&this.focus, cx),
+                                _ => {}
+                            }
+                            cx.notify();
+                        },
+                    ))))
+                    .child(button("add-profile", "Create profile", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_profile(cx)))),
+            )
+            .child(div().px(t.s(14.0)).pb(t.s(8.0)).text_size(t.s(11.5)).text_color(t.faint).child("Profiles are encrypted separately. PIN setup arrives with gl-store."))
+            .into_any_element()
+    }
+
+    fn add_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self.settings.new_profile.text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let hue = (gl_core::stable_hash(&name) % 360) as f32;
+        match self.backend.create_profile(&name, hue) {
+            Ok(_) => {
+                self.settings.new_profile.clear();
+                self.toast(format!("Created profile {name}"), cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+    }
+
+    fn updates_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        div()
+            .py(t.s(14.0))
+            .px(t.s(14.0))
+            .flex()
+            .items_center()
+            .gap(t.s(14.0))
+            .child(button("check-updates", "Check now", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let msg = this.backend.check_updates().unwrap_or_else(|e| e.to_string());
+                this.settings.update_msg = Some(msg);
+                cx.notify();
+            })))
+            .children(self.settings.update_msg.clone().map(|m| div().text_color(t.dim).child(SharedString::from(m))))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Live previews
+    // ------------------------------------------------------------------------------------
+
+    fn preview_art_box(&self, t: &Theme, w: f32, h: f32) -> AnyElement {
+        div().relative().w(px(w)).h(px(h)).flex_none().overflow_hidden().border_1().border_color(t.border_strong).child(hero_canvas(self.preview_art.clone())).into_any_element()
+    }
+
+    fn render_preview(&mut self, kind: Preview, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let d = cx.global::<crate::style::Prefs>().d;
+        let (pw, ph) = (360.0 * t.scale.min(1.1), 200.0 * t.scale.min(1.1));
+        let sf = window.scale_factor();
+        let cell = crate::art::cell_px(d.art_scale, sf);
+        let (gw, gh) = (((pw * sf) as usize).div_ceil(cell), ((ph * sf) as usize).div_ceil(cell));
+        let note = |s: String| div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.dim).child(SharedString::from(s)).into_any_element();
+        let col = |children: Vec<AnyElement>| div().flex().flex_col().gap(t.s(10.0)).children(children).into_any_element();
+        match kind {
+            Preview::ArtScale => col(vec![
+                self.preview_art_box(&t, pw, ph),
+                note(format!("Art scale {}x: each dither cell is {} px on screen", d.art_scale, cell)),
+                note(format!("Grid {gw} x {gh} cells. Higher scale means chunkier art and a cheaper frame.")),
+            ]),
+            Preview::Particles => col(vec![
+                self.preview_art_box(&t, pw, ph),
+                note(if d.particles { "Particles on: drifting specks, cursor repel, burst on Play".into() } else { "Particles off".into() }),
+            ]),
+            Preview::Density => {
+                let n = if d.particles { (gw * gh) as f32 / d.density.max(1.0) } else { 0.0 };
+                col(vec![self.preview_art_box(&t, pw, ph), note(format!("{} particles = {} cells / {:.0}", n as usize, gw * gh, d.density))])
+            }
+            Preview::Motion => col(vec![
+                self.preview_art_box(&t, pw, ph),
+                note(format!("Motion {}   parallax {}   battery saver {}", if d.motion { "on" } else { "off" }, if d.parallax && d.motion { "on" } else { "off" }, if d.battery_saver { "on" } else { "off" })),
+                note("Move the cursor over the preview.".into()),
+            ]),
+            Preview::Theme => {
+                let pal = gl_art::Palette::for_theme(t.hue, t.sat.max(0.25), t.light);
+                let sw: Vec<AnyElement> = std::iter::once(t.bg).chain(pal.0.iter().copied()).map(|c| div().flex_1().h(t.s(28.0)).bg(rgb_hsla(c, 1.0)).border_1().border_color(t.border).into_any_element()).collect();
+                col(vec![
+                    self.preview_art_box(&t, pw, ph * 0.7),
+                    div().flex().children(sw).into_any_element(),
+                    div()
+                        .p(t.s(14.0))
+                        .bg(t.surface_hsla())
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .gap(t.s(10.0))
+                        .child(div().text_size(t.s(15.0)).child("Sample card"))
+                        .child(div().text_color(t.dim).child("Body text, dimmed text and an accent tinted by the selected game."))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(t.s(8.0))
+                                .items_center()
+                                .child(button("pv-btn", "Primary", BtnKind::Primary, &t))
+                                .child(button("pv-btn2", "Ghost", BtnKind::Ghost, &t))
+                                .child(chip("pv-chip", "chip", true, &t))
+                                .child(tag("tag", &t)),
+                        )
+                        .into_any_element(),
+                    note(format!("{} theme. Light inverts the art palette's lightness.", if d.light { "Light" } else { "Dark" })),
+                ])
+            }
+            Preview::Display => {
+                let mock_row = |w: f32| div().h(t.s(10.0)).w(px(w)).bg(t.surface2_hsla());
+                let s = d.display.ui_scale() * if d.compact { 0.9 } else { 1.0 };
+                col(vec![
+                    div()
+                        .w(px(pw))
+                        .h(px(ph))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .bg(t.surface_hsla())
+                        .p(px(10.0 * s))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0 * s))
+                        .child(div().h(px(14.0 * s)).w(px(80.0 * s)).bg(t.accent_dim))
+                        .child(mock_row(pw * 0.8))
+                        .child(mock_row(pw * 0.6))
+                        .child(mock_row(pw * 0.7))
+                        .child(div().h(px(24.0 * s)).w(px(70.0 * s)).bg(t.accent))
+                        .into_any_element(),
+                    note(format!("UI scale x{:.2}. Desktop 1.0, handheld 1.2, TV 1.5; compact spacing x0.9.", s)),
+                    note(format!("Mode: {:?}", d.display)),
+                ])
+            }
+            Preview::TvSafe => {
+                let inset = if d.display == crate::style::DisplayMode::Tv { d.tv_safe } else { self.prefs(cx).num("display.tv_safe") as f32 };
+                let (w, h) = (pw, pw * 9.0 / 16.0);
+                col(vec![
+                    div()
+                        .relative()
+                        .w(px(w))
+                        .h(px(h))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .bg(t.surface2_hsla())
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(w * inset / 100.0))
+                                .right(px(w * inset / 100.0))
+                                .top(px(h * inset / 100.0))
+                                .bottom(px(h * inset / 100.0))
+                                .border_1()
+                                .border_color(t.accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(t.dim)
+                                .child("safe area"),
+                        )
+                        .into_any_element(),
+                    note(format!("{inset:.0}% inset on every edge. Only applied in TV mode (now: {:?}).", d.display)),
+                ])
+            }
+            Preview::Controller => {
+                let glyphs = self.prefs(cx).string("controller.glyphs");
+                let dz = self.prefs(cx).num("controller.deadzone") as f32;
+                let rate = self.prefs(cx).num("controller.repeat_rate") as f32;
+                let set: [&str; 4] = match glyphs.as_str() {
+                    "ps" => ["X", "O", "[]", "/\\"],
+                    "nintendo" => ["B", "A", "Y", "X"],
+                    _ => ["A", "B", "X", "Y"],
+                };
+                let face = |g: &str| div().w(t.s(30.0)).h(t.s(30.0)).flex().items_center().justify_center().border_1().border_color(t.accent).text_color(t.accent_hi).font_family(FONT_MONO).child(SharedString::from(g.to_string()));
+                let r = 64.0;
+                col(vec![
+                    div()
+                        .flex()
+                        .gap(t.s(30.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(r * 2.0))
+                                .h(px(r * 2.0))
+                                .border_1()
+                                .border_color(t.border_strong)
+                                .child(div().absolute().left(px(r - r * dz / 100.0)).top(px(r - r * dz / 100.0)).w(px(2.0 * r * dz / 100.0)).h(px(2.0 * r * dz / 100.0)).bg(t.accent_dim).border_1().border_color(t.accent)),
+                        )
+                        .child(div().flex().flex_col().items_center().gap(t.s(4.0)).child(face(set[3])).child(div().flex().gap(t.s(30.0)).child(face(set[2])).child(face(set[1]))).child(face(set[0])))
+                        .into_any_element(),
+                    note(format!("Glyph set: {}   deadzone {dz:.0}%", if glyphs == "auto" { "auto (Xbox shown)" } else { &glyphs })),
+                    div().flex().gap(px(2.0)).children((0..rate as usize).map(|_| div().w(t.s(8.0)).h(t.s(14.0)).bg(t.accent))).into_any_element(),
+                    note(format!("Repeat: {rate:.0} moves per second while held.")),
+                ])
+            }
+            Preview::LibraryView => {
+                let cw = self.prefs(cx).num("library.cover_width") as f32;
+                let mode = self.prefs(cx).string("library.view");
+                let scale = 0.45;
+                let cells: Vec<AnyElement> = (0..8)
+                    .map(|i| {
+                        let row = crate::backend::GameRow {
+                            id: gl_core::GameId::new(format!("pv{i}")),
+                            title: String::new(),
+                            installed: true,
+                            providers: vec![],
+                            playtime_secs: 0,
+                            last_played: None,
+                            tags: vec![],
+                            genres: vec![],
+                            hidden: false,
+                            rating: None,
+                            year: None,
+                            hue: (i * 47) as f32,
+                            sat: 0.5,
+                        };
+                        if mode == "grid" {
+                            self.art_box(row.id.as_str(), 0, row.hue, row.sat, ((cw * scale).round(), (cw * 1.4 * scale).round()), gl_art::Mask::Cover, &t, window, cx)
+                        } else {
+                            div().w(px(pw - 20.0)).h(t.s(16.0)).bg(t.surface2_hsla()).border_1().border_color(t.border).into_any_element()
+                        }
+                    })
+                    .collect();
+                col(vec![
+                    div().w(px(pw)).h(px(ph + 40.0)).overflow_hidden().border_1().border_color(t.border_strong).p(px(8.0)).flex().flex_wrap().gap(px(8.0)).children(cells).into_any_element(),
+                    note(format!("View: {mode}   cover width {cw:.0}px (preview at {:.0}%)", scale * 100.0)),
+                ])
+            }
+            Preview::None => div().into_any_element(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _d(_: Dv) -> AnyElement {
+    hairline(&Theme::new(&crate::style::Prefs::new(Default::default()).d, 0.0, 0.0))
+}

@@ -1,0 +1,13 @@
+[package]
+name = "gl-app"
+description = "gl desktop application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gl-art = { path = "../gl-art" }
+gl-core = { path = "../gl-core" }
+gl-ui = { path = "../gl-ui" }
+gpui-kit = { version = "0.9.0", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.11" }
