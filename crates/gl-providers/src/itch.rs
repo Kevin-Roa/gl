@@ -144,17 +144,69 @@ pub fn cave_game(c: &Cave, folder_exists: &dyn Fn(&Path) -> bool) -> Option<Disc
     })
 }
 
+/// Extract the message from an itch `{"errors":[...]}` body, if any.
+fn itch_errors(v: &Value) -> Option<String> {
+    let e = v.get("errors")?;
+    let msg = match e {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("; "),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    Some(if msg.is_empty() { "unknown error".into() } else { msg })
+}
+
 /// Parse one `owned-keys` page. Returns the games and whether more pages may follow.
+///
+/// The API omits `owned_keys` (or sends `null`) when an account owns nothing or a page is past
+/// the end, so a missing array is an empty page, not a failure. Error-shaped bodies map to
+/// `Error::Auth` for key problems and `Error::Other` (with the API's message) otherwise.
 pub fn parse_owned_keys(body: &str) -> Result<(Vec<DiscoveredGame>, bool)> {
+    parse_game_list(body, "owned_keys")
+}
+
+/// Parse one `/collections/:id/collection-games` page.
+pub fn parse_collection_games(body: &str) -> Result<(Vec<DiscoveredGame>, bool)> {
+    parse_game_list(body, "collection_games")
+}
+
+/// Parse `/profile/collections` into collection ids.
+pub fn parse_collections(body: &str) -> Result<Vec<u64>> {
     let v: Value =
         serde_json::from_str(body).map_err(|e| Error::Other(format!("itch api: bad json: {e}")))?;
-    if v.get("errors").is_some() {
-        return Err(Error::Auth("itch api rejected the key".into()));
+    if let Some(m) = itch_errors(&v) {
+        return Err(Error::Other(format!("itch api: {m}")));
     }
-    let keys = v
-        .get("owned_keys")
+    Ok(v.get("collections")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Other("itch api: missing owned_keys".into()))?;
+        .map(|a| a.iter().filter_map(|c| c.get("id").and_then(Value::as_u64)).collect())
+        .unwrap_or_default())
+}
+
+fn parse_game_list(body: &str, field: &str) -> Result<(Vec<DiscoveredGame>, bool)> {
+    let v: Value =
+        serde_json::from_str(body).map_err(|e| Error::Other(format!("itch api: bad json: {e}")))?;
+    if let Some(m) = itch_errors(&v) {
+        let l = m.to_lowercase();
+        return Err(
+            if l.contains("key") || l.contains("credential") || l.contains("unauthor") || l.contains("forbidden") {
+                Error::Auth(format!(
+                    "itch.io rejected the API key ({m}). Create a new key at itch.io > Settings > API keys."
+                ))
+            } else {
+                Error::Other(format!("itch api: {m}"))
+            },
+        );
+    }
+    let empty = Vec::new();
+    let keys = match v.get(field) {
+        Some(Value::Array(a)) => a,
+        None | Some(Value::Null) => &empty,
+        Some(_) => return Err(Error::Other(format!("itch api: unexpected {field} shape"))),
+    };
     let mut out = Vec::new();
     for k in keys {
         let Some(g) = k.get("game") else { continue };
@@ -241,6 +293,23 @@ impl Default for ItchProvider {
 }
 
 impl ItchProvider {
+    /// Fallback listing: games in the user's collections.
+    fn collection_games(&self, base: &str, key: &str) -> Result<Vec<DiscoveredGame>> {
+        let ids = parse_collections(&self.http.get(&format!("{base}/profile/collections"), key)?)?;
+        let mut out = Vec::new();
+        for id in ids.into_iter().take(50) {
+            for page in 1..=MAX_PAGES {
+                let url = format!("{base}/collections/{id}/collection-games?page={page}");
+                let (games, more) = parse_collection_games(&self.http.get(&url, key)?)?;
+                out.extend(games);
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn new() -> Self {
         let db = std::env::var_os("APPDATA")
             .map(|a| PathBuf::from(a).join("itch").join("db").join("butler.db"))
@@ -428,6 +497,12 @@ impl Provider for ItchProvider {
                 break;
             }
         }
+        if all.is_empty()
+            && let Some(base) = self.api_url.strip_suffix("/profile/owned-keys")
+        {
+            // Accounts with no purchased keys may still hold games in collections.
+            all = self.collection_games(base, key).unwrap_or_default();
+        }
         let mut seen = std::collections::HashSet::new();
         all.retain(|g| seen.insert(g.external_id.clone()));
         Ok(all)
@@ -609,7 +684,44 @@ mod tests {
             parse_owned_keys(r#"{"errors":["invalid key"]}"#),
             Err(Error::Auth(_))
         ));
-        assert!(parse_owned_keys("{}").is_err());
+        assert!(matches!(
+            parse_owned_keys(r#"{"errors":["something broke"]}"#),
+            Err(Error::Other(_))
+        ));
         assert!(parse_owned_keys("junk").is_err());
+        assert!(parse_owned_keys(r#"{"owned_keys":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn missing_or_null_owned_keys_is_empty() {
+        for b in ["{}", r#"{"owned_keys":null}"#, r#"{"owned_keys":[],"page":1}"#] {
+            let (g, more) = parse_owned_keys(b).unwrap();
+            assert!(g.is_empty() && !more, "{b}");
+        }
+    }
+
+    struct CollHttp;
+    impl ItchHttp for CollHttp {
+        fn get(&self, url: &str, _: &str) -> Result<String> {
+            Ok(if url.ends_with("/profile/collections") {
+                r#"{"collections":[{"id":7}]}"#.into()
+            } else if url.ends_with("collection-games?page=1") {
+                r#"{"collection_games":[{"game":{"id":99,"title":"Gamma"}}]}"#.into()
+            } else {
+                "{}".into()
+            })
+        }
+    }
+
+    #[test]
+    fn empty_keys_fall_back_to_collections() {
+        let p = ItchProvider::new()
+            .with_db_path(None)
+            .with_api_url("http://x/profile/owned-keys")
+            .with_http(Box::new(CollHttp));
+        let cfg = ProviderConfig { api_key: Some("k".into()), ..Default::default() };
+        let owned = p.list_owned(&cfg).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].title, "Gamma");
     }
 }

@@ -695,6 +695,9 @@ impl AppRoot {
         let t = *t;
         let now = crate::backend::now_unix();
         let mut out: Vec<AnyElement> = Vec::new();
+        if provider == "epic" {
+            out.extend(self.legendary_row(&t, cx));
+        }
         for a in linked.iter().filter(|a| a.provider == provider) {
             let (health, line) = account_status(a, now);
             let (prov, id) = (a.provider.clone(), a.id.clone());
@@ -945,6 +948,83 @@ impl AppRoot {
             );
         out.push(body.into_any_element());
         out
+    }
+
+    /// The Legendary helper row under Epic: install button, progress and errors.
+    fn legendary_row(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let st = self.backend.legendary_status();
+        if !st.supported {
+            return None;
+        }
+        let t = *t;
+        let (line, color) = if let Some((got, total)) = st.installing {
+            let pct = total.filter(|t| *t > 0).map(|tot| format!(" {}%", got * 100 / tot)).unwrap_or_default();
+            (format!("Installing Legendary{pct}..."), t.dim)
+        } else if let Some(e) = st.error.clone() {
+            (format!("Could not install Legendary: {e}"), t.danger)
+        } else if st.installed {
+            (
+                format!("Legendary {} is installed. Epic sign-in and library are ready.", st.version.clone().unwrap_or_default()).replace("  ", " "),
+                t.dim,
+            )
+        } else {
+            ("Epic needs a small helper called Legendary. Install it once to sign in and list your games.".to_string(), t.dim)
+        };
+        let busy = st.installing.is_some();
+        let label = if busy {
+            "Installing..."
+        } else if st.error.is_some() {
+            "Try again"
+        } else if st.installed {
+            "Check for update"
+        } else {
+            "Install Legendary"
+        };
+        Some(
+            div()
+                .py(t.s(8.0))
+                .pl(t.s(46.0))
+                .pr(t.s(14.0))
+                .flex()
+                .items_center()
+                .gap(t.s(12.0))
+                .border_b_1()
+                .border_color(t.border)
+                .child(div().flex_1().min_w_0().text_size(t.s(12.0)).text_color(color).child(SharedString::from(line)))
+                .child(
+                    button(
+                        "install-legendary",
+                        label,
+                        if st.installed { BtnKind::Ghost } else { BtnKind::Primary },
+                        &t,
+                    )
+                    .h(t.target(26.0))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.install_legendary(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn install_legendary(&mut self, cx: &mut Context<Self>) {
+        if self.helper_busy {
+            return;
+        }
+        self.helper_busy = true;
+        self.toast("Downloading Legendary...", cx);
+        self.run_bg_nowin(
+            cx,
+            |b| b.install_legendary().map_err(|e| e.to_string()),
+            |this, res, cx| {
+                this.helper_busy = false;
+                match res {
+                    Ok(m) => this.toast(m, cx),
+                    Err(e) => this.toast(format!("Could not install Legendary: {e}"), cx),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     /// Sign in through the system browser and link the account (opens the store's page; waits for the callback).

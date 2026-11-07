@@ -271,6 +271,8 @@ impl Inner {
         let mut options = std::collections::BTreeMap::new();
         if let Some(p) = ctx.setting_str(&format!("stores.{pid}.legendary_path")).filter(|s| !s.is_empty()) {
             options.insert("legendary_path".to_string(), p);
+        } else if let Some(p) = self.managed_legendary().filter(|_| pid.as_str() == "epic") {
+            options.insert("legendary_path".to_string(), p.to_string_lossy().into_owned());
         }
         Some(ProviderConfig { account, api_key, options })
     }

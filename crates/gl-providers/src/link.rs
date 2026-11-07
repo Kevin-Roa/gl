@@ -329,8 +329,7 @@ impl AccountLinker for SteamLinker {
         let key = if keyless { secret(acct, "api_key").map(str::to_string) } else { Ok(secret(acct, "api_key")?.to_string()) };
         let Ok(key) = key else {
             // Signed in with the browser only: read the public profile's game list.
-            let url = format!("{STEAM_COMMUNITY}/profiles/{}/games?xml=1", acct.id);
-            return parse_steam_games_xml(&check(self.http.get(&url, &[])?, "Steam")?);
+            return public_games(self.http.as_ref(), &acct.id);
         };
         let body = self.api(
             "IPlayerService/GetOwnedGames/v1/",
@@ -378,13 +377,109 @@ fn xml_tag(body: &str, tag: &str) -> Option<String> {
     })
 }
 
+const UNEXPECTED_GAMES: &str = "Steam did not return a games list. Make sure Game details are Public (Steam > Profile > Edit Profile > Privacy Settings), or add a Steam Web API key, then sync again.";
+
+/// Balanced `[...]` starting at the first `[` in `s` (string/escape aware).
+fn balanced_array(s: &str) -> Option<&str> {
+    let start = s.find('[')?;
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    for (i, c) in s[start..].char_indices() {
+        if in_str {
+            match (esc, c) {
+                (true, _) => esc = false,
+                (_, '\\') => esc = true,
+                (_, '"') => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&s[start..start + i + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse the games embedded in the profile games page (`steamcommunity.com/profiles/<id>/games/?tab=all`).
+/// Handles `var rgGames = [...]`, `"rgGames":[...]` inside a `data-profile-gameslist` attribute
+/// (HTML-escaped JSON) and a plain `"games":[...]` array; `hours_forever` is a string like "1,234.5",
+/// newer pages give `playtime_forever` in minutes.
+pub fn parse_steam_games_html(body: &str) -> Result<Vec<DiscoveredGame>> {
+    let text = if body.contains("&quot;") { body.replace("&quot;", "\"").replace("&amp;", "&") } else { body.to_string() };
+    let arr = ["rgGames", "\"games\""].iter().find_map(|k| {
+        let at = text.find(k)? + k.len();
+        let rest = &text[at..];
+        // The array must follow the key directly (after `=` / `:` / whitespace).
+        let lead = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=' || c == ':' || c == '"');
+        lead.starts_with('[').then(|| balanced_array(lead)).flatten()
+    });
+    let Some(arr) = arr else {
+        let lower = text.to_lowercase();
+        if lower.contains("profile is private") || lower.contains("profile_private_info") || lower.contains("this profile is private") {
+            return Err(Error::Auth(crate::steam::PRIVATE_HELP.into()));
+        }
+        return Err(Error::Other(UNEXPECTED_GAMES.into()));
+    };
+    let list: Vec<Value> = serde_json::from_str(arr).map_err(|_| Error::Other(UNEXPECTED_GAMES.into()))?;
+    let mut out = Vec::new();
+    for g in &list {
+        let Some(appid) = g.get("appid").and_then(Value::as_u64) else { continue };
+        let name = sanitize_text(g.get("name").and_then(Value::as_str).unwrap_or(""), 256);
+        let name = if name.is_empty() { format!("App {appid}") } else { name };
+        if crate::steam::is_non_game(appid, &name) {
+            continue;
+        }
+        let secs = match (g.get("playtime_forever").and_then(Value::as_u64), g.get("hours_forever").and_then(Value::as_str)) {
+            (Some(m), _) => m * 60,
+            (None, Some(h)) => (h.replace(',', "").trim().parse::<f64>().unwrap_or(0.0) * 3600.0) as u64,
+            _ => 0,
+        };
+        out.push(DiscoveredGame {
+            external_id: appid.to_string(),
+            title: name,
+            install_path: None,
+            installed: false,
+            launch: crate::steam::launch_uri(appid),
+            playtime_secs: Some(secs),
+            last_played: g.get("last_played").and_then(Value::as_i64).filter(|&t| t > 0),
+            size_bytes: None,
+            art_url: Some(crate::steam::header_art_url(appid)),
+            xrefs: vec![("steam".into(), appid.to_string())],
+        });
+    }
+    Ok(out)
+}
+
+/// Public games list without an API key: the XML endpoint, then the profile page's embedded JSON.
+fn public_games(http: &dyn Transport, id: &str) -> Result<Vec<DiscoveredGame>> {
+    let xml = http
+        .get(&format!("{STEAM_COMMUNITY}/profiles/{id}/games?xml=1"), &[])
+        .and_then(|r| check(r, "Steam"))
+        .and_then(|b| parse_steam_games_xml(&b));
+    match xml {
+        Ok(g) => return Ok(g),
+        Err(e @ Error::Auth(_)) => return Err(e),
+        Err(e) => tracing::debug!("steam xml games list failed: {e}"),
+    }
+    let page = check(http.get(&format!("{STEAM_COMMUNITY}/profiles/{id}/games/?tab=all"), &[])?, "Steam")?;
+    parse_steam_games_html(&page)
+}
+
 /// Parse `steamcommunity.com/profiles/<id>/games?xml=1` (public profiles, no API key).
 pub fn parse_steam_games_xml(body: &str) -> Result<Vec<DiscoveredGame>> {
     if let Some(e) = xml_tag(body, "error") {
-        return Err(Error::Auth(format!("Steam says: {}. Make your game details public", e.trim_end_matches('.'))));
+        return Err(Error::Auth(format!("Steam says: {}. {}", e.trim_end_matches('.'), crate::steam::PRIVATE_HELP)));
     }
     if !body.contains("<gamesList") {
-        return Err(Error::Other("Steam returned an unexpected games list".into()));
+        return Err(Error::Other(UNEXPECTED_GAMES.into()));
     }
     let mut out = Vec::new();
     for chunk in body.split("<game>").skip(1) {
@@ -765,7 +860,7 @@ impl AccountLinker for EpicLinker {
         vec![LinkField { key: "code", label: "Authorization code", secret: true, help: "The authorizationCode value from the login page" }]
     }
     fn instructions(&self) -> &'static str {
-        "Needs legendary on PATH. Sign in on the Epic page, then paste the authorizationCode. Legendary keeps one login, so linking another Epic account replaces it."
+        "Epic sign-in uses Legendary (install it from this page first). Open the Epic sign-in page, log in, then paste the authorizationCode. Legendary keeps one login, so linking another Epic account replaces it."
     }
     fn auth_url(&self) -> Option<String> {
         Some("https://legendary.gl/epiclogin".into())
@@ -778,7 +873,10 @@ impl AccountLinker for EpicLinker {
             .and_then(|v| v.get("authorizationCode").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| code.trim_matches('"').to_string());
         let program = Self::path(field(input, "legendary_path"));
-        let out = self.runner.run(&program, &["auth", "--code", &code], Duration::from_secs(60))?;
+        let out = self
+            .runner
+            .run(&program, &["auth", "--code", &code], Duration::from_secs(60))
+            .map_err(crate::epic::friendly_missing)?;
         if !out.success {
             let err = sanitize_text(&out.stderr, 160);
             return Err(Error::Auth(format!("legendary could not sign in: {err}")));
@@ -978,6 +1076,37 @@ mod tests {
         assert_eq!(names, ["Half-Life 2 & Co", "Counter-Strike"]);
         assert_eq!(owned[0].playtime_secs, Some(4_444_200));
         assert!(l.link(&input(&[("steamid", "123")])).is_err());
+    }
+
+    #[test]
+    fn steam_games_html_variants() {
+        let js = r#"<script>var rgGames = [{"appid":220,"name":"Half-Life 2 [Remastered]","hours_forever":"1,234.5"},{"appid":228980,"name":"Steamworks Common Redistributables"}];</script>"#;
+        let g = parse_steam_games_html(js).unwrap();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].title, "Half-Life 2 [Remastered]");
+        assert_eq!(g[0].playtime_secs, Some(4_444_200));
+        let attr = r#"<div data-profile-gameslist="{&quot;rgGames&quot;:[{&quot;appid&quot;:10,&quot;name&quot;:&quot;CS&quot;,&quot;playtime_forever&quot;:60}],&quot;strProfileName&quot;:&quot;x&quot;}"></div>"#;
+        let g = parse_steam_games_html(attr).unwrap();
+        assert_eq!((g[0].external_id.as_str(), g[0].playtime_secs), ("10", Some(3600)));
+        let plain = r#"{"games":[{"appid":70,"name":"Half-Life"}]}"#;
+        assert_eq!(parse_steam_games_html(plain).unwrap().len(), 1);
+        assert!(parse_steam_games_html("var rgGames = [];").unwrap().is_empty());
+        let e = parse_steam_games_html("<div class=\"profile_private_info\">This profile is private.</div>").unwrap_err();
+        assert!(matches!(e, Error::Auth(_)), "{e}");
+        assert!(matches!(parse_steam_games_html("<html>login</html>"), Err(Error::Other(_))));
+    }
+
+    #[test]
+    fn steam_keyless_falls_back_from_xml_to_profile_page() {
+        let mock = Arc::new(
+            Mock::default()
+                .on("games?xml=1", 200, "<html>nope</html>")
+                .on("games/?tab=all", 200, r#"var rgGames = [{"appid":70,"name":"Half-Life"}];"#),
+        );
+        let g = public_games(mock.as_ref(), "7656119").unwrap();
+        assert_eq!(g[0].title, "Half-Life");
+        let mock = Mock::default().on("games?xml=1", 200, "<response><error>This profile is private.</error></response>");
+        assert!(matches!(public_games(&mock, "1"), Err(Error::Auth(_))));
     }
 
     #[test]

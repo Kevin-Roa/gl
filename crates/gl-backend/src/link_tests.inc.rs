@@ -119,3 +119,33 @@ fn failed_account_sync_is_reported_on_the_account() {
     assert!(r.be.sync_notes().iter().any(|n| n.contains("account")));
     assert!(r.be.link_account("steam", BTreeMap::new()).is_err());
 }
+
+struct FakeDl(Vec<u8>);
+
+impl gl_providers::legendary::Downloader for FakeDl {
+    fn fetch(&self, url: &str, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>> {
+        if url.contains("api.github.com") {
+            let name = gl_providers::legendary::asset_name(std::env::consts::OS, std::env::consts::ARCH).unwrap_or_default();
+            let sha = gl_providers::legendary::sha256_hex(&self.0);
+            return Ok(format!(
+                r#"{{"tag_name":"0.21.1","assets":[{{"name":"{name}","browser_download_url":"https://github.com/legendary-gl/legendary/releases/download/0.21.1/{name}","digest":"sha256:{sha}"}}]}}"#
+            )
+            .into_bytes());
+        }
+        progress(self.0.len() as u64, Some(self.0.len() as u64));
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn legendary_installs_into_the_data_dir() {
+    let r = unlocked(false);
+    *r.be.inner.legendary.downloader.write().unwrap() = Arc::new(FakeDl(vec![9u8; 4096]));
+    let before = Backend::legendary_status(&r.be);
+    assert!(before.supported && !before.installed);
+    Backend::install_legendary(&r.be).unwrap();
+    let after = Backend::legendary_status(&r.be);
+    assert!(after.installed && after.installing.is_none() && after.error.is_none());
+    assert_eq!(after.version.as_deref(), Some("0.21.1"));
+    assert!(r.be.inner.managed_legendary().unwrap().starts_with(&r.be.inner.data_dir));
+}

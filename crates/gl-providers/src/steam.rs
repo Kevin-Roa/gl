@@ -299,20 +299,25 @@ impl SteamProvider {
     }
 }
 
+/// User-facing explanation when Steam hides the game list.
+pub const PRIVATE_HELP: &str = "Steam game details are private (or the Steam ID is wrong). In Steam open Profile > Edit Profile > Privacy Settings, set \"Game details\" to Public and untick \"Always keep my total playtime private\", then sync again.";
+
 /// Parse a GetOwnedGames response body. Missing `games` with no `game_count` means a private profile.
 pub fn parse_owned_games(body: &str) -> Result<Vec<DiscoveredGame>> {
-    let json: serde_json::Value = serde_json::from_str(body)
-        .map_err(|e| Error::Other(format!("steam api: bad json: {e}")))?;
-    let resp = json
-        .get("response")
-        .ok_or_else(|| Error::Other("steam api: missing response".into()))?;
+    let json: serde_json::Value = serde_json::from_str(body).map_err(|_| {
+        Error::Other(
+            "Steam returned a web page instead of a games list. Check the Web API key and try again."
+                .into(),
+        )
+    })?;
+    let resp = json.get("response").ok_or_else(|| {
+        Error::Other("Steam returned an unexpected reply (no \"response\"); try again later.".into())
+    })?;
     let Some(games) = resp.get("games").and_then(|g| g.as_array()) else {
         return if resp.get("game_count").and_then(|c| c.as_u64()) == Some(0) {
             Ok(Vec::new())
         } else {
-            Err(Error::Auth(
-                "steam profile game details are private or the key/steamid is invalid".into(),
-            ))
+            Err(Error::Auth(PRIVATE_HELP.into()))
         };
     };
     let mut out = Vec::new();

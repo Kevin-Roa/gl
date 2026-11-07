@@ -11,6 +11,7 @@
 mod art;
 mod blobcache;
 mod linking;
+mod legendary;
 mod emu;
 mod meta;
 mod net;
@@ -152,6 +153,8 @@ pub(crate) struct Inner {
     pub linkers: RwLock<Arc<gl_providers::link::LinkerRegistry>>,
     /// Opens URIs and web pages (replaceable in tests).
     pub opener: RwLock<UriOpener>,
+    /// App-managed legendary install state.
+    pub(crate) legendary: legendary::LegendaryState,
 }
 
 pub type UriOpener = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
@@ -247,6 +250,7 @@ impl RealBackend {
             found_update: Mutex::new(None),
             linkers: RwLock::new(Arc::new(Default::default())),
             opener: RwLock::new(Arc::new(|u: &str| gl_platform::open_uri(u))),
+            legendary: Default::default(),
         };
         Ok(Self { inner: Arc::new(inner) })
     }
@@ -1028,6 +1032,15 @@ impl Backend for RealBackend {
         let info = self.inner.link_account(&ctx, provider, fields)?;
         Backend::sync(self);
         Ok(info)
+    }
+
+    fn legendary_status(&self) -> gl_ui::backend::HelperStatus {
+        self.inner.legendary_status()
+    }
+
+    fn install_legendary(&self) -> Result<String> {
+        let offline = self.inner.ctx().is_some_and(|c| c.offline());
+        self.inner.install_legendary(offline)
     }
 
     fn link_account_browser(&self, provider: &str) -> Result<LinkedAccountInfo> {

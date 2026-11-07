@@ -373,6 +373,19 @@ pub struct LinkMethod {
     pub browser_sign_in: bool,
 }
 
+/// State of a helper program the app installs itself (Legendary for Epic).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HelperStatus {
+    /// The app can install it on this system.
+    pub supported: bool,
+    pub installed: bool,
+    pub version: Option<String>,
+    /// Download in progress: bytes received and total when known.
+    pub installing: Option<(u64, Option<u64>)>,
+    /// Why the last install failed, in plain words.
+    pub error: Option<String>,
+}
+
 /// A store account linked to the active profile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkedAccountInfo {
@@ -548,6 +561,14 @@ pub trait Backend: Send + Sync {
     }
     fn unlink_account(&self, _provider: &str, _id: &str) -> Result<()> {
         Err(gl_core::Error::Unsupported("account linking is not available in this build".into()))
+    }
+    /// Whether the Legendary helper (Epic) is installed, installing or failed.
+    fn legendary_status(&self) -> HelperStatus {
+        HelperStatus::default()
+    }
+    /// Download and install Legendary. Blocks; run in the background and poll `legendary_status`.
+    fn install_legendary(&self) -> Result<String> {
+        Err(gl_core::Error::Unsupported("installing Legendary is not available in this build".into()))
     }
     /// Open a web page (account sign-in) in the system browser.
     fn open_url(&self, _url: &str) -> Result<()> {
