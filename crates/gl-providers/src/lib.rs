@@ -11,7 +11,7 @@ pub mod steam;
 pub mod vdf;
 pub mod xbox;
 
-pub use emulator::{EMU_ID, EmulatorProfile, EmulatorProvider};
+pub use emulator::{EMU_ID, EmuConfig, Emulator, EmulatorProvider, RomFolder};
 pub use epic::{EpicProvider, LegendaryRunner, ProcessRunner, RunOutput};
 pub use gog::{GOG_ID, GogProvider};
 pub use itch::{ITCH_ID, ItchProvider};
