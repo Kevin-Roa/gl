@@ -35,6 +35,15 @@ pub fn steam_id(q: &LookupQuery) -> Option<&str> {
         .map(|p| p.id.as_str())
 }
 
+/// IGDB platform id hint (`igdb_platform` provider), set by emulator games to scope the title search.
+pub fn platform_hint(q: &LookupQuery) -> Option<u32> {
+    q.platform_ids
+        .iter()
+        .find(|p| p.provider == "igdb_platform")
+        .and_then(|p| p.id.parse::<u32>().ok())
+        .filter(|&n| n > 0)
+}
+
 pub fn title_query(title: &str) -> String {
     format!(
         "search \"{}\"; fields {GAME_FIELDS}; limit 8;",
@@ -47,7 +56,13 @@ pub fn build_game_query(q: &LookupQuery) -> String {
         Some(uid) => format!(
             "fields {GAME_FIELDS}; where external_games.uid = \"{uid}\" & external_games.external_game_source = {STEAM_SOURCE}; limit 1;"
         ),
-        None => title_query(&q.title),
+        None => match platform_hint(q) {
+            Some(plat) => format!(
+                "search \"{}\"; fields {GAME_FIELDS}; where platforms = ({plat}); limit 8;",
+                escape(&q.title)
+            ),
+            None => title_query(&q.title),
+        },
     }
 }
 
@@ -230,7 +245,8 @@ pub fn run_lookup(
     for (&i, r) in valid.iter().zip(&raw) {
         let by_id = steam_id(&queries[i]).is_some();
         out[i] = mapped(&queries[i], r, by_id);
-        if out[i].is_none() && by_id && !queries[i].title.trim().is_empty() {
+        let scoped = platform_hint(&queries[i]).is_some();
+        if out[i].is_none() && (by_id || scoped) && !queries[i].title.trim().is_empty() {
             retry.push(i);
         }
     }
@@ -272,6 +288,16 @@ mod tests {
         assert!(build_game_query(&query).contains("external_games.uid = \"400\""));
         query.platform_ids[0].id = "4\"00".into();
         assert!(build_game_query(&query).starts_with("search"));
+    }
+
+    #[test]
+    fn platform_hint_scopes_title_search() {
+        let mut query = q("Chrono Trigger");
+        query.platform_ids = vec![PlatformId { provider: "igdb_platform".into(), id: "19".into() }];
+        let text = build_game_query(&query);
+        assert!(text.starts_with("search \"Chrono Trigger\";") && text.contains("where platforms = (19);"));
+        query.platform_ids[0].id = "19) | (1".into();
+        assert!(!build_game_query(&query).contains("where"));
     }
 
     #[test]

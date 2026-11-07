@@ -2044,6 +2044,7 @@ dependencies = [
  "gl-core",
  "gl-input",
  "gl-platform",
+ "gl-providers",
  "gpui-base",
  "gpui-kit",
  "gpui-pre",

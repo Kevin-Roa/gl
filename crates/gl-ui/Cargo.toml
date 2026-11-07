@@ -10,6 +10,7 @@ gl-art = { path = "../gl-art" }
 gl-core = { path = "../gl-core" }
 gl-input = { path = "../gl-input" }
 gl-platform = { path = "../gl-platform" }
+gl-providers = { path = "../gl-providers" }
 gpui-kit = { version = "0.9.0", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.11" }
 gpui-base = "0.9.0"

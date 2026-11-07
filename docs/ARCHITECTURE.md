@@ -62,3 +62,7 @@ One database per profile. The file is encrypted with SQLCipher (default feature 
 ## Linked store accounts
 
 `gl-providers/src/link.rs` has one `AccountLinker` per store (Steam key + SteamID/vanity, itch API key, GOG OAuth paste-code, Epic via legendary, Xbox label only) over a mockable `Transport`. `gl-backend/src/linking.rs` stores each account as a row in the profile database (non-secret config and sync status) with secrets in the keychain under the profile id, so accounts and credentials are per profile and a store can have several. Sync lists each account's owned games; games already known locally are merged into that entry, the rest become not-installed sources (badge in the library) with `Backend::install_game` opening a store deep link (e.g. `steam://install/<id>`).
+
+## Emulators
+
+`gl-providers/src/emulator.rs` (+ `systems`, `presets`, `detect`) holds the model, scanner and launch resolution; the config is the `emu.config` profile setting. `gl-backend/src/emu.rs` re-resolves an emulator game command at launch (so overrides apply without a rescan) and adds an IGDB platform hint to metadata lookups. The UI is `gl-ui/src/pages/emulators.rs`, driven by `Backend::emu_*`. See EMULATORS.md.

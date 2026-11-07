@@ -6,6 +6,7 @@ pub enum Section {
     General,
     Library,
     Stores,
+    Emulators,
     Profiles,
     Controller,
     Display,
@@ -15,10 +16,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::General,
         Section::Library,
         Section::Stores,
+        Section::Emulators,
         Section::Profiles,
         Section::Controller,
         Section::Display,
@@ -32,6 +34,7 @@ impl Section {
             Section::General => "General",
             Section::Library => "Library folders",
             Section::Stores => "Stores & accounts",
+            Section::Emulators => "Emulators",
             Section::Profiles => "Profiles",
             Section::Controller => "Controller",
             Section::Display => "Display mode",
@@ -46,6 +49,7 @@ impl Section {
             Section::General => "Startup and launch behavior.",
             Section::Library => "Where gl looks for installed games, and how the library is shown.",
             Section::Stores => "Connect stores. Local scans work without signing in.",
+            Section::Emulators => "Play ROMs through emulators: set up an emulator, add ROM folders, rescan.",
             Section::Profiles => "Each profile has its own library data, settings, and optional PIN.",
             Section::Controller => "Glyphs, deadzones and repeat rate. Navigation works without a controller too.",
             Section::Display => "Desktop, handheld and TV are density, scale and focus presets.",
@@ -204,7 +208,7 @@ mod tests {
         for s in Section::ALL {
             // Sections without schema rows must have a custom pane (stores, profiles, updates).
             if defs_in(s).count() == 0 {
-                assert!(matches!(s, Section::Stores | Section::Profiles | Section::Updates), "{s:?} is empty");
+                assert!(matches!(s, Section::Stores | Section::Emulators | Section::Profiles | Section::Updates), "{s:?} is empty");
             }
         }
     }

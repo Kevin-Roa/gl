@@ -268,6 +268,7 @@ impl AppRoot {
             }
             match section {
                 Section::Stores => rows.push(self.stores_pane(&t, window, cx)),
+                Section::Emulators => rows.push(self.emulators_pane(&t, window, cx)),
                 Section::Controller => rows.push(self.controller_pane(&t, cx)),
                 Section::Profiles => rows.push(self.profiles_pane(&t, window, cx)),
                 Section::Updates => rows.push(self.updates_pane(&t, cx)),
@@ -334,7 +335,7 @@ impl AppRoot {
             .map(|d| d.preview)
             .filter(|p| *p != Preview::None)
             .unwrap_or(match section {
-                Section::Theme | Section::General | Section::Updates | Section::Stores | Section::Profiles => Preview::Theme,
+                Section::Theme | Section::General | Section::Updates | Section::Stores | Section::Emulators | Section::Profiles => Preview::Theme,
                 Section::Display => Preview::Display,
                 Section::Power => Preview::Power,
                 Section::Controller => Preview::Controller,

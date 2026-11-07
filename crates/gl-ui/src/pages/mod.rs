@@ -1,5 +1,6 @@
 //! Pages as `impl AppRoot` blocks, plus helpers shared between them.
 
+pub mod emulators;
 mod game;
 mod home;
 mod library;

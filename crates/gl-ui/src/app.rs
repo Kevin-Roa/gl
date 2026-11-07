@@ -143,6 +143,7 @@ pub struct SettingsState {
     pub link: Option<LinkForm>,
     pub link_a: InputState,
     pub link_b: InputState,
+    pub emu: crate::pages::emulators::EmuUi,
     pub update: crate::update_ui::UpdateUi,
     pub scroll: gpui::ScrollHandle,
 }
@@ -402,6 +403,7 @@ impl AppRoot {
                 link: None,
                 link_a: mk(cx),
                 link_b: mk(cx),
+                emu: crate::pages::emulators::EmuUi::new(&mut || mk(cx)),
                 update: Default::default(),
                 scroll: gpui::ScrollHandle::new(),
             },
@@ -1630,7 +1632,7 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" => {
+            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-profiles" => Section::Profiles,
@@ -1639,6 +1641,7 @@ impl AppRoot {
                     "settings-stores" => Section::Stores,
                     "settings-power" => Section::Power,
                     "settings-library" => Section::Library,
+                    "settings-emulators" => Section::Emulators,
                     "settings-updates" => Section::Updates,
                     _ => Section::Theme,
                 };
