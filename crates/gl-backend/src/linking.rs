@@ -156,7 +156,7 @@ impl Inner {
         for k in secret_keys(&row) {
             let _ = self.secrets.delete(&ctx.secret_name(&secret_key(provider, id, &k)));
         }
-        let mut db = ctx.db.lock().unwrap();
+        let db = ctx.db.lock().unwrap();
         // Owned-but-not-installed copies from this account go away; installed copies stay (they exist locally).
         let sources = db.all_sources().map_err(se)?;
         let mut touched: Vec<GameId> = Vec::new();
