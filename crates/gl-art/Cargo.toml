@@ -1,0 +1,8 @@
+[package]
+name = "gl-art"
+description = "Dithered / generated game art engine (UI-framework agnostic)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
