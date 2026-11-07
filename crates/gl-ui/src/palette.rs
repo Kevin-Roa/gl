@@ -400,11 +400,32 @@ pub struct PaletteState {
     /// Category being browsed; empty at the top level. Ignored while a query is typed.
     pub path: Vec<String>,
     pub scroll: gpui::ScrollHandle,
+    /// Detail of the highlighted game, cached for the preview card.
+    pub preview: Option<(GameId, Option<crate::backend::GameDetail>)>,
 }
 
 impl PaletteState {
     pub fn new(focus: FocusHandle) -> Self {
-        Self { input: InputState::new(focus), sel: 0, results: vec![], path: vec![], scroll: gpui::ScrollHandle::new() }
+        Self { input: InputState::new(focus), sel: 0, results: vec![], path: vec![], scroll: gpui::ScrollHandle::new(), preview: None }
+    }
+}
+
+/// The card row for a game, rebuilt from its detail (so `cover()` can draw it).
+fn row_of(d: &crate::backend::GameDetail) -> GameRow {
+    GameRow {
+        id: d.game.id.clone(),
+        title: d.game.title.clone(),
+        installed: d.installed(),
+        providers: d.sources.iter().map(|s| s.provider.0.clone()).collect(),
+        playtime_secs: d.playtime_secs(),
+        last_played: d.last_played(),
+        tags: d.game.tags.clone(),
+        genres: d.game.genres.clone(),
+        hidden: d.game.hidden,
+        rating: d.game.rating,
+        year: d.game.release_year,
+        hue: d.hue,
+        sat: d.sat,
     }
 }
 
@@ -646,6 +667,26 @@ impl AppRoot {
         let t = *t;
         let vp = window.viewport_size();
         let panel_w = f32::from(vp.width).min(660.0 * t.scale.min(1.3));
+        // Preview card for the highlighted game (detail cached per game while the palette is open).
+        let hovered_game = self.palette.as_ref().and_then(|p| match p.results.get(p.sel).map(|h| &h.kind) {
+            Some(HitKind::Game(id)) => Some(id.clone()),
+            _ => None,
+        });
+        if let Some(gid) = &hovered_game {
+            let stale = self.palette.as_ref().is_some_and(|p| p.preview.as_ref().map(|(i, _)| i) != Some(gid));
+            if stale {
+                let d = self.backend.game_detail(gid);
+                if let Some(p) = &mut self.palette {
+                    p.preview = Some((gid.clone(), d));
+                }
+            }
+        }
+        let preview_w = 250.0 * t.scale.min(1.2);
+        let room = (f32::from(vp.width) - panel_w) / 2.0 > preview_w + 16.0;
+        let preview_card: Option<AnyElement> = match (&hovered_game, self.palette.as_ref().and_then(|p| p.preview.as_ref())) {
+            (Some(gid), Some((pid, Some(d)))) if room && pid == gid => Some(self.palette_preview(d, preview_w, &t, window, cx)),
+            _ => None,
+        };
         let Some(p) = &self.palette else { return div().into_any_element() };
         let focused = p.input.focus.is_focused(window);
         let sel = p.sel;
@@ -720,6 +761,10 @@ impl AppRoot {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_palette(window, cx)))
             .child(
                 div()
+                    .relative()
+                    .children(preview_card.map(|c| div().absolute().top_0().left(px(panel_w + 14.0)).on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(c)))
+                    .child(
+                div()
                     .id("palette-panel")
                     .w(px(panel_w))
                     .h_auto()
@@ -783,7 +828,48 @@ impl AppRoot {
                             .children(empty.then(|| div().px(t.s(14.0)).py(t.s(10.0)).text_color(t.faint).child("No matches"))),
                     )
                     .child(div().px(t.s(14.0)).py(t.s(6.0)).border_t_1().border_color(t.border).child(footer)),
+                    ),
             )
+            .into_any_element()
+    }
+
+    /// Side card for the highlighted game: cover, title, facts and the start of the description.
+    fn palette_preview(&self, d: &crate::backend::GameDetail, w: f32, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let now = crate::backend::now_unix();
+        let row = row_of(d);
+        let cover_w = (w - 30.0 * t.scale).max(60.0);
+        let mut facts: Vec<String> = Vec::new();
+        if !d.game.genres.is_empty() {
+            facts.push(d.game.genres.iter().take(3).cloned().collect::<Vec<_>>().join(" / "));
+        }
+        if d.game.release_year.is_some() || d.release_date.is_some() {
+            facts.push(d.release_label());
+        }
+        let summary = d.game.summary.clone().filter(|s| !s.trim().is_empty());
+        div()
+            .id("palette-preview")
+            .w(px(w))
+            .flex()
+            .flex_col()
+            .gap(t.s(8.0))
+            .p(t.s(14.0))
+            .bg(t.surface_hsla())
+            .border_1()
+            .border_color(t.border_strong)
+            .shadow(t.glow(0.8))
+            .child(self.cover(&row, cover_w, &t, window, cx))
+            .child(div().text_size(t.s(16.0)).font_weight(gpui::FontWeight::BOLD).child(SharedString::from(d.game.title.clone())))
+            .children((!facts.is_empty()).then(|| div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.dim).child(SharedString::from(facts.join("  /  ")))))
+            .child(
+                div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(format!(
+                    "{}  /  {}  /  {}",
+                    crate::backend::fmt_hours(d.playtime_secs()),
+                    crate::backend::fmt_ago(d.last_played(), now),
+                    if d.installed() { "Installed" } else { "Not installed" }
+                ))),
+            )
+            .children(summary.map(|s| div().max_h(t.s(66.0)).overflow_hidden().text_size(t.s(12.0)).text_color(t.dim).line_height(t.s(16.0)).child(SharedString::from(s))))
             .into_any_element()
     }
 }

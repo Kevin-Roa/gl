@@ -16,7 +16,7 @@ use crate::{
     backend::{
         ArtChoice, ArtKind, EditForm, FAVORITE_TAG, GameDetail, GameEdit, LaunchOptions, fmt_ago, fmt_hours, list_or, now_unix,
     },
-    components::{BtnKind, InputOutcome, InputState, button, chip, eyebrow, hairline, input_box, segmented, tag},
+    components::{BtnKind, InputOutcome, InputState, button, chip, eyebrow, hairline, input_box, list_row, segmented, tag},
     focus::add_scroller,
     pages::provider_label,
     style::{FONT_MONO, Theme, rgb_hsla},
@@ -110,6 +110,7 @@ impl AppRoot {
         self.game.tag.clear();
         self.game.collection.clear();
         self.game.editing = false;
+        self.game.opts = Default::default();
         self.game.cands.clear();
         self.game.cands_loading = None;
     }
@@ -404,6 +405,79 @@ impl AppRoot {
             .into_any_element()
     }
 
+    // ---- options menu ------------------------------------------------------------------------
+
+    /// The "..." button and its dropdown: refresh, edit, hide, and the launch / tags / artwork panels.
+    fn options_menu(&self, id: &GameId, hidden: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let t = *t;
+        let o = self.game.opts;
+        let refreshing = self.game.refreshing;
+        let editing = self.game.editing;
+        let item = |key: &'static str, label: String, on: bool, t: &Theme| {
+            list_row(key, false, t).child(div().w(t.s(14.0)).text_color(t.accent_hi).child(if on { "\u{2022}" } else { "" })).child(SharedString::from(label))
+        };
+        let mut menu = div()
+            .absolute()
+            .top(t.s(38.0))
+            .left_0()
+            .w(t.s(250.0))
+            .py(t.s(6.0))
+            .flex()
+            .flex_col()
+            .bg(rgb_hsla(t.surface, 0.98))
+            .border_1()
+            .border_color(t.border_strong)
+            .shadow(t.glow(1.0));
+        let (a, b, c) = (id.clone(), id.clone(), id.clone());
+        menu = menu
+            .child(item("om-refresh", if refreshing { "Fetching details...".into() } else { "Refresh details".into() }, false, &t).disabled(refreshing).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.game.opts.menu = false;
+                    this.refresh_details(&a, true, cx);
+                }),
+            ))
+            .child(item("om-edit", "Edit details".into(), editing, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.game.opts.menu = false;
+                if this.game.editing {
+                    this.game.editing = false;
+                } else {
+                    this.open_editor();
+                }
+                cx.notify();
+            })))
+            .child(item("om-hide", if hidden { "Unhide game".into() } else { "Hide game".into() }, false, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.game.opts.menu = false;
+                let _ = this.backend.set_hidden(&b, !hidden);
+                this.reload_game(&b);
+                this.toast(if hidden { "Game is visible again" } else { "Game hidden from library views" }, cx);
+            })))
+            .child(hairline(&t))
+            .child(item("om-launch", "Launch settings".into(), o.launch, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.game.opts.launch = !this.game.opts.launch;
+                this.game.opts.menu = false;
+                cx.notify();
+            })))
+            .child(item("om-organise", "Tags and collections".into(), o.organise, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.game.opts.organise = !this.game.opts.organise;
+                this.game.opts.menu = false;
+                cx.notify();
+            })))
+            .child(item("om-art", "Artwork".into(), o.art, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.game.opts.art = !this.game.opts.art;
+                this.game.opts.menu = false;
+                let _ = &c;
+                cx.notify();
+            })));
+        div()
+            .relative()
+            .child(button("g-options", "...", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.game.opts.menu = !this.game.opts.menu;
+                cx.notify();
+            })))
+            .children(o.menu.then(|| gpui::deferred(menu).with_priority(10)))
+            .into_any_element()
+    }
+
     // ---- page --------------------------------------------------------------------------------
 
     pub fn render_game(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -494,21 +568,13 @@ impl AppRoot {
                         button("g-fav", if favorite { "Favorited" } else { "Favorite" }, if favorite { BtnKind::Primary } else { BtnKind::Ghost }, &t)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_favorite(&id_b, cx))),
                     )
-                    .child(
-                        button("g-hide", if hidden { "Unhide" } else { "Hide" }, BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let _ = this.backend.set_hidden(&id_c, !hidden);
-                            this.reload_game(&id_c);
-                            this.toast(if hidden { "Game is visible again" } else { "Game hidden from library views" }, cx);
-                        })),
-                    )
+                    .child(self.options_menu(&id_c, hidden, &t, cx))
                     .children(session.map(|s| div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.ok).child(SharedString::from(s)))),
             );
 
         let g = &d.game;
 
         // About
-        let id_r = id.clone();
-        let id_e = id.clone();
         let refreshing = self.game.refreshing;
         let about_text: AnyElement = match g.summary.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(s) => div().text_color(t.dim).line_height(t.s(21.0)).child(SharedString::from(s.to_string())).into_any_element(),
@@ -527,26 +593,7 @@ impl AppRoot {
                     .items_center()
                     .justify_between()
                     .child(eyebrow("About", &t))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(t.s(6.0))
-                            .child(
-                                button("g-refresh", if refreshing { "Fetching..." } else { "Refresh details" }, BtnKind::Subtle, &t)
-                                    .h(t.target(24.0))
-                                    .disabled(refreshing)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.refresh_details(&id_r, true, cx))),
-                            )
-                            .child(button("g-edit", "Edit details", BtnKind::Subtle, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let _ = &id_e;
-                                if this.game.editing {
-                                    this.game.editing = false;
-                                } else {
-                                    this.open_editor();
-                                }
-                                cx.notify();
-                            }))),
-                    ),
+                    .children(refreshing.then(|| div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child("Fetching..."))),
             )
             .child(about_text)
             .children(d.metadata_note.clone().map(|n| div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child(SharedString::from(n))));
@@ -696,17 +743,17 @@ impl AppRoot {
             .gap(t.s(22.0))
             .child(self.playtime_card(&d, &t, now))
             .child(self.sources_card(&d, &t, this_running, window, cx))
-            .child(self.launch_options_card(&d, &t, window, cx))
-            .child(organise)
-            .child(
+            .children(self.game.opts.launch.then(|| self.launch_options_card(&d, &t, window, cx)))
+            .children(self.game.opts.organise.then_some(organise))
+            .children(self.game.opts.art.then(|| {
                 div()
                     .flex()
                     .flex_col()
                     .gap(t.s(10.0))
                     .child(eyebrow("Artwork", &t))
                     .child(self.art_row(ArtKind::Cover, &d, &t, cx))
-                    .child(self.art_row(ArtKind::Hero, &d, &t, cx)),
-            );
+                    .child(self.art_row(ArtKind::Hero, &d, &t, cx))
+            }));
 
         let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play / stop"), (UiAction::Back, "Back")], &t, cx);
         self.pin_hints(hints);

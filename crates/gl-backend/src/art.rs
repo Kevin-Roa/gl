@@ -323,7 +323,15 @@ pub(crate) fn candidates(inner: &Inner, ctx: &Ctx, id: &GameId, kind: ArtKind) -
         let net = inner.net(ctx);
         game.igdb_id.filter(|_| net.has_meta).and_then(|igdb| net.meta.art(igdb).ok())
     };
-    candidate_list(opts.as_ref(), &sources, kind)
+    let mut out = candidate_list(opts.as_ref(), &sources, kind);
+    if !ctx.offline() {
+        for (url, label) in crate::emu::libretro_art_urls(&sources, &game.title, kind == ArtKind::Hero) {
+            if !out.iter().any(|c| c.url == url) {
+                out.push(ArtCandidate { url, label });
+            }
+        }
+    }
+    out
 }
 
 /// Decode, downscale to a sane working size and compute luma plus dominant hue.
@@ -645,8 +653,11 @@ fn load(inner: &Inner, ctx: &Ctx, dir: &Path, id: &GameId, kind: ArtKind) -> Opt
     }
     urls.extend(steam_art_urls(&sources, kind).into_iter().map(|(u, _)| u));
     urls.extend(sources.iter().filter_map(|s| s.art_url.clone()));
+    // ROMs: libretro-thumbnails by system + file name / cleaned title, not crowded out by the rest.
+    let n = urls.len().min(5);
+    urls.extend(crate::emu::libretro_art_urls(&sources, &game.title, kind == ArtKind::Hero).into_iter().map(|(u, _)| u));
     urls.dedup();
-    for url in urls.into_iter().take(5) {
+    for url in urls.into_iter().take(n + 4) {
         let Ok(bytes) = net.raw.fetch_image(&url) else { continue };
         if let Some(img) = decode_cached(dir, &id.0, kind, &bytes) {
             if let Ok(mut b) = ctx.blobs.lock() {
