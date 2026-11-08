@@ -94,11 +94,14 @@ impl AppRoot {
             .into_any_element()
     }
 
-    /// "Edit" at the end of the row in `group`. It takes no room (and so does not push the count
-    /// aside) until the row is hovered. Stops the click from selecting the row.
-    fn side_edit(&self, group: String, id: String, t: &Theme, cx: &mut Context<Self>, f: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static) -> AnyElement {
+    /// "Edit" at the end of the selected row. Stops the click from selecting the row.
+    ///
+    /// It is only added to the active row, like the platform's "Make collection": toggling
+    /// `display` on hover instead makes gpui paint children it never laid out (a panic when a page
+    /// appears under a stationary cursor).
+    fn side_edit(&self, id: String, t: &Theme, cx: &mut Context<Self>, f: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static) -> AnyElement {
         let t = *t;
-        let el = div()
+        div()
             .id(SharedString::from(id))
             .px(t.s(4.0))
             .cursor_pointer()
@@ -108,8 +111,8 @@ impl AppRoot {
                 cx.stop_propagation();
                 f(this, cx)
             }))
-            .child("Edit");
-        el.hidden().group_hover(SharedString::from(group), |s| s.flex()).into_any_element()
+            .child("Edit")
+            .into_any_element()
     }
 
     /// Small text button at the end of a row (stops the click from selecting the row).
@@ -186,10 +189,9 @@ impl AppRoot {
                 let id = s.id;
                 let n = self.org.smart_counts.get(&id).copied();
                 let active = scope == Scope::Smart(id);
-                let row_id = format!("sb-smart-{id}");
-                let mut row = self.side_row(row_id.clone(), s.name.clone(), n, active, &t, move |this, cx| this.set_scope(Scope::Smart(id), cx), cx);
-                if id >= USER_SMART_BASE {
-                    row = row.child(self.side_edit(row_id, format!("sb-smart-edit-{id}"), &t, cx, move |this, cx| this.open_rule_editor(Some(id), cx)));
+                let mut row = self.side_row(format!("sb-smart-{id}"), s.name.clone(), n, active, &t, move |this, cx| this.set_scope(Scope::Smart(id), cx), cx);
+                if active && id >= USER_SMART_BASE {
+                    row = row.child(self.side_edit(format!("sb-smart-edit-{id}"), &t, cx, move |this, cx| this.open_rule_editor(Some(id), cx)));
                 }
                 col = col.child(row);
             }
@@ -236,10 +238,10 @@ impl AppRoot {
             let id = c.id;
             let n = self.org.coll_counts.get(&id).copied().unwrap_or(0);
             let active = scope == Scope::Collection(id);
-            let row_id = format!("sb-coll-{id}");
-            let row = self
-                .side_row(row_id.clone(), c.name.clone(), Some(n), active, &t, move |this, cx| this.set_scope(Scope::Collection(id), cx), cx)
-                .child(self.side_edit(row_id, format!("sb-coll-edit-{id}"), &t, cx, move |this, cx| this.open_coll_editor(id, cx)));
+            let mut row = self.side_row(format!("sb-coll-{id}"), c.name.clone(), Some(n), active, &t, move |this, cx| this.set_scope(Scope::Collection(id), cx), cx);
+            if active {
+                row = row.child(self.side_edit(format!("sb-coll-edit-{id}"), &t, cx, move |this, cx| this.open_coll_editor(id, cx)));
+            }
             col = col.child(row);
         }
         col

@@ -1724,7 +1724,7 @@ impl AppRoot {
                                     .text_size(px(9.5))
                                     .text_color(t.danger)
                                     .child(SharedString::from(format!(
-                                        "safe area {:.0}%",
+                                        "safe area {:.1}%",
                                         inset * 100.0
                                     ))),
                             ),
@@ -1903,7 +1903,7 @@ impl AppRoot {
                         )
                         .into_any_element(),
                     note(format!(
-                        "{inset:.0}% inset on every edge. Only applied in TV mode (now: {:?}).",
+                        "{inset:.1}% inset on every edge. Only applied in TV mode (now: {:?}).",
                         d.display
                     )),
                 ])

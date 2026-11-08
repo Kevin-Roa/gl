@@ -196,7 +196,7 @@ pub static DEFS: &[Def] = &[
     d("controller.repeat_rate", Sec::Controller, "Navigation repeat rate", "Moves per second while a direction is held.", Range { min: 2.0, max: 20.0, step: 1.0, unit: "/s" }, N(8.0), P::Controller, "repeat speed"),
     d("controller.rumble", Sec::Controller, "Rumble", "", Toggle, B(true), P::Controller, "vibration haptics"),
     d("display.mode", Sec::Display, "Mode", "Presets for density, scale and focus.", Choice(&[("desktop", "Desktop"), ("handheld", "Handheld"), ("tv", "TV")]), S("desktop"), P::Display, "handheld tv desktop density"),
-    d("display.tv_safe", Sec::Display, "TV safe area", "Inset on every edge in TV mode.", Range { min: 0.0, max: 10.0, step: 1.0, unit: "%" }, N(3.0), P::TvSafe, "overscan margin").when("display.mode", S("tv")),
+    d("display.tv_safe", Sec::Display, "TV safe area", "Inset on every edge in TV mode.", Range { min: 0.0, max: 10.0, step: 0.1, unit: "%" }, N(3.0), P::TvSafe, "overscan margin").when("display.mode", S("tv")),
     d("display.fullscreen", Sec::Display, "Fullscreen shell mode", "For handheld and TV: hides window chrome.", Toggle, B(false), P::Display, "fullscreen shell kiosk"),
     d("theme.mode", Sec::Theme, "Theme", "Light inverts the art palette's lightness.", Choice(&[("dark", "Dark"), ("light", "Light")]), S("dark"), P::Theme, "dark light appearance color").group("Appearance"),
     d("theme.density_mode", Sec::Theme, "Spacing", "", Choice(&[("comfortable", "Comfortable"), ("compact", "Compact")]), S("comfortable"), P::Display, "compact comfortable padding").group("Appearance"),

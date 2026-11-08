@@ -1628,12 +1628,13 @@ impl AppRoot {
             self.fx.borrow_mut().visible = true;
         }
         let vp = window.viewport_size();
-        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        // TV safe area: every edge is inset by the same fraction of its own dimension.
+        // TV safe area: the whole app is wrapped in a black frame inset by the same fraction of
+        // each edge's own dimension; everything below lays out inside the remaining area.
         let safe = d.safe_frac();
-        let (safe_x, safe_y) = (vw * safe, vh * safe);
-        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) + safe_y };
-        let footer_h = footer_height(t.scale) + safe_y;
+        let (safe_x, safe_y) = (f32::from(vp.width) * safe, f32::from(vp.height) * safe);
+        let (vw, vh) = (f32::from(vp.width) - 2.0 * safe_x, f32::from(vp.height) - 2.0 * safe_y);
+        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
+        let footer_h = footer_height(t.scale);
         let content_h = (vh - top_h - footer_h).max(0.0);
 
         // Shared hero layer: height eases between page targets.
@@ -1752,7 +1753,7 @@ impl AppRoot {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(div().absolute().size_full().when_safe(safe_x, if top_h == 0.0 { safe_y } else { 0.0 }).child(page));
+            .child(div().absolute().size_full().child(page));
         // Controls and hints stay at the bottom of the window on every page.
         let footer = self.pinned_hints.take().map(|hints| {
             div()
@@ -1760,8 +1761,7 @@ impl AppRoot {
                 .flex_none()
                 .h(px(footer_h))
                 .overflow_hidden()
-                .px(t.pad(36.0) + px(safe_x))
-                .pb(px(safe_y))
+                .px(t.pad(36.0))
                 .flex()
                 .items_center()
                 .bg(rgb_hsla(t.bg, 0.8))
@@ -1888,7 +1888,13 @@ impl AppRoot {
             root = root.child(self.render_stats(&t, window));
         }
         self.flush_art_requests(cx);
-        root
+        // Black frame outside the safe area (overscan region), wrapping the entire app.
+        div()
+            .size_full()
+            .bg(gpui::black())
+            .px(px(safe_x))
+            .py(px(safe_y))
+            .child(root.relative().overflow_hidden())
     }
 }
 
@@ -1918,15 +1924,6 @@ pub fn visible_recent(b: &dyn Backend, limit: usize) -> Vec<GameRow> {
     hide_unconnected(b, &mut rows);
     rows.truncate(limit);
     rows
-}
-
-trait SafeArea: Sized {
-    fn when_safe(self, x: f32, top: f32) -> Self;
-}
-impl SafeArea for gpui::Div {
-    fn when_safe(self, x: f32, top: f32) -> Self {
-        if x > 0.0 { self.px(px(x)).pt(px(top)) } else { self }
-    }
 }
 
 impl AppRoot {
@@ -1961,9 +1958,6 @@ impl AppRoot {
 
     fn render_topbar(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let safe = cx.global::<Prefs>().d.safe_frac();
-        let safe_x = _window.viewport_size().width * safe;
-        let safe_y = _window.viewport_size().height * safe;
         let motion = cx.global::<Prefs>().d.motion;
         let phase = if motion { (self.started.elapsed().as_millis() / 110) as usize } else { 0 };
         let activity: Option<String> = if let Some(id) = &self.unlocking {
@@ -1996,14 +1990,13 @@ impl AppRoot {
             .id("topbar")
             .relative()
             .w_full()
-            .h(t.target(44.0) + safe_y)
-            .pt(safe_y)
+            .h(t.target(44.0))
             .flex_none()
             .flex()
             .items_center()
             .gap(t.s(6.0))
-            .pl(t.s(16.0) + safe_x + if cfg!(target_os = "macos") { px(70.0) } else { px(0.0) })
-            .pr(if controls.is_some() { px(0.0) } else { t.s(16.0) + safe_x })
+            .pl(t.s(16.0) + if cfg!(target_os = "macos") { px(70.0) } else { px(0.0) })
+            .pr(if controls.is_some() { px(0.0) } else { t.s(16.0) })
             .bg(rgb_hsla(t.bg, 0.8))
             .border_b_1()
             .border_color(t.border)
