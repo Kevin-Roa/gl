@@ -27,6 +27,8 @@ pub struct Onboard {
     pub confirm: InputState,
     pub folder: InputState,
     pub copied: bool,
+    /// Read-only field showing the recovery key, so it can be selected and copied.
+    pub key_view: InputState,
     pub scroll: gpui::ScrollHandle,
     pub suggestions: Vec<String>,
 }
@@ -53,6 +55,7 @@ impl AppRoot {
         let masked = |cx: &mut Context<Self>| {
             let mut i = InputState::new(cx.focus_handle());
             i.set_masked(true);
+            i.set_digits(PIN_MAX);
             i
         };
         let os_user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok();
@@ -68,6 +71,7 @@ impl AppRoot {
             confirm: masked(cx),
             folder: InputState::new(cx.focus_handle()),
             copied: false,
+            key_view: InputState::new_readonly(cx.focus_handle()),
             scroll: gpui::ScrollHandle::new(),
         });
         self.profiles = profiles;
@@ -326,6 +330,7 @@ impl AppRoot {
         {
             cx.write_to_clipboard(ClipboardItem::new_string(k));
             ob.copied = true;
+            self.toast("Recovery key copied", cx);
         }
         cx.notify();
     }
@@ -518,7 +523,7 @@ impl AppRoot {
         let Some(ob) = self.onboard.as_ref() else { return div().into_any_element() };
         let (id, label, placeholder, st) = match which {
             0 => ("ob-name", "Profile name", "e.g. Kevin", &ob.name),
-            1 => ("ob-pin", "PIN", "4 to 12 digits", &ob.pin),
+            1 => ("ob-pin", "PIN", "4 to 6 digits", &ob.pin),
             2 => ("ob-confirm", "Confirm PIN", "Enter it again", &ob.confirm),
             _ => ("ob-folder", "", "Folder path, e.g. D:/Games", &ob.folder),
         };
@@ -769,23 +774,22 @@ impl AppRoot {
             }
             Step::Recovery => {
                 let key = w.recovery_key.clone().unwrap_or_default();
+                if let Some(ob) = self.onboard.as_mut()
+                    && ob.key_view.text() != key
+                {
+                    ob.key_view.set(&key);
+                }
+                let key_el = match self.onboard.as_ref() {
+                    Some(ob) => self.recovery_key_box("ob-key", &ob.key_view, window, cx, &t, AppRoot::ob_copy_key),
+                    None => div().into_any_element(),
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap(t.s(14.0))
                     .child(self.ob_heading("Save your recovery key", "This is the only way to open the profile if you forget its PIN. It is shown once and gl does not keep a readable copy.", &t))
-                    .child(
-                        div()
-                            .p(t.s(14.0))
-                            .bg(t.surface2_hsla())
-                            .border_1()
-                            .border_color(t.accent)
-                            .shadow(t.glow(0.5))
-                            .font_family(FONT_MONO)
-                            .text_size(t.s(17.0))
-                            .text_color(t.accent_hi)
-                            .child(SharedString::from(key)),
-                    )
+                    .child(key_el)
+                    .child(div().text_size(t.s(12.0)).text_color(t.faint).child("Click the key to copy it, or select part of it with the mouse and press Ctrl+C."))
                     .child(div().text_color(t.dim).child("Store it in a password manager or print it. Anyone with the key can open the profile, so do not leave it next to the computer."))
                     .child(
                         div()

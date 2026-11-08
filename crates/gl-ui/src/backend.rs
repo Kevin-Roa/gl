@@ -432,6 +432,9 @@ pub struct ArtImage {
     pub luma: Vec<u8>,
     /// (hue degrees, saturation) from `gl_art::dominant_hue`.
     pub hue: (f32, f32),
+    /// Small RGB copy for the "original colours" art mode; absent for images cached before it
+    /// existed (the tinted look never needs it).
+    pub chroma: Option<gl_art::Chroma>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

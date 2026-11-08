@@ -486,14 +486,19 @@ impl Backend for DemoBackend {
         let h = gl_core::stable_hash(url);
         let (w, hgt) = if kind == ArtKind::Cover { (200usize, 300usize) } else { (480, 270) };
         let (fx, fy, ph) = (0.015 + (h % 7) as f32 * 0.006, 0.01 + ((h >> 8) % 5) as f32 * 0.008, (h % 360) as f32);
-        let luma = (0..w * hgt)
+        let luma: Vec<u8> = (0..w * hgt)
             .map(|i| {
                 let (x, y) = ((i % w) as f32, (i / w) as f32);
                 let v = ((x * fx + y * fy + ph).sin() * 0.5 + 0.5) * 0.6 + (1.0 - y / hgt as f32) * 0.4;
                 (v.clamp(0.0, 1.0) * 255.0) as u8
             })
             .collect();
-        Some(std::sync::Arc::new(crate::backend::ArtImage { w, h: hgt, luma, hue: ((h >> 16) as f32 % 360.0, 0.6) }))
+        let hue = ((h >> 16) as f32 % 360.0, 0.6);
+        // Colour copy: the luma mapped through a hue-shifted ramp, at 1/8 size.
+        let lut = gl_art::smooth_lut(&gl_art::Palette::for_theme((hue.0 + 40.0) % 360.0, 0.8, false), [20, 20, 24]);
+        let (cw, ch) = (w / 8, hgt / 8);
+        let rgb = (0..cw * ch).flat_map(|i| lut[luma[(i / cw * 8) * w + (i % cw * 8)] as usize][..3].to_vec()).collect();
+        Some(std::sync::Arc::new(crate::backend::ArtImage { w, h: hgt, luma, hue, chroma: Some(gl_art::Chroma { w: cw, h: ch, rgb }) }))
     }
 
     fn art_choice_url(&self, id: &GameId, kind: ArtKind) -> Option<String> {

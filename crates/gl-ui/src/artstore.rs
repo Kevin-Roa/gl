@@ -55,6 +55,11 @@ impl ArtStore {
         }
     }
 
+    /// Whether a load for this art is still in flight (nothing to show yet, but something will be).
+    pub fn is_loading(&self, id: &GameId, kind: ArtKind) -> bool {
+        matches!(self.map.get(&(id.clone(), kind)), Some((Slot::Loading, _)))
+    }
+
     pub fn take_requests(&mut self) -> Vec<(GameId, ArtKind)> {
         std::mem::take(&mut self.queue)
     }
@@ -114,7 +119,7 @@ mod tests {
     use super::*;
 
     fn img(v: u8) -> Arc<ArtImage> {
-        Arc::new(ArtImage { w: 2, h: 2, luma: vec![v; 4], hue: (10.0, 0.5) })
+        Arc::new(ArtImage { w: 2, h: 2, luma: vec![v; 4], hue: (10.0, 0.5), chroma: None })
     }
 
     #[test]

@@ -1,24 +1,28 @@
 //! Pages as `impl AppRoot` blocks, plus helpers shared between them.
 
+mod coll_editor;
+mod confirm;
 pub mod emulators;
 mod empty;
 mod game;
 mod game_menu;
 mod game_modal;
 mod home;
+mod layout_pane;
 mod library;
 mod library_sidebar;
 mod logs;
 mod onboarding;
 pub mod org;
 mod picker;
-mod profile;
+pub(crate) mod profile;
 mod profile_edit;
 mod rule_editor;
 mod settings;
 mod shelf;
 
 use gl_art::Mask;
+pub use confirm::{Confirm, ConfirmAction};
 pub use game_modal::{GameModal, GmTab};
 pub use onboarding::Onboard;
 pub use org::OrgState;
@@ -79,7 +83,7 @@ impl AppRoot {
         real: Option<&Arc<ArtImage>>,
     ) -> AnyElement {
         let d = cx.global::<crate::style::Prefs>().d;
-        let img = self.covers.borrow_mut().generated(id, variant, hue, sat.max(0.25), (w, h), window.scale_factor(), d.art_scale, mask, t.bg, d.light, real, d.dither, d.banded);
+        let img = self.covers.borrow_mut().generated(id, variant, hue, sat.max(0.25), (w, h), window.scale_factor(), d.card_scale, mask, t.bg, d.light, real, d.dither, d.banded, d.tint);
         div().relative().w(px(w)).h(px(h)).flex_none().overflow_hidden().border_1().border_color(t.border).child(static_image(img)).into_any_element()
     }
 

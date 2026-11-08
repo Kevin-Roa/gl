@@ -13,7 +13,7 @@ use crate::{
     app::AppRoot,
     backend::{CollectionInfo, FAVORITE_TAG, GameFilter, GameRow, InstalledFilter, now_unix},
     input::InputState,
-    rules::{self, Field, Mode, Node, Rule, RuleSet, Scope, SmartCollection, Subject},
+    rules::{self, Field, Mode, Node, Op, Rule, RuleSet, Scope, SmartCollection, Subject},
 };
 
 /// Which chooser is open under a rule row.
@@ -156,14 +156,23 @@ pub struct OrgState {
     pub collapsed: HashSet<&'static str>,
     pub name: InputState,
     pub new_coll: InputState,
-    /// The sidebar "new collection" box is open; `Some(id)` renames instead.
+    /// The sidebar "new collection" box is open.
     pub adding: bool,
-    pub renaming: Option<i64>,
+    /// Collection open in the edit dialog, and its name field.
+    pub coll_edit: Option<i64>,
+    pub coll_name: InputState,
     pub menu_tag: InputState,
     pub menu_coll: InputState,
     pub side_scroll: ScrollHandle,
     pub shelf_scroll: ScrollHandle,
     pub editor_scroll: ScrollHandle,
+}
+
+fn list_rule(field: Field, value: String) -> Rule {
+    let mut r = Rule::new(field);
+    r.op = Op::AnyOf;
+    r.value = value;
+    r
 }
 
 impl OrgState {
@@ -190,7 +199,8 @@ impl OrgState {
             name: mk(),
             new_coll: mk(),
             adding: false,
-            renaming: None,
+            coll_edit: None,
+            coll_name: mk(),
             menu_tag: mk(),
             menu_coll: mk(),
             side_scroll: ScrollHandle::new(),
@@ -199,8 +209,8 @@ impl OrgState {
         }
     }
 
-    pub fn inputs(&self) -> [&InputState; 4] {
-        [&self.name, &self.new_coll, &self.menu_tag, &self.menu_coll]
+    pub fn inputs(&self) -> [&InputState; 5] {
+        [&self.name, &self.new_coll, &self.menu_tag, &self.menu_coll, &self.coll_name]
     }
 
     /// Built-in smart collections followed by the user's.
@@ -225,8 +235,29 @@ impl OrgState {
 }
 
 impl AppRoot {
+    /// Forget everything the sidebar knew (another profile is opening or the lock screen is up).
+    pub(crate) fn org_reset(&mut self) {
+        let o = &mut self.org;
+        o.scope = Scope::All;
+        o.platform = None;
+        o.genre = None;
+        o.collections.clear();
+        o.smart.clear();
+        o.memberships.clear();
+        o.tags.clear();
+        o.pool.clear();
+        o.platforms.clear();
+        o.stores.clear();
+        o.coll_counts.clear();
+        o.smart_counts.clear();
+        o.coll_edit = None;
+        o.editor = None;
+        o.menu = None;
+        o.dirty = true;
+    }
+
     /// Reload sidebar data when the backend changed or we invalidated it ourselves.
-    fn org_reload(&mut self) {
+    pub(crate) fn org_reload(&mut self) {
         let counter = self.backend.change_counter();
         if !self.org.dirty && counter == self.org.seen {
             return;
@@ -237,7 +268,7 @@ impl AppRoot {
         self.org.smart = self.backend.smart_collections();
         self.org.memberships = self.backend.collection_memberships();
         self.org.tags = self.backend.all_tags();
-        self.org.pool = self.backend.list_games(&GameFilter::default());
+        self.org.pool = self.games(&GameFilter::default());
         self.org.platforms = self.load_platforms();
         self.org.stores = self.load_stores();
         let now = now_unix();
@@ -336,47 +367,30 @@ impl AppRoot {
     }
 
     /// Make a manual collection from a platform (reusing one of the same name) and open it.
+    /// "Make collection" on a platform: a smart collection matching that platform, so games
+    /// added later join it on their own. Reuses one of the same name.
     pub fn org_platform_to_collection(&mut self, platform: &str, cx: &mut Context<Self>) {
         let Some(p) = self.org.platforms.iter().find(|p| p.id == platform).cloned() else { return };
-        match self.platform_collection(&p) {
-            Ok(id) => {
+        let mut list = self.org.smart.clone();
+        let id = match list.iter().find(|s| s.name.eq_ignore_ascii_case(&p.name)) {
+            Some(s) => s.id,
+            None => {
+                let mut rule = Rule::new(Field::Platform);
+                rule.op = Op::AnyOf;
+                rule.value = p.name.clone();
+                let id = rules::next_smart_id(&list);
+                list.push(SmartCollection { id, name: p.name.clone(), rules: RuleSet { mode: Mode::All, nodes: vec![Node::Rule(rule)] }, icon: None });
+                id
+            }
+        };
+        match self.backend.set_smart_collections(&list) {
+            Ok(()) => {
                 self.org.platform = None;
                 self.org.dirty = true;
-                self.set_scope(Scope::Collection(id), cx);
+                self.set_scope(Scope::Smart(id), cx);
             }
             Err(e) => self.toast(e.to_string(), cx),
         }
-    }
-
-    /// One collection per platform (the "Platforms" group of collections).
-    pub fn org_all_platforms_to_collections(&mut self, cx: &mut Context<Self>) {
-        let mut made = 0;
-        for p in self.org.platforms.clone() {
-            match self.platform_collection(&p) {
-                Ok(_) => made += 1,
-                Err(e) => {
-                    self.toast(e.to_string(), cx);
-                    break;
-                }
-            }
-        }
-        if made > 0 {
-            self.toast(format!("Updated {made} platform collections"), cx);
-        }
-        self.org_changed(cx);
-    }
-
-    fn platform_collection(&self, p: &Platform) -> gl_core::Result<i64> {
-        let existing = self.backend.collections().into_iter().find(|c| c.name.eq_ignore_ascii_case(&p.name)).map(|c| c.id);
-        let id = match existing {
-            Some(id) => id,
-            None => self.backend.create_collection(&p.name)?,
-        };
-        let have: HashSet<&GameId> = self.org.memberships.iter().filter(|(_, m)| m.contains(&id)).map(|(g, _)| g).collect();
-        for g in p.games.iter().filter(|g| !have.contains(g)) {
-            self.backend.set_in_collection(g, id, true)?;
-        }
-        Ok(id)
     }
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
@@ -385,7 +399,6 @@ impl AppRoot {
             self.lib.sel = 0;
         }
         self.org.adding = false;
-        self.org.renaming = None;
         self.lib_changed(cx);
     }
 
@@ -399,15 +412,10 @@ impl AppRoot {
 
     pub fn org_submit_collection(&mut self, cx: &mut Context<Self>) {
         let name = self.org.new_coll.text();
-        let res = match self.org.renaming {
-            Some(id) => self.backend.rename_collection(id, &name).map(|_| id),
-            None => self.backend.create_collection(&name),
-        };
-        match res {
+        match self.backend.create_collection(&name) {
             Ok(id) => {
                 self.org.new_coll.clear();
                 self.org.adding = false;
-                self.org.renaming = None;
                 self.org.dirty = true;
                 self.set_scope(Scope::Collection(id), cx);
             }
@@ -420,6 +428,9 @@ impl AppRoot {
             Ok(()) => {
                 if self.org.scope == Scope::Collection(id) {
                     self.org.scope = Scope::All;
+                }
+                if self.org.coll_edit == Some(id) {
+                    self.org.coll_edit = None;
                 }
                 self.org_changed(cx);
             }
@@ -471,7 +482,29 @@ impl AppRoot {
     /// "Save current filters as smart collection": opens the editor pre-filled from the filter bar.
     pub fn save_filters_as_smart(&mut self, cx: &mut Context<Self>) {
         self.open_rule_editor(None, cx);
-        let rules = rules::from_filter(&self.lib.filter);
+        let mut rules = rules::from_filter(&self.lib.filter);
+        // The sidebar's platform and genre filters, and the collection being browsed, are part of
+        // what is on screen too.
+        if let Some(name) = self.org.platform.as_ref().and_then(|id| self.org.platforms.iter().find(|p| &p.id == id)).map(|p| p.name.clone()) {
+            rules.nodes.push(Node::Rule(list_rule(Field::Platform, name)));
+        }
+        if let Some(g) = self.org.genre.clone() {
+            rules.nodes.push(Node::Rule(list_rule(Field::Genre, g)));
+        }
+        match self.org.scope.clone() {
+            Scope::All => {}
+            Scope::Collection(c) => rules.nodes.push(Node::Rule(list_rule(Field::Collection, c.to_string()))),
+            Scope::Tag(t) => {
+                if self.lib.filter.tag.as_deref() != Some(t.as_str()) {
+                    rules.nodes.push(Node::Rule(list_rule(Field::Tag, t)));
+                }
+            }
+            Scope::Smart(id) => {
+                if let Some(s) = self.org.all_smart().into_iter().find(|s| s.id == id) {
+                    rules.nodes.push(Node::Group(s.rules));
+                }
+            }
+        }
         if let Some(ed) = self.org.editor.as_mut() {
             ed.rules = rules;
         }

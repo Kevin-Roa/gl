@@ -113,14 +113,20 @@ pub fn auto_saver(state: gl_platform::PowerState, threshold_pct: f64) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct Derived {
     pub light: bool,
+    /// Dither cell size for the header (hero) art.
     pub art_scale: u32,
+    /// Dither cell size for cards and covers.
+    pub card_scale: u32,
     pub particles: bool,
     pub dither: bool,
     /// Reduce art to the palette's levels (true) or keep a smooth tone range.
     pub banded: bool,
+    /// Tint real art with the game's palette (true) or show its original colours.
+    pub tint: bool,
     /// Text decryption effect on, and its speed multiplier (1.0 is normal).
     pub decrypt: bool,
     pub decrypt_speed: f32,
+    pub decrypt_scope: crate::decrypt::Level,
     pub density: f32,
     pub motion: bool,
     pub battery_saver: bool,
@@ -160,11 +166,14 @@ impl Prefs {
             d: Derived {
                 light: false,
                 art_scale: 2,
+                card_scale: 1,
                 particles: true,
                 dither: true,
                 banded: true,
+                tint: true,
                 decrypt: true,
                 decrypt_speed: 1.0,
+                decrypt_scope: crate::decrypt::Level::Title,
                 density: 520.0,
                 motion: true,
                 battery_saver: false,
@@ -252,11 +261,14 @@ impl Prefs {
         self.d = Derived {
             light: self.string("theme.mode") == "light",
             art_scale: self.num("theme.art_scale").round().clamp(1.0, 6.0) as u32,
+            card_scale: self.num("theme.card_scale").round().clamp(1.0, 6.0) as u32,
             particles: self.bool("theme.particles") && !saver,
             dither: self.bool("theme.dither"),
             banded: self.bool("theme.banded"),
+            tint: self.bool("theme.art_tint"),
             decrypt: self.bool("theme.decrypt"),
             decrypt_speed: crate::decrypt::speed_factor(&self.string("theme.decrypt_speed")),
+            decrypt_scope: crate::decrypt::scope_level(&self.string("theme.decrypt_scope")),
             density: self.num("theme.density") as f32,
             motion: !reduced && !saver,
             battery_saver: saver,

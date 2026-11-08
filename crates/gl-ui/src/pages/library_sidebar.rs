@@ -1,6 +1,6 @@
-//! Left sidebar of the library, full height beside the header: All games, built-in and saved
-//! smart collections, manual collections and tags, then collapsible filter sections (status,
-//! stores, platforms, genres).
+//! Left (or right) sidebar of the library, full height beside the header: All games, then the
+//! sections in the order set in Settings > Library layout (smart and manual collections, tags,
+//! status, stores, platforms, genres).
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
@@ -11,7 +11,9 @@ use crate::{
     app::AppRoot,
     backend::InstalledFilter,
     components::{BtnKind, InputOutcome, button, input_box, scrollbar},
+    layout,
     rules::{Scope, USER_SMART_BASE},
+    schema::Section,
     style::{FONT_MONO, Theme, rgb_hsla, transparent},
 };
 
@@ -24,7 +26,8 @@ impl AppRoot {
     fn side_row(&self, id: String, label: String, count: Option<usize>, active: bool, t: &Theme, on_click: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let t = *t;
         div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(id.clone()))
+            .group(SharedString::from(id))
             .w_full()
             .min_h(t.s(28.0))
             .px(t.s(10.0))
@@ -91,6 +94,24 @@ impl AppRoot {
             .into_any_element()
     }
 
+    /// "Edit" at the end of the row in `group`. It takes no room (and so does not push the count
+    /// aside) until the row is hovered. Stops the click from selecting the row.
+    fn side_edit(&self, group: String, id: String, t: &Theme, cx: &mut Context<Self>, f: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static) -> AnyElement {
+        let t = *t;
+        let el = div()
+            .id(SharedString::from(id))
+            .px(t.s(4.0))
+            .cursor_pointer()
+            .text_size(t.s(11.0))
+            .text_color(t.accent_hi)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                f(this, cx)
+            }))
+            .child("Edit");
+        el.hidden().group_hover(SharedString::from(group), |s| s.flex()).into_any_element()
+    }
+
     /// Small text button at the end of a row (stops the click from selecting the row).
     fn side_action(&self, id: String, label: &str, t: &Theme, cx: &mut Context<Self>, f: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static) -> AnyElement {
         let t = *t;
@@ -107,101 +128,30 @@ impl AppRoot {
             .into_any_element()
     }
 
-    pub fn render_lib_sidebar(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn side_hint(&self, text: &str, t: &Theme) -> AnyElement {
+        div().px(t.s(10.0)).py(t.s(4.0)).text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(text.to_string())).into_any_element()
+    }
+
+    pub fn render_lib_sidebar(&mut self, t: &Theme, window: &mut Window, right: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
         let scope = self.org.scope.clone();
         let mut col = div().w_full().flex().flex_col().pb(t.s(12.0));
 
         col = col.child(self.side_row("sb-all".into(), "All games".into(), Some(self.org.pool.len()), scope == Scope::All, &t, |this, cx| this.set_scope(Scope::All, cx), cx));
 
-        // Smart collections.
-        let plus = self.side_plus("sb-smart-new", &t, cx, |this, cx| this.open_rule_editor(None, cx));
-        col = col.child(self.side_section("smart", "Smart collections", matches!(scope, Scope::Smart(_)), Some(plus), &t, cx));
-        if !self.org.collapsed.contains("smart") {
-            for s in self.org.all_smart() {
-                let id = s.id;
-                let n = self.org.smart_counts.get(&id).copied();
-                let active = scope == Scope::Smart(id);
-                let mut row = self.side_row(format!("sb-smart-{id}"), s.name.clone(), n, active, &t, move |this, cx| this.set_scope(Scope::Smart(id), cx), cx);
-                if id >= USER_SMART_BASE && active {
-                    row = row.child(self.side_action(format!("sb-smart-edit-{id}"), "Edit", &t, cx, move |this, cx| this.open_rule_editor(Some(id), cx)));
-                }
-                col = col.child(row);
-            }
+        let order = layout::sidebar_order(&layout::string_list(&self.prefs(cx).get(layout::KEY_SIDEBAR_ORDER)));
+        for key in order {
+            col = match key.as_str() {
+                "smart" => self.smart_section(col, &t, cx),
+                "collections" => self.collections_section(col, &t, window, cx),
+                "tags" => self.tags_section(col, &t, cx),
+                "status" => self.status_section(col, &t, cx),
+                "stores" => self.stores_section(col, &t, cx),
+                "platforms" => self.platforms_section(col, &t, cx),
+                "genres" => self.genres_section(col, &t, cx),
+                _ => col,
+            };
         }
-
-        // Manual collections.
-        let plus = self.side_plus("sb-coll-new", &t, cx, |this, cx| {
-            this.org.adding = !this.org.adding;
-            this.org.renaming = None;
-            this.org.new_coll.clear();
-            this.org.collapsed.remove("collections");
-            cx.notify();
-        });
-        col = col.child(self.side_section("collections", "Collections", matches!(scope, Scope::Collection(_)), Some(plus), &t, cx));
-        if !self.org.collapsed.contains("collections") {
-            if self.org.adding {
-                let focused = self.org.new_coll.focus.is_focused(window);
-                col = col.child(
-                    div().w_full().px(t.s(8.0)).pb(t.s(4.0)).child(
-                        input_box("sb-coll-input", &self.org.new_coll, if self.org.renaming.is_some() { "Rename (Enter)" } else { "New collection (Enter)" }, focused, &t).on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                            match AppRoot::input_key(ev, &mut this.org.new_coll, cx) {
-                                InputOutcome::Submit => this.org_submit_collection(cx),
-                                InputOutcome::Cancel => {
-                                    this.org.adding = false;
-                                    this.org.renaming = None;
-                                    window.focus(&this.focus, cx);
-                                    cx.notify();
-                                }
-                                InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
-                                InputOutcome::Ignored => {}
-                            }
-                        })),
-                    ),
-                );
-            }
-            if self.org.collections.is_empty() && !self.org.adding {
-                col = col.child(div().px(t.s(10.0)).py(t.s(4.0)).text_size(t.s(11.5)).text_color(t.faint).child("None yet. Press + or right-click a game."));
-            }
-            for c in self.org.collections.clone() {
-                let id = c.id;
-                let n = self.org.coll_counts.get(&id).copied().unwrap_or(0);
-                col = col.child(self.side_row(format!("sb-coll-{id}"), c.name.clone(), Some(n), scope == Scope::Collection(id), &t, move |this, cx| this.set_scope(Scope::Collection(id), cx), cx));
-            }
-            if let Scope::Collection(id) = scope
-                && let Some(c) = self.org.collections.iter().find(|c| c.id == id).cloned()
-            {
-                col = col.child(
-                    div()
-                        .px(t.s(10.0))
-                        .py(t.s(4.0))
-                        .flex()
-                        .gap(t.s(6.0))
-                        .child(button("sb-coll-rename", "Rename", BtnKind::Subtle, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.org.adding = true;
-                            this.org.renaming = Some(id);
-                            this.org.new_coll.set(&c.name);
-                            cx.notify();
-                        })))
-                        .child(button("sb-coll-del", "Delete", BtnKind::Subtle, &t).h(t.target(24.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.org_delete_collection(id, cx)))),
-                );
-            }
-        }
-
-        // Tags.
-        if !self.org.tags.is_empty() {
-            col = col.child(self.side_section("tags", "Tags", matches!(scope, Scope::Tag(_)), None, &t, cx));
-            if !self.org.collapsed.contains("tags") {
-                for tg in self.org.tags.clone() {
-                    let active = matches!(&scope, Scope::Tag(x) if x == &tg);
-                    let n = self.org.pool.iter().filter(|r| r.tags.iter().any(|x| x == &tg)).count();
-                    let tgc = tg.clone();
-                    col = col.child(self.side_row(format!("sb-tag-{tg}"), tg, Some(n), active, &t, move |this, cx| this.set_scope(Scope::Tag(tgc.clone()), cx), cx));
-                }
-            }
-        }
-
-        col = self.filter_sections(col, &t, cx);
 
         // Actions.
         let mut actions = div().w_full().px(t.s(10.0)).pt(t.s(14.0)).flex().flex_col().gap(t.s(6.0));
@@ -216,28 +166,106 @@ impl AppRoot {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_filters_as_smart(cx))),
             );
         }
-        actions = actions.child(button("sb-new-smart", "New smart collection", BtnKind::Subtle, &t).h(t.target(28.0)).text_size(t.s(11.5)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_rule_editor(None, cx))));
         col = col.child(actions);
 
-        div()
-            .relative()
-            .w(t.s(SIDEBAR_W))
-            .h_full()
-            .flex_none()
-            .bg(rgb_hsla(t.bg, 0.94))
-            .border_r_1()
-            .border_color(t.border)
+        let frame = div().relative().w(t.s(SIDEBAR_W)).h_full().flex_none().bg(rgb_hsla(t.bg, 0.94)).border_color(t.border);
+        let frame = if right { frame.border_l_1() } else { frame.border_r_1() };
+        frame
             .child(div().id("lib-sidebar").size_full().overflow_y_scroll().track_scroll(&self.org.side_scroll).child(div().pt(t.s(8.0)).font_weight(FontWeight::NORMAL).child(col)))
             .child(scrollbar("sb-lib-side", &self.org.side_scroll, &t))
             .into_any_element()
     }
 
-    /// Status, store, platform and genre filters as collapsible sections.
-    fn filter_sections(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn smart_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
+        let scope = self.org.scope.clone();
+        let plus = self.side_plus("sb-smart-new", &t, cx, |this, cx| this.open_rule_editor(None, cx));
+        col = col.child(self.side_section("smart", "Smart collections", matches!(scope, Scope::Smart(_)), Some(plus), &t, cx));
+        if !self.org.collapsed.contains("smart") {
+            for s in self.org.all_smart() {
+                let id = s.id;
+                let n = self.org.smart_counts.get(&id).copied();
+                let active = scope == Scope::Smart(id);
+                let row_id = format!("sb-smart-{id}");
+                let mut row = self.side_row(row_id.clone(), s.name.clone(), n, active, &t, move |this, cx| this.set_scope(Scope::Smart(id), cx), cx);
+                if id >= USER_SMART_BASE {
+                    row = row.child(self.side_edit(row_id, format!("sb-smart-edit-{id}"), &t, cx, move |this, cx| this.open_rule_editor(Some(id), cx)));
+                }
+                col = col.child(row);
+            }
+        }
+        col
+    }
+
+    fn collections_section(&mut self, mut col: gpui::Div, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
+        let scope = self.org.scope.clone();
+        let plus = self.side_plus("sb-coll-new", &t, cx, |this, cx| {
+            this.org.adding = !this.org.adding;
+            this.org.new_coll.clear();
+            this.org.collapsed.remove("collections");
+            cx.notify();
+        });
+        col = col.child(self.side_section("collections", "Collections", matches!(scope, Scope::Collection(_)), Some(plus), &t, cx));
+        if self.org.collapsed.contains("collections") {
+            return col;
+        }
+        if self.org.adding {
+            let focused = self.org.new_coll.focus.is_focused(window);
+            col = col.child(
+                div().w_full().px(t.s(8.0)).pb(t.s(4.0)).child(
+                    input_box("sb-coll-input", &self.org.new_coll, "New collection (Enter)", focused, &t).on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        match AppRoot::input_key(ev, &mut this.org.new_coll, cx) {
+                            InputOutcome::Submit => this.org_submit_collection(cx),
+                            InputOutcome::Cancel => {
+                                this.org.adding = false;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }
+                            InputOutcome::Changed | InputOutcome::Moved => cx.notify(),
+                            InputOutcome::Ignored => {}
+                        }
+                    })),
+                ),
+            );
+        }
+        if self.org.collections.is_empty() && !self.org.adding {
+            col = col.child(self.side_hint("None yet. Press + or right-click a game.", &t));
+        }
+        for c in self.org.collections.clone() {
+            let id = c.id;
+            let n = self.org.coll_counts.get(&id).copied().unwrap_or(0);
+            let active = scope == Scope::Collection(id);
+            let row_id = format!("sb-coll-{id}");
+            let row = self
+                .side_row(row_id.clone(), c.name.clone(), Some(n), active, &t, move |this, cx| this.set_scope(Scope::Collection(id), cx), cx)
+                .child(self.side_edit(row_id, format!("sb-coll-edit-{id}"), &t, cx, move |this, cx| this.open_coll_editor(id, cx)));
+            col = col.child(row);
+        }
+        col
+    }
+
+    fn tags_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
+        let scope = self.org.scope.clone();
+        if self.org.tags.is_empty() {
+            return col;
+        }
+        col = col.child(self.side_section("tags", "Tags", matches!(scope, Scope::Tag(_)), None, &t, cx));
+        if !self.org.collapsed.contains("tags") {
+            for tg in self.org.tags.clone() {
+                let active = matches!(&scope, Scope::Tag(x) if x == &tg);
+                let n = self.org.pool.iter().filter(|r| r.tags.iter().any(|x| x == &tg)).count();
+                let tgc = tg.clone();
+                col = col.child(self.side_row(format!("sb-tag-{tg}"), tg, Some(n), active, &t, move |this, cx| this.set_scope(Scope::Tag(tgc.clone()), cx), cx));
+            }
+        }
+        col
+    }
+
+    fn status_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let t = *t;
         let f = self.lib.filter.clone();
-
-        // Status.
         let installed_n = self.org.pool.iter().filter(|r| r.installed).count();
         let total = self.org.pool.len();
         let status_lit = f.installed != InstalledFilter::Any || f.include_hidden;
@@ -256,73 +284,91 @@ impl AppRoot {
                 this.lib_changed(cx);
             }, cx));
         }
+        col
+    }
 
-        // Stores (connected only).
-        if !self.org.stores.is_empty() {
-            col = col.child(self.side_section("stores", "Stores", !f.providers.is_empty(), None, &t, cx));
-            if !self.org.collapsed.contains("stores") {
-                for (id, name) in self.org.stores.clone() {
-                    let n = self.org.pool.iter().filter(|r| r.providers.contains(&id)).count();
-                    let active = f.providers.contains(&id);
-                    let pid = id.clone();
-                    col = col.child(self.side_row(format!("sf-store-{id}"), name, Some(n), active, &t, move |this, cx| {
-                        if let Some(p) = this.lib.filter.providers.iter().position(|x| x == &pid) {
-                            this.lib.filter.providers.remove(p);
-                        } else {
-                            this.lib.filter.providers.push(pid.clone());
-                        }
-                        this.lib_changed(cx);
-                    }, cx));
-                }
-            }
+    /// Stores (connected only); the "+" opens Settings > Stores & accounts.
+    fn stores_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
+        let f = self.lib.filter.clone();
+        let plus = self.side_plus("sf-store-add", &t, cx, |this, cx| this.open_section(Section::Stores, cx));
+        col = col.child(self.side_section("stores", "Stores", !f.providers.is_empty(), Some(plus), &t, cx));
+        if self.org.collapsed.contains("stores") {
+            return col;
         }
-
-        // Platforms: one entry per console, plus ways to turn them into collections.
-        if !self.org.platforms.is_empty() {
-            let plus = self.side_plus("sf-plat-all", &t, cx, |this, cx| this.org_all_platforms_to_collections(cx));
-            col = col.child(self.side_section("platforms", "Platforms", self.org.platform.is_some(), Some(plus), &t, cx));
-            if !self.org.collapsed.contains("platforms") {
-                for p in self.org.platforms.clone() {
-                    let n = self.platform_count(&p);
-                    let active = self.org.platform.as_deref() == Some(p.id.as_str());
-                    let pid = p.id.clone();
-                    let mut row = self.side_row(format!("sf-plat-{}", p.id), p.name.clone(), Some(n), active, &t, move |this, cx| {
-                        this.org.platform = if this.org.platform.as_deref() == Some(pid.as_str()) { None } else { Some(pid.clone()) };
-                        this.lib.sel = 0;
-                        this.lib_changed(cx);
-                    }, cx);
-                    if active {
-                        let pid = p.id.clone();
-                        row = row.child(self.side_action(format!("sf-plat-coll-{}", p.id), "Make collection", &t, cx, move |this, cx| this.org_platform_to_collection(&pid, cx)));
-                    }
-                    col = col.child(row);
-                }
-                col = col.child(div().px(t.s(10.0)).pt(t.s(2.0)).text_size(t.s(11.0)).text_color(t.faint).child("+ above makes a collection per platform."));
-            }
+        if self.org.stores.is_empty() {
+            return col.child(self.side_hint("No stores connected. Press + to add one.", &t));
         }
+        for (id, name) in self.org.stores.clone() {
+            let n = self.org.pool.iter().filter(|r| r.providers.contains(&id)).count();
+            let active = f.providers.contains(&id);
+            let pid = id.clone();
+            col = col.child(self.side_row(format!("sf-store-{id}"), name, Some(n), active, &t, move |this, cx| {
+                if let Some(p) = this.lib.filter.providers.iter().position(|x| x == &pid) {
+                    this.lib.filter.providers.remove(p);
+                } else {
+                    this.lib.filter.providers.push(pid.clone());
+                }
+                this.lib_changed(cx);
+            }, cx));
+        }
+        col
+    }
 
-        // Genres, most common first.
+    /// Platforms: one entry per console; the "+" opens Settings > Emulators.
+    fn platforms_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
+        let plus = self.side_plus("sf-plat-add", &t, cx, |this, cx| this.open_section(Section::Emulators, cx));
+        col = col.child(self.side_section("platforms", "Platforms", self.org.platform.is_some(), Some(plus), &t, cx));
+        if self.org.collapsed.contains("platforms") {
+            return col;
+        }
+        if self.org.platforms.is_empty() {
+            return col.child(self.side_hint("No emulated games. Press + to set up an emulator.", &t));
+        }
+        for p in self.org.platforms.clone() {
+            let n = self.platform_count(&p);
+            let active = self.org.platform.as_deref() == Some(p.id.as_str());
+            let pid = p.id.clone();
+            let mut row = self.side_row(format!("sf-plat-{}", p.id), p.name.clone(), Some(n), active, &t, move |this, cx| {
+                this.org.platform = if this.org.platform.as_deref() == Some(pid.as_str()) { None } else { Some(pid.clone()) };
+                this.lib.sel = 0;
+                this.lib_changed(cx);
+            }, cx);
+            if active {
+                let pid = p.id.clone();
+                row = row.child(self.side_action(format!("sf-plat-coll-{}", p.id), "Make collection", &t, cx, move |this, cx| this.org_platform_to_collection(&pid, cx)));
+            }
+            col = col.child(row);
+        }
+        col
+    }
+
+    /// Genres, most common first.
+    fn genres_section(&mut self, mut col: gpui::Div, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *t;
         let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for r in &self.org.pool {
             for g in &r.genres {
                 *counts.entry(g.clone()).or_default() += 1;
             }
         }
-        if !counts.is_empty() {
-            let mut genres: Vec<(String, usize)> = counts.into_iter().collect();
-            genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-            genres.truncate(MAX_GENRES);
-            col = col.child(self.side_section("genres", "Genres", self.org.genre.is_some(), None, &t, cx));
-            if !self.org.collapsed.contains("genres") {
-                for (g, n) in genres {
-                    let active = self.org.genre.as_deref() == Some(g.as_str());
-                    let gc = g.clone();
-                    col = col.child(self.side_row(format!("sf-genre-{g}"), g, Some(n), active, &t, move |this, cx| {
-                        this.org.genre = if this.org.genre.as_deref() == Some(gc.as_str()) { None } else { Some(gc.clone()) };
-                        this.lib.sel = 0;
-                        this.lib_changed(cx);
-                    }, cx));
-                }
+        if counts.is_empty() {
+            return col;
+        }
+        let mut genres: Vec<(String, usize)> = counts.into_iter().collect();
+        genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        genres.truncate(MAX_GENRES);
+        col = col.child(self.side_section("genres", "Genres", self.org.genre.is_some(), None, &t, cx));
+        if !self.org.collapsed.contains("genres") {
+            for (g, n) in genres {
+                let active = self.org.genre.as_deref() == Some(g.as_str());
+                let gc = g.clone();
+                col = col.child(self.side_row(format!("sf-genre-{g}"), g, Some(n), active, &t, move |this, cx| {
+                    this.org.genre = if this.org.genre.as_deref() == Some(gc.as_str()) { None } else { Some(gc.clone()) };
+                    this.lib.sel = 0;
+                    this.lib_changed(cx);
+                }, cx));
             }
         }
         col

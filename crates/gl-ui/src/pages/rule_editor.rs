@@ -598,7 +598,7 @@ impl AppRoot {
                         div().into_any_element()
                     }),
             )
-            .children(existing.map(|id| button("re-delete", "Delete", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.delete_smart(id, cx)))))
+            .children(existing.map(|id| button("re-delete", "Delete", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.ask_delete_smart(id, cx)))))
             .child(button("re-cancel", "Cancel", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_rule_editor(cx))))
             .child(button("re-save", if existing.is_some() { "Save changes" } else { "Create collection" }, BtnKind::Primary, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_rule_editor(cx))));
 

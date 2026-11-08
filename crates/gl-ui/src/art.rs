@@ -7,7 +7,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
-use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, Rgb, dissolve_rgba, quantize_luma_mode};
+use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, PlaceOpts, Placement, Rgb, color_placed, dissolve_rgba, quantize_placed};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, canvas};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -18,48 +18,83 @@ use crate::{
     particles::Particles,
 };
 
-/// Dither a real image into a `gw x gh` grid. The source is centre-cropped (biased a little
-/// toward the top) to the target aspect, then quantized with the mask. `shift` is the
-/// parallax offset as a fraction of the cropped width. `invert` flips luma for light themes
-/// so bright image areas land on the light page colour.
-pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, mask: Mask, shift: f32, invert: bool, dither: bool, banded: bool) -> LevelGrid {
+/// How real art is fitted to its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fit {
+    /// Fill the box, cropping whatever overflows (headers).
+    Cover,
+    /// Show as much of the picture as possible: the whole image when its shape is close to the
+    /// box's, otherwise a small margin is left and only the overflow is cropped (cards).
+    Contain,
+}
+
+/// Cards show the whole cover; every other mask fills its box.
+pub fn fit_for(mask: Mask) -> Fit {
+    if mask == Mask::Cover { Fit::Contain } else { Fit::Cover }
+}
+
+/// Largest share of a box that may stay empty when fitting with [`Fit::Contain`].
+const MAX_BAR: f32 = 0.10;
+
+/// Where a `sw x sh` image lands in a `gw x gh` grid.
+pub fn placement(sw: usize, sh: usize, gw: usize, gh: usize, fit: Fit) -> Placement {
+    let full = (0, 0, gw, gh);
+    if fit == Fit::Cover {
+        // Largest rectangle with the grid's aspect, centred and biased a little toward the top.
+        let (cw, ch) = if sw * gh > sh * gw { ((sh * gw / gh).max(1), sh) } else { (sw, (sw * gh / gw).max(1)) };
+        return Placement { src: ((sw - cw) / 2, ((sh - ch) as f32 * 0.35) as usize, cw, ch), dest: full };
+    }
+    let (a_art, a_box) = (sw as f32 / sh as f32, gw as f32 / gh as f32);
+    if a_art >= a_box {
+        // Wider than the box: fits the width, leaves bars above and below.
+        let used = (a_box / a_art).max(1.0 - MAX_BAR);
+        let dh = ((gh as f32 * used).round() as usize).clamp(1, gh);
+        let visible = (gw as f32 / (dh as f32 * a_art)).min(1.0);
+        let cw = ((sw as f32 * visible).round() as usize).clamp(1, sw);
+        Placement { src: ((sw - cw) / 2, 0, cw, sh), dest: (0, (gh - dh) / 2, gw, dh) }
+    } else {
+        let used = (a_art / a_box).max(1.0 - MAX_BAR);
+        let dw = ((gw as f32 * used).round() as usize).clamp(1, gw);
+        let visible = (gh as f32 / (dw as f32 / a_art)).min(1.0);
+        let ch = ((sh as f32 * visible).round() as usize).clamp(1, sh);
+        Placement { src: (0, ((sh - ch) as f32 * 0.3) as usize, sw, ch), dest: ((gw - dw) / 2, 0, dw, gh) }
+    }
+}
+
+/// Render a real image into a `gw x gh` grid (the middle `gw - 2 * pad` columns are the
+/// visible window; the padding exists so the hero can pan without running off the picture).
+/// `invert` flips luma for light themes so bright image areas land on the light page colour;
+/// `tint` false keeps the picture's own colours.
+#[allow(clippy::too_many_arguments)]
+pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, pad: usize, fit: Fit, mask: Mask, invert: bool, dither: bool, banded: bool, tint: bool) -> LevelGrid {
     if gw == 0 || gh == 0 || art.w == 0 || art.h == 0 || art.luma.len() != art.w * art.h {
         return LevelGrid::new(gw, gh);
     }
-    let (sw, sh) = (art.w, art.h);
-    // Crop rectangle with the target aspect.
-    let (cw, ch) = if sw * gh > sh * gw { ((sh * gw / gh).max(1), sh) } else { (sw, (sw * gh / gw).max(1)) };
-    let (x0, y0) = ((sw - cw) / 2, ((sh - ch) as f32 * 0.35) as usize);
-    if cw == sw && ch == sh && !invert {
-        return quantize_luma_mode(&art.luma, sw, sh, gw, gh, mask, shift, dither, banded);
+    let place = placement(art.w, art.h, gw, gh, fit);
+    if !tint && let Some(c) = art.chroma.as_ref().filter(|c| c.is_valid()) {
+        return color_placed(&art.luma, art.w, art.h, c, place, gw, gh, mask, pad);
     }
-    let mut crop = Vec::with_capacity(cw * ch);
-    for y in y0..y0 + ch {
-        let row = &art.luma[y * sw + x0..y * sw + x0 + cw];
-        if invert {
-            crop.extend(row.iter().map(|v| 255 - v));
-        } else {
-            crop.extend_from_slice(row);
-        }
-    }
-    quantize_luma_mode(&crop, cw, ch, gw, gh, mask, shift, dither, banded)
+    quantize_placed(&art.luma, art.w, art.h, place, gw, gh, PlaceOpts { mask, pad, invert, dither, banded })
 }
 
-type RealKey = (usize, u32, u32, Mask, i32, bool, bool, bool);
+/// Cache key for a padded hero grid: (image, grid size, pad, mask, light, dither, banded, tint).
+type RealKey = (usize, u32, u32, u32, Mask, bool, bool, bool, bool);
 
-/// Quantized real-art grids cached per (image, grid size, mask, parallax step, theme).
+/// Quantized real-art grids for the hero, cached per (image, padded grid size, mask, theme,
+/// style). Panning slides a window over a grid, so a pan never recomputes anything.
 #[derive(Default)]
 pub struct RealGrids {
     map: HashMap<RealKey, LevelGrid>,
 }
 
 impl RealGrids {
-    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, mask: Mask, step: i32, invert: bool, dither: bool, banded: bool) -> &LevelGrid {
-        if self.map.len() > 40 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, pad: usize, mask: Mask, invert: bool, dither: bool, banded: bool, tint: bool) -> &LevelGrid {
+        if self.map.len() > 12 {
             self.map.clear();
         }
-        let key = (Arc::as_ptr(art) as usize, gw as u32, gh as u32, mask, step, invert, dither, banded);
-        self.map.entry(key).or_insert_with(|| real_grid(art, gw, gh, mask, step as f32 / gw.max(1) as f32, invert, dither, banded))
+        let key = (Arc::as_ptr(art) as usize, gw as u32, gh as u32, pad as u32, mask, invert, dither, banded, tint);
+        self.map.entry(key).or_insert_with(|| real_grid(art, gw, gh, pad, Fit::Cover, mask, invert, dither, banded, tint))
     }
 
     pub fn len(&self) -> usize {
@@ -71,9 +106,19 @@ impl RealGrids {
     }
 }
 
-/// Parallax shift in grid cells for a cursor offset `mu` (-0.5..0.5).
-fn parallax_step(mu: f32, gw: usize) -> i32 {
-    (mu * 0.06 * gw as f32).round() as i32
+/// Largest cursor-plus-drift offset (in `mu` units) the pan can reach.
+const MU_MAX: f32 = 0.8;
+/// Share of the width that a full unit of `mu` moves the art.
+const PAN_RANGE: f32 = 0.06;
+
+/// Pan distance in grid cells for an offset `mu`.
+fn pan_cells(mu: f32, gw: usize) -> f32 {
+    mu.clamp(-MU_MAX, MU_MAX) * PAN_RANGE * gw as f32
+}
+
+/// Extra columns kept on each side of a real-art grid so the pan always has picture to show.
+fn pan_pad(gw: usize) -> usize {
+    (MU_MAX * PAN_RANGE * gw as f32).ceil() as usize + 2
 }
 
 /// Wrap tightly packed BGRA bytes as a GPUI image.
@@ -83,9 +128,10 @@ pub fn render_image(bgra: Vec<u8>, w: u32, h: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)))
 }
 
-/// Nearest-neighbour upscale of an RGBA grid (`gw` wide) by integer `cell`, cropped to
-/// `pw x ph`, written as BGRA. `out` is resized to `pw*ph*4`.
-pub fn upscale_bgra(rgba: &[u8], gw: usize, cell: usize, pw: usize, ph: usize, out: &mut Vec<u8>) {
+/// Nearest-neighbour upscale of an RGBA grid (`gw` wide) by integer `cell`, starting `xoff`
+/// pixels into the scaled image and cropped to `pw x ph`, written as BGRA. `out` is resized
+/// to `pw*ph*4`. The grid must cover `xoff + pw` pixels.
+pub fn upscale_bgra(rgba: &[u8], gw: usize, cell: usize, xoff: usize, pw: usize, ph: usize, out: &mut Vec<u8>) {
     out.resize(pw * ph * 4, 0);
     let row_bytes = pw * 4;
     for y in 0..ph {
@@ -95,10 +141,19 @@ pub fn upscale_bgra(rgba: &[u8], gw: usize, cell: usize, pw: usize, ph: usize, o
         }
         let src = &rgba[(y / cell) * gw * 4..(y / cell + 1) * gw * 4];
         let dst = &mut out[y * row_bytes..(y + 1) * row_bytes];
-        for (d, s) in dst.chunks_mut(cell * 4).zip(src.as_chunks::<4>().0) {
+        // The first cell may start before the crop; `skip` pixels of it are dropped.
+        let mut skip = xoff % cell;
+        let mut x = 0;
+        for s in src.as_chunks::<4>().0.iter().skip(xoff / cell) {
             let px = [s[2], s[1], s[0], s[3]];
-            for q in d.as_chunks_mut::<4>().0 {
+            let n = (cell - skip).min(pw - x);
+            for q in dst[x * 4..(x + n) * 4].as_chunks_mut::<4>().0 {
                 q.copy_from_slice(&px);
+            }
+            x += n;
+            skip = 0;
+            if x >= pw {
+                break;
             }
         }
     }
@@ -138,11 +193,13 @@ pub struct ArtStyle {
     pub dither: bool,
     /// Reduce real art to the palette's five levels; false keeps a smooth tone range.
     pub banded: bool,
+    /// Tint real art with the game's palette; false keeps the picture's own colours.
+    pub tint: bool,
 }
 
 impl Default for ArtStyle {
     fn default() -> Self {
-        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true, dither: true, banded: true }
+        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true, dither: true, banded: true, tint: true }
     }
 }
 
@@ -179,6 +236,9 @@ pub struct HeroArt {
     grid_prev: LevelGrid,
     cur: Look,
     prev: Option<(Look, Instant)>,
+    /// A look that arrived mid-dissolve; shown once the current dissolve finishes so a
+    /// transition never jumps.
+    queued: Option<Look>,
     real_grids: RealGrids,
     last_tick: Instant,
     t: f32,
@@ -198,7 +258,8 @@ pub struct HeroArt {
     pub running: bool,
     /// Slow time-driven pan on top of the cursor parallax (the "Ambient drift" setting).
     pub ambient: bool,
-    last_step: i32,
+    /// Last pan offset painted, in physical pixels (real art repaints when it changes).
+    last_pan: i32,
     pub accent: Rgb,
     version: u64,
     /// Frozen preview mode: fixed time, no cursor interaction.
@@ -215,6 +276,7 @@ impl HeroArt {
             grid_prev: LevelGrid::default(),
             cur: look,
             prev: None,
+            queued: None,
             last_tick: Instant::now(),
             t: 3.0,
             mu: 0.0,
@@ -230,7 +292,7 @@ impl HeroArt {
             cursor: None,
             running: true,
             ambient: true,
-            last_step: 0,
+            last_pan: 0,
             accent: [255, 255, 255],
             version: 0,
             fixed_time: None,
@@ -246,6 +308,11 @@ impl HeroArt {
     /// looks, real or generated.
     pub fn set_game_art(&mut self, id: &str, hue: f32, sat: f32, real: Option<Arc<ArtImage>>) {
         let look = Look { params: GenParams::from_hash(gl_core::stable_hash(id)), hue, sat, real };
+        if self.prev.is_some() {
+            // Mid-dissolve: finish the one in flight, then go on to the newest look.
+            self.queued = if look == self.cur { None } else { Some(look) };
+            return;
+        }
         if look == self.cur {
             return;
         }
@@ -312,6 +379,8 @@ impl HeroArt {
         let st = self.style;
         let cell = cell_px(st.scale, sf);
         let (gw, gh) = (pw.div_ceil(cell), ph.div_ceil(cell));
+        // One spare column so the picture can slide by a fraction of a cell.
+        let gwx = gw + 1;
 
         // Time and parallax.
         let now = t0;
@@ -343,17 +412,16 @@ impl HeroArt {
         if (self.mu - mu_target).abs() < 0.0005 {
             self.mu = mu_target;
         }
-        // Real art is quantized per whole-cell step, so only a step change needs a new frame;
-        // generated art takes `mu` continuously.
-        let step = parallax_step(self.mu, gw);
+        // Real art pans in whole physical pixels over a fixed grid (the dither moves with the
+        // picture), so only a pixel change needs a new frame; generated art takes `mu`
+        // continuously.
+        let pan_px = (pan_cells(self.mu, gw) * cell as f32).round() as i32;
         let parallax_moved = if self.cur.real.is_some() && self.prev.is_none() {
-            let moved = step != self.last_step;
-            self.last_step = step;
-            moved
+            pan_px != self.last_pan
         } else {
-            self.last_step = step;
             (self.mu - before).abs() > 1e-5
         };
+        self.last_pan = pan_px;
 
         // Dissolve progress.
         let mut k = None;
@@ -361,6 +429,14 @@ impl HeroArt {
             let kk = started.elapsed().as_secs_f32() / DISSOLVE_SECS;
             if kk >= 1.0 {
                 self.prev = None;
+                // Do not reuse the last (almost finished) dissolve frame as the settled image.
+                self.last_key = None;
+                if let Some(next) = self.queued.take() {
+                    self.prev = Some((self.cur.clone(), Instant::now()));
+                    self.cur = next;
+                    self.version += 1;
+                    k = Some(0.0);
+                }
             } else {
                 k = Some(kk);
             }
@@ -385,24 +461,25 @@ impl HeroArt {
         // 1. Generate.
         let g0 = Instant::now();
         let pal = Palette::for_theme(self.cur.hue, self.cur.sat, st.light);
-        fill_grid(&mut self.generator, &mut self.real_grids, &self.cur, &mut self.grid, (gw, gh), self.t, st.mask, self.mu, st.light, st.dither, st.banded);
-        self.rgba.resize(gw * gh * 4, 0);
+        let fg = FillArgs { size: (gwx, gh), vis_w: gw, t: self.t, mu: self.mu, pan_px, cell, style: st };
+        fill_grid(&mut self.generator, &mut self.real_grids, &self.cur, &mut self.grid, &fg);
+        self.rgba.resize(gwx * gh * 4, 0);
         if let (Some(kk), Some((pl, _))) = (k, self.prev.as_ref()) {
             let ppal = Palette::for_theme(pl.hue, pl.sat, st.light);
-            fill_grid(&mut self.generator, &mut self.real_grids, pl, &mut self.grid_prev, (gw, gh), self.t, st.mask, self.mu, st.light, st.dither, st.banded);
+            fill_grid(&mut self.generator, &mut self.real_grids, pl, &mut self.grid_prev, &fg);
             dissolve_rgba((&self.grid_prev, &ppal), (&self.grid, &pal), kk, st.bg, &mut self.rgba);
         } else {
             self.grid.to_rgba(&pal, st.bg, &mut self.rgba);
         }
         if particles_on {
-            self.particles.set_field(gw, gh, st.density);
+            self.particles.set_field(gwx, gh, st.density);
             let cur = self.cursor.map(|(u, v)| (u * gw as f32, v * gh as f32));
             for (ux, uy, n) in self.pending_bursts.drain(..) {
                 self.particles.burst(ux * gw as f32, uy * gh as f32, n);
             }
             let step = if self.running && self.fixed_time.is_none() { dt } else { 0.0 };
-            self.particles.step(step, self.t, gw, gh, cur, st.motion);
-            self.particles.draw(&mut self.rgba, gw, gh, &pal, self.accent, self.t);
+            self.particles.step(step, self.t, gwx, gh, cur, st.motion);
+            self.particles.draw(&mut self.rgba, gwx, gh, &pal, self.accent, self.t);
         } else {
             self.pending_bursts.clear();
             self.particles.clear_ambient();
@@ -412,7 +489,8 @@ impl HeroArt {
         // 2. Nearest-neighbour pre-scale to physical pixels, BGRA.
         let s0 = Instant::now();
         let mut buf = std::mem::take(&mut self.bgra);
-        upscale_bgra(&self.rgba, gw, cell, pw, ph, &mut buf);
+        let xoff = if self.cur.real.is_some() { pan_px.rem_euclid(cell as i32) as usize } else { 0 };
+        upscale_bgra(&self.rgba, gwx, cell, xoff, pw, ph, &mut buf);
         let scale_ms = s0.elapsed().as_secs_f32() * 1e3;
 
         // 3. Hand to GPUI (this inserts into the sprite atlas, i.e. the upload).
@@ -443,32 +521,49 @@ impl HeroArt {
     }
 }
 
-/// Fill `out` with the grid for one look: dithered real art when present, else generated.
-#[allow(clippy::too_many_arguments)]
-fn fill_grid(
-    gen_: &mut Generator,
-    cache: &mut RealGrids,
-    look: &Look,
-    out: &mut LevelGrid,
-    (gw, gh): (usize, usize),
+/// Everything `fill_grid` needs besides the look and the output.
+struct FillArgs {
+    /// Output grid size in cells (visible width plus the spare column).
+    size: (usize, usize),
+    /// Visible width in cells (before the spare column).
+    vis_w: usize,
     t: f32,
-    mask: Mask,
     mu: f32,
-    light: bool,
-    dither: bool,
-    banded: bool,
-) {
-    gen_.no_dither = !dither;
+    /// Real-art pan in physical pixels.
+    pan_px: i32,
+    cell: usize,
+    style: ArtStyle,
+}
+
+/// Fill `out` with the grid for one look: real art when present (a window slid over the
+/// padded grid), else the generated landscape.
+fn fill_grid(gen_: &mut Generator, cache: &mut RealGrids, look: &Look, out: &mut LevelGrid, a: &FillArgs) {
+    let (gwx, gh) = a.size;
+    let st = &a.style;
+    gen_.no_dither = !st.dither;
     match &look.real {
         Some(img) => {
-            let g = cache.get(img, gw, gh, mask, parallax_step(mu, gw), light, dither, banded);
-            out.w = g.w;
-            out.h = g.h;
+            let pad = pan_pad(a.vis_w);
+            let total = gwx + 2 * pad;
+            let g = cache.get(img, total, gh, pad, st.mask, st.light, st.dither, st.banded, st.tint);
+            let start = (pad as i32 + a.pan_px.div_euclid(a.cell as i32)).clamp(0, (total - gwx) as i32) as usize;
+            out.w = gwx;
+            out.h = gh;
             out.smooth = g.smooth;
             out.levels.clear();
-            out.levels.extend_from_slice(&g.levels);
+            out.colors.clear();
+            for y in 0..gh {
+                let row = y * total + start;
+                out.levels.extend_from_slice(&g.levels[row..row + gwx]);
+                if !g.colors.is_empty() {
+                    out.colors.extend_from_slice(&g.colors[row * 3..(row + gwx) * 3]);
+                }
+            }
         }
-        None => gen_.levels(out, gw, gh, &look.params, t, mask, None, mu),
+        None => {
+            out.colors.clear();
+            gen_.levels(out, gwx, gh, &look.params, a.t, st.mask, None, a.mu);
+        }
     }
 }
 
@@ -502,6 +597,7 @@ pub struct StaticKey {
     pub mask: Mask,
     pub dither: bool,
     pub banded: bool,
+    pub tint: bool,
     /// Pointer identity of the real art used (0 for generated).
     pub art: usize,
     /// Where the grid came from: 0 generated, 1 persisted real grid (image not loaded yet),
@@ -589,6 +685,7 @@ impl ImageCache {
         real: Option<&Arc<ArtImage>>,
         dither: bool,
         banded: bool,
+        tint: bool,
     ) -> Arc<RenderImage> {
         let (pw, ph) = ((w * sf).round().max(1.0) as usize, (h * sf).round().max(1.0) as usize);
         let cell = cell_px(scale, sf);
@@ -598,14 +695,14 @@ impl ImageCache {
             self.clear();
         }
         let (gw, gh) = (pw.div_ceil(cell), ph.div_ceil(cell));
-        let gkey = GridKey { id: id.to_string(), variant, gw: gw as u32, gh: gh as u32, mask, light, real: true, dither, banded };
+        let gkey = GridKey { id: id.to_string(), variant, gw: gw as u32, gh: gh as u32, mask, light, real: true, dither, banded, tint };
         let (cached_grid, src) = match self.grids.lookup(&gkey, real) {
             Lookup::Ready(g) => (Some(g), if real.is_some() { 2 } else { 1 }),
             // Being prepared off-thread: flat placeholder now, the app repaints when done.
             Lookup::Pending => return self.blank(pw, ph, bg),
             Lookup::Absent => (None, 0),
         };
-        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, dither, banded, art: real.map_or(0, |a| Arc::as_ptr(a) as usize), src };
+        let key = StaticKey { id: id.to_string(), variant, w: pw as u32, h: ph as u32, cell: cell as u32, light, hue10: (hue * 10.0) as u32, bg, mask, dither, banded, tint, art: real.map_or(0, |a| Arc::as_ptr(a) as usize), src };
         self.tick += 1;
         if let Some((img, used)) = self.map.get_mut(&key) {
             *used = self.tick;
@@ -618,7 +715,7 @@ impl ImageCache {
         let grid = match &cached_grid {
             Some(g) => g.clone(),
             None => {
-                let gk = GridKey { real: false, ..gkey };
+                let gk = GridKey { real: false, tint: true, ..gkey };
                 Arc::new(compute(&mut self.generator, &gk, None))
             }
         };
@@ -626,7 +723,7 @@ impl ImageCache {
         let mut rgba = vec![0u8; gw * gh * 4];
         grid.to_rgba(&pal, bg, &mut rgba);
         let mut bgra = Vec::new();
-        upscale_bgra(&rgba, gw, cell, pw, ph, &mut bgra);
+        upscale_bgra(&rgba, gw, cell, 0, pw, ph, &mut bgra);
         let img = render_image(bgra, pw as u32, ph as u32);
         self.map.insert(key, (img.clone(), self.tick));
         while self.map.len() > self.cap {
@@ -651,4 +748,53 @@ pub fn static_image(img: Arc<RenderImage>) -> impl gpui::IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_fit_fills_the_grid_from_the_centre() {
+        let p = placement(1000, 500, 40, 40, Fit::Cover);
+        assert_eq!(p.dest, (0, 0, 40, 40));
+        assert_eq!((p.src.2, p.src.3), (500, 500));
+        assert_eq!(p.src.0, 250);
+    }
+
+    #[test]
+    fn contain_fit_shows_the_whole_picture_when_the_shapes_are_close() {
+        // 2:3 cover in a 5:7 card: nothing is cropped, thin bars at the sides.
+        let p = placement(600, 900, 50, 70, Fit::Contain);
+        assert_eq!((p.src.2, p.src.3 >= 890), (600, true), "{:?}", p.src);
+        assert!(p.dest.2 < 50 && p.dest.2 >= 45, "{:?}", p.dest);
+        assert_eq!((p.dest.1, p.dest.3), (0, 70));
+    }
+
+    #[test]
+    fn contain_fit_crops_only_the_overflow_for_very_different_shapes() {
+        // A wide banner in a tall card keeps the bars small and crops the sides.
+        let p = placement(920, 430, 50, 70, Fit::Contain);
+        assert!(p.dest.3 >= 62, "{:?}", p.dest);
+        assert!(p.src.2 < 920 && p.src.3 == 430, "{:?}", p.src);
+    }
+
+    #[test]
+    fn upscale_offset_starts_inside_the_first_cell() {
+        // Two cells, cell 3, 6 px wide image; start 1 px in, 4 px wide crop.
+        let rgba = [10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255];
+        let mut out = Vec::new();
+        upscale_bgra(&rgba, 3, 3, 1, 4, 1, &mut out);
+        let reds: Vec<u8> = out.chunks(4).map(|p| p[2]).collect();
+        assert_eq!(reds, vec![10, 10, 20, 20]);
+    }
+
+    #[test]
+    fn pan_window_stays_inside_the_padded_grid() {
+        for gw in [40usize, 400, 960] {
+            let pad = pan_pad(gw);
+            let max = pan_cells(10.0, gw).ceil() as usize;
+            assert!(pad > max, "gw {gw}: pad {pad} max {max}");
+        }
+    }
 }

@@ -11,6 +11,8 @@ use gpui::{
 
 use gl_input::controller::UiAction;
 
+use crate::decrypt::Level;
+
 use crate::{
     app::{AppRoot, Route},
     backend::{
@@ -112,7 +114,7 @@ impl AppRoot {
         }
         self.home_detail = None;
         self.lib.detail_cache = None;
-        self.recent = self.backend.recent(10);
+        self.recent = self.recent_rows(10);
         self.refresh_library();
     }
 
@@ -461,7 +463,7 @@ impl AppRoot {
                     .child(eyebrow(&d.game.genres.join(" / "), &t)),
             )
             .child(div().text_size(t.s(42.0)).font_weight(FontWeight::BOLD).line_height(t.s(46.0)).child(crate::decrypt::decrypt("game.title", &d.game.title)))
-            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(subtitle)))
+            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, "game.subtitle", &subtitle)))
             .child(
                 div()
                     .flex()
@@ -483,7 +485,7 @@ impl AppRoot {
         // About
         let refreshing = self.game.refreshing;
         let about_text: AnyElement = match g.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(s) => div().text_color(t.dim).line_height(t.s(21.0)).child(SharedString::from(s.to_string())).into_any_element(),
+            Some(s) => div().text_color(t.dim).line_height(t.s(21.0)).child(crate::decrypt::decrypt_at(Level::Description, "game.about", s)).into_any_element(),
             None => div().text_color(t.faint).line_height(t.s(21.0)).child("No description yet.").into_any_element(),
         };
         let about = div()
@@ -507,6 +509,7 @@ impl AppRoot {
         // Metadata rows
         let meta = |k: &str, v: String| -> AnyElement {
             let unknown = v.is_empty() || v == "\u{2014}";
+            let shown = if unknown { "Unknown".to_string() } else { v };
             div()
                 .flex()
                 .justify_between()
@@ -515,7 +518,7 @@ impl AppRoot {
                 .border_b_1()
                 .border_color(t.border)
                 .child(div().flex_none().text_color(t.faint).font_family(FONT_MONO).text_size(t.s(11.0)).child(SharedString::from(k.to_uppercase())))
-                .child(div().min_w_0().text_color(if unknown { t.faint } else { t.text }).child(SharedString::from(if unknown { "Unknown".to_string() } else { v })))
+                .child(div().min_w_0().text_color(if unknown { t.faint } else { t.text }).child(crate::decrypt::decrypt_at(Level::Detail, &format!("game.meta.{k}"), &shown)))
                 .into_any_element()
         };
         let mut meta_rows = vec![
@@ -630,14 +633,14 @@ impl AppRoot {
                 .flex_col()
                 .gap(t.s(2.0))
                 .child(div().font_family(FONT_MONO).text_size(t.s(10.0)).text_color(t.faint).child(SharedString::from(k.to_uppercase())))
-                .child(div().text_size(t.s(20.0)).child(SharedString::from(v)))
+                .child(div().text_size(t.s(20.0)).child(crate::decrypt::decrypt_at(Level::Detail, &format!("game.stat.{k}"), &v)))
         };
         let small = |k: &str, v: String| {
             div()
                 .flex()
                 .justify_between()
                 .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(k.to_uppercase())))
-                .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(v)))
+                .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, &format!("game.small.{k}"), &v)))
         };
         let p = &d.play;
         let recent: Vec<AnyElement> = p

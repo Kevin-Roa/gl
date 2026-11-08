@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 pub const NAME_MAX: usize = 24;
 pub const PIN_MIN: usize = 4;
-pub const PIN_MAX: usize = 12;
+pub const PIN_MAX: usize = 6;
+/// Longest PIN the unlock screen accepts, so a PIN set before the limit was lowered still works.
+pub const PIN_UNLOCK_MAX: usize = 12;
 
 /// Swatch hues in degrees (every 30 degrees).
 pub const HUES: [f32; 12] = [0.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 270.0, 300.0, 330.0];

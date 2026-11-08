@@ -338,8 +338,10 @@ pub(crate) fn candidates(inner: &Inner, ctx: &Ctx, id: &GameId, kind: ArtKind) -
     };
     let mut out = candidate_list(opts.as_ref(), &sources, kind);
     if !ctx.offline() {
+        // One option per kind of libretro image: the ROM-name and title-name URLs are fallbacks
+        // for the same picture, which the picker would otherwise list twice.
         for (url, label) in crate::emu::libretro_art_urls(&sources, &game.title, kind == ArtKind::Hero) {
-            if !out.iter().any(|c| c.url == url) {
+            if !out.iter().any(|c| c.url == url || c.label == label) {
                 out.push(ArtCandidate { url, label });
             }
         }
@@ -382,9 +384,15 @@ pub(crate) fn decode_art(bytes: &[u8], kind: ArtKind) -> Option<ArtImage> {
     }
     let small = img.thumbnail(128, 128).to_rgba8();
     let hue = gl_art::dominant_hue(small.as_raw());
+    // A slightly larger colour copy than the hue sample: enough for smooth colour washes.
+    let col = img.thumbnail(CHROMA_MAX, CHROMA_MAX).to_rgb8();
+    let chroma = gl_art::Chroma { w: col.width() as usize, h: col.height() as usize, rgb: col.into_raw() };
     let luma = img.to_luma8();
-    Some(ArtImage { w: luma.width() as usize, h: luma.height() as usize, luma: luma.into_raw(), hue })
+    Some(ArtImage { w: luma.width() as usize, h: luma.height() as usize, luma: luma.into_raw(), hue, chroma: Some(chroma) })
 }
+
+/// Longest side of the colour copy kept for original-colour art.
+const CHROMA_MAX: u32 = 192;
 
 fn max_size(kind: ArtKind) -> (u32, u32) {
     match kind {
@@ -402,7 +410,7 @@ fn kind_name(k: ArtKind) -> &'static str {
 
 // ----- disk cache ------------------------------------------------------------------------------
 
-const MAGIC: &[u8; 4] = b"GLA1";
+const MAGIC: &[u8; 4] = b"GLA2";
 const HEADER: usize = 4 + 4 + 4 + 4 + 4 + 8;
 
 /// FNV-1a over the source bytes (plus length): a cheap content signature.
@@ -429,6 +437,13 @@ pub(crate) fn disk_write(path: &Path, sig: u64, img: &ArtImage) {
     buf.extend_from_slice(&img.hue.1.to_le_bytes());
     buf.extend_from_slice(&sig.to_le_bytes());
     buf.extend_from_slice(&img.luma);
+    // Colour copy: width, height (0 when absent), then RGB bytes.
+    let c = img.chroma.as_ref().filter(|c| c.is_valid());
+    buf.extend_from_slice(&(c.map_or(0, |c| c.w) as u32).to_le_bytes());
+    buf.extend_from_slice(&(c.map_or(0, |c| c.h) as u32).to_le_bytes());
+    if let Some(c) = c {
+        buf.extend_from_slice(&c.rgb);
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -454,7 +469,15 @@ pub(crate) fn disk_read(path: &Path, want: u64) -> Option<ArtImage> {
     let w = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
     let h = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
     let hue = (f32::from_le_bytes(b[12..16].try_into().ok()?), f32::from_le_bytes(b[16..20].try_into().ok()?));
-    (w > 0 && h > 0 && b.len() == HEADER + w * h).then(|| ArtImage { w, h, luma: b[HEADER..].to_vec(), hue })
+    let luma_end = HEADER.checked_add(w.checked_mul(h)?)?;
+    let tail = b.get(luma_end..)?;
+    let (cw, ch) = (u32::from_le_bytes(tail.get(0..4)?.try_into().ok()?) as usize, u32::from_le_bytes(tail.get(4..8)?.try_into().ok()?) as usize);
+    let rgb = tail.get(8..)?;
+    if w == 0 || h == 0 || rgb.len() != cw.checked_mul(ch)?.checked_mul(3)? {
+        return None;
+    }
+    let chroma = (cw > 0 && ch > 0).then(|| gl_art::Chroma { w: cw, h: ch, rgb: rgb.to_vec() });
+    Some(ArtImage { w, h, luma: b[HEADER..luma_end].to_vec(), hue, chroma })
 }
 
 /// Delete the oldest cache files until the directory fits `budget` bytes.
@@ -723,7 +746,7 @@ mod tests {
     use super::*;
 
     fn img(n: usize) -> Arc<ArtImage> {
-        Arc::new(ArtImage { w: n, h: 1, luma: vec![0; n], hue: (0.0, 0.0) })
+        Arc::new(ArtImage { w: n, h: 1, luma: vec![0; n], hue: (0.0, 0.0), chroma: None })
     }
 
     #[test]

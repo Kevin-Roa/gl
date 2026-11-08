@@ -318,6 +318,14 @@ pub fn grid_step(sel: usize, n: usize, cols: usize, dir: Direction) -> Option<us
 impl AppRoot {
     fn fx_nodes(&self) -> Vec<Painted> {
         let mut nodes = self.fx.borrow().snapshot();
+        // The confirmation dialog sits above everything, including the other modals.
+        if self.confirm.is_some() {
+            nodes.retain(|n| n.key.starts_with("cf-"));
+            return nodes;
+        }
+        if self.org.coll_edit.is_some() {
+            nodes.retain(|n| n.key.starts_with("ce-"));
+        }
         // The smart collection editor is modal: only its own controls (keys `re-*`) take focus.
         if self.org.editor.is_some() {
             nodes.retain(|n| n.key.starts_with("re-"));
@@ -341,6 +349,12 @@ impl AppRoot {
     }
 
     pub fn fx_default_keys(&self) -> Vec<String> {
+        if self.confirm.is_some() {
+            return vec!["cf-cancel".into()];
+        }
+        if self.org.coll_edit.is_some() {
+            return vec!["ce-name".into(), "ce-save".into()];
+        }
         if self.org.editor.is_some() {
             return vec!["re-add-root".into(), "re-name".into()];
         }

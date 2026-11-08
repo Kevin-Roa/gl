@@ -5,6 +5,7 @@
 pub enum Section {
     General,
     Library,
+    Layout,
     Stores,
     Emulators,
     Profiles,
@@ -18,9 +19,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Library,
+        Section::Layout,
         Section::Stores,
         Section::Emulators,
         Section::Profiles,
@@ -37,6 +39,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Library => "Library folders",
+            Section::Layout => "Library layout",
             Section::Stores => "Stores & accounts",
             Section::Emulators => "Emulators",
             Section::Profiles => "Profiles",
@@ -54,6 +57,7 @@ impl Section {
         match self {
             Section::General => "Startup and launch behavior.",
             Section::Library => "Where gl looks for installed games, and how the library is shown.",
+            Section::Layout => "Where the library sidebar sits, the order of its sections, and which shelves show in shelf view and in what order.",
             Section::Stores => "Connect stores. Local scans work without signing in.",
             Section::Emulators => "Play ROMs through emulators: set up an emulator, add ROM folders, rescan.",
             Section::Profiles => "Each profile has its own library data, settings, and optional PIN.",
@@ -73,6 +77,7 @@ impl Section {
 pub enum Preview {
     None,
     ArtScale,
+    CardScale,
     Particles,
     Density,
     Theme,
@@ -111,8 +116,10 @@ pub struct Def {
     pub default: Dv,
     pub preview: Preview,
     pub keywords: &'static str,
-    /// Shown only while another setting has a given value (see [`Def::visible`]).
-    pub when: Option<Dep>,
+    /// Shown only while other settings have given values (see [`Def::visible`]); all must hold.
+    pub when: [Option<Dep>; 2],
+    /// Sub-heading within its section; consecutive rows with the same group share one heading.
+    pub group: Option<&'static str>,
 }
 
 /// A dependency on another setting: the dependent row is visible only while `key == eq`.
@@ -125,21 +132,29 @@ pub struct Dep {
 impl Def {
     /// Make this setting depend on `key` having value `eq`.
     pub const fn when(mut self, key: &'static str, eq: Dv) -> Def {
-        self.when = Some(Dep { key, eq });
+        let slot = if self.when[0].is_none() { 0 } else { 1 };
+        self.when[slot] = Some(Dep { key, eq });
+        self
+    }
+
+    /// Put this setting under a sub-heading in its section.
+    pub const fn group(mut self, name: &'static str) -> Def {
+        self.group = Some(name);
         self
     }
 
     /// Whether the row should be shown, given a way to read current values. A dependency on
     /// a missing value keeps the row visible. Dependencies are not chained, so a row only
-    /// reacts to the one setting it names.
+    /// reacts to the settings it names.
     pub fn visible(&self, value_of: &dyn Fn(&str) -> serde_json::Value) -> bool {
-        let Some(dep) = self.when else { return true };
-        let v = value_of(dep.key);
-        match dep.eq {
-            Dv::B(b) => v.as_bool().is_none_or(|x| x == b),
-            Dv::N(n) => v.as_f64().is_none_or(|x| (x - n).abs() < 1e-9),
-            Dv::S(s) => v.as_str().is_none_or(|x| x == s),
-        }
+        self.when.iter().flatten().all(|dep| {
+            let v = value_of(dep.key);
+            match dep.eq {
+                Dv::B(b) => v.as_bool().is_none_or(|x| x == b),
+                Dv::N(n) => v.as_f64().is_none_or(|x| (x - n).abs() < 1e-9),
+                Dv::S(s) => v.as_str().is_none_or(|x| x == s),
+            }
+        })
     }
 }
 
@@ -154,7 +169,7 @@ const fn d(
     preview: Preview,
     keywords: &'static str,
 ) -> Def {
-    Def { key, section, label, help, kind, default, preview, keywords, when: None }
+    Def { key, section, label, help, kind, default, preview, keywords, when: [None, None], group: None }
 }
 
 use Dv::{B, N, S};
@@ -168,6 +183,7 @@ pub static DEFS: &[Def] = &[
     d("general.confirm_stop", Sec::General, "Confirm before stopping a game", "Stop sends a graceful close first, then force-kills after a timeout.", Toggle, B(true), P::None, "stop kill confirm"),
     d("general.playtime_limit", Sec::General, "Playtime reminder", "Warning only, never blocks. Hours per day, 0 is off.", Range { min: 0.0, max: 8.0, step: 1.0, unit: " h" }, N(0.0), P::None, "limit warning time"),
     d("general.offline", Sec::General, "Offline mode", "Never touches the network: no metadata or art fetches, no store API calls, no update checks. Local scans, cached art and launching keep working. Turn off to resume syncing.", Toggle, B(false), P::Offline, "network internet airplane disconnected metadata sync updates"),
+    d("library.sidebar_side", Sec::Layout, "Sidebar position", "Which side of the library the sidebar sits on.", Choice(&[("left", "Left"), ("right", "Right")]), S("left"), P::None, "sidebar side left right filters collections"),
     d("library.folders", Sec::Library, "Scan folders", "Extra folders to scan for installed games.", Kind::Folders, S(""), P::None, "folders directories scan paths"),
     d("library.view", Sec::Library, "Default view", "Grid, list or detail.", Choice(&[("grid", "Grid"), ("list", "List"), ("detail", "Detail")]), S("grid"), P::LibraryView, "grid list detail layout"),
     d("library.sort", Sec::Library, "Default sort", "", Choice(&[("title", "Title"), ("last_played", "Last played"), ("playtime", "Playtime"), ("rating", "Rating"), ("year", "Year")]), S("title"), P::None, "order"),
@@ -180,23 +196,26 @@ pub static DEFS: &[Def] = &[
     d("controller.repeat_rate", Sec::Controller, "Navigation repeat rate", "Moves per second while a direction is held.", Range { min: 2.0, max: 20.0, step: 1.0, unit: "/s" }, N(8.0), P::Controller, "repeat speed"),
     d("controller.rumble", Sec::Controller, "Rumble", "", Toggle, B(true), P::Controller, "vibration haptics"),
     d("display.mode", Sec::Display, "Mode", "Presets for density, scale and focus.", Choice(&[("desktop", "Desktop"), ("handheld", "Handheld"), ("tv", "TV")]), S("desktop"), P::Display, "handheld tv desktop density"),
-    d("display.tv_safe", Sec::Display, "TV safe area", "Inset on every edge in TV mode.", Range { min: 0.0, max: 10.0, step: 1.0, unit: "%" }, N(3.0), P::TvSafe, "overscan margin"),
+    d("display.tv_safe", Sec::Display, "TV safe area", "Inset on every edge in TV mode.", Range { min: 0.0, max: 10.0, step: 1.0, unit: "%" }, N(3.0), P::TvSafe, "overscan margin").when("display.mode", S("tv")),
     d("display.fullscreen", Sec::Display, "Fullscreen shell mode", "For handheld and TV: hides window chrome.", Toggle, B(false), P::Display, "fullscreen shell kiosk"),
-    d("theme.mode", Sec::Theme, "Theme", "Light inverts the art palette's lightness.", Choice(&[("dark", "Dark"), ("light", "Light")]), S("dark"), P::Theme, "dark light appearance color"),
-    d("theme.art_scale", Sec::Theme, "Art scale", "Size of each dither cell. Default 2.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(2.0), P::ArtScale, "dither pixel size").when("theme.dither", B(true)),
-    d("theme.dither", Sec::Theme, "Dithering", "Ordered dither pattern on art. Off renders flat, banded levels.", Toggle, B(true), P::ArtScale, "dither pattern flat bands smooth").when("theme.banded", B(true)),
-    d("theme.banded", Sec::Theme, "Palette quantization", "Reduces art to the palette's five levels. Off blends art smoothly across the palette for a full tone range, with no banding or dithering.", Toggle, B(true), P::ArtScale, "color colour space compression banding palette levels full smooth gradient"),
-    d("theme.particles", Sec::Theme, "Particles", "Drifting specks over the hero. Burst on Play.", Toggle, B(true), P::Particles, "sparkle dots effects"),
-    d("theme.density", Sec::Theme, "Particle density", "Cells per particle. Lower is denser.", Range { min: 200.0, max: 1400.0, step: 20.0, unit: "" }, N(520.0), P::Density, "particles count amount"),
-    d("theme.parallax", Sec::Theme, "Mouse parallax", "Hero ridges shift with the cursor.", Toggle, B(true), P::Motion, "mouse hero depth"),
-    d("theme.ambient", Sec::Theme, "Ambient drift", "Hero art slowly pans on its own. Pauses when the window is unfocused.", Toggle, B(true), P::Motion, "hero idle pan parallax animation"),
-    d("theme.decrypt", Sec::Theme, "Text decryption effect", "Titles and headings scramble, then resolve left to right. Also off with reduced motion.", Toggle, B(true), P::Motion, "scramble text animation titles hacker glitch"),
-    d("theme.decrypt_speed", Sec::Theme, "Decryption speed", "How quickly scrambled text resolves.", Choice(&[("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]), S("normal"), P::Motion, "scramble text animation duration").when("theme.decrypt", B(true)),
-    d("theme.glow", Sec::Theme, "Glow", "Used sparingly on the primary action.", Toggle, B(true), P::Theme, "shadow bloom"),
+    d("theme.mode", Sec::Theme, "Theme", "Light inverts the art palette's lightness.", Choice(&[("dark", "Dark"), ("light", "Light")]), S("dark"), P::Theme, "dark light appearance color").group("Appearance"),
+    d("theme.density_mode", Sec::Theme, "Spacing", "", Choice(&[("comfortable", "Comfortable"), ("compact", "Compact")]), S("comfortable"), P::Display, "compact comfortable padding").group("Appearance"),
+    d("theme.glow", Sec::Theme, "Glow", "Used sparingly on the primary action.", Toggle, B(true), P::Theme, "shadow bloom").group("Appearance"),
+    d("theme.art_tint", Sec::Theme, "Tint artwork", "Colors artwork with the game's palette. Off shows artwork in its original colors; the game's colors still drive the glow, particles and accents.", Toggle, B(true), P::ArtScale, "color colour original natural tint palette").group("Artwork"),
+    d("theme.banded", Sec::Theme, "Palette quantization", "Reduces art to the palette's five levels. Off blends art smoothly across the palette for a full tone range, with no banding or dithering.", Toggle, B(true), P::ArtScale, "color colour space compression banding palette levels full smooth gradient").when("theme.art_tint", B(true)).group("Artwork"),
+    d("theme.dither", Sec::Theme, "Dithering", "Ordered dither pattern on art. Off renders flat, banded levels.", Toggle, B(true), P::ArtScale, "dither pattern flat bands smooth").when("theme.banded", B(true)).when("theme.art_tint", B(true)).group("Artwork"),
+    d("theme.art_scale", Sec::Theme, "Header pixel scale", "Size of each dither cell in the large header art. Default 2.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(2.0), P::ArtScale, "dither pixel size art scale header hero banner").when("theme.dither", B(true)).group("Artwork"),
+    d("theme.card_scale", Sec::Theme, "Card pixel scale", "Size of each dither cell on game cards and covers. Default 1.", Range { min: 1.0, max: 5.0, step: 1.0, unit: "x" }, N(1.0), P::CardScale, "dither pixel size art scale card cover grid").when("theme.dither", B(true)).group("Artwork"),
+    d("theme.particles", Sec::Theme, "Particles", "Drifting specks over the hero. Burst on Play.", Toggle, B(true), P::Particles, "sparkle dots effects").group("Motion and effects"),
+    d("theme.density", Sec::Theme, "Particle density", "Cells per particle. Lower is denser.", Range { min: 200.0, max: 1400.0, step: 20.0, unit: "" }, N(520.0), P::Density, "particles count amount").group("Motion and effects"),
+    d("theme.parallax", Sec::Theme, "Mouse parallax", "Hero ridges shift with the cursor.", Toggle, B(true), P::Motion, "mouse hero depth").group("Motion and effects"),
+    d("theme.ambient", Sec::Theme, "Ambient drift", "Hero art slowly pans on its own. Pauses when the window is unfocused.", Toggle, B(true), P::Motion, "hero idle pan parallax animation").group("Motion and effects"),
+    d("theme.reduced_motion", Sec::Theme, "Reduced motion", "No drift, parallax, dissolves or transitions.", Toggle, B(false), P::Motion, "animation accessibility").group("Motion and effects"),
+    d("theme.decrypt", Sec::Theme, "Text decryption effect", "Titles and headings scramble, then resolve left to right. Also off with reduced motion.", Toggle, B(true), P::Motion, "scramble text animation titles hacker glitch").group("Text"),
+    d("theme.decrypt_scope", Sec::Theme, "Decryption covers", "Titles only, titles and descriptions, or everything (playtime, dates, stats and other details).", Choice(&[("titles", "Titles"), ("descriptions", "Titles & descriptions"), ("all", "All text")]), S("titles"), P::Motion, "scramble text animation titles descriptions summary details playtime").when("theme.decrypt", B(true)).group("Text"),
+    d("theme.decrypt_speed", Sec::Theme, "Decryption speed", "How quickly scrambled text resolves.", Choice(&[("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]), S("normal"), P::Motion, "scramble text animation duration").when("theme.decrypt", B(true)).group("Text"),
     d("power.battery_saver", Sec::Power, "Battery saver", "Auto turns on at the threshold while unplugged. Low fps, no particles, no drift, no dissolve.", Choice(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]), S("auto"), P::Power, "power low fps battery"),
     d("power.threshold", Sec::Power, "Auto threshold", "Battery level at or below which saver turns on in Auto.", Range { min: 5.0, max: 50.0, step: 5.0, unit: "%" }, N(20.0), P::Power, "battery percent level"),
-    d("theme.density_mode", Sec::Theme, "Spacing", "", Choice(&[("comfortable", "Comfortable"), ("compact", "Compact")]), S("comfortable"), P::Display, "compact comfortable padding"),
-    d("theme.reduced_motion", Sec::Theme, "Reduced motion", "No drift, parallax, dissolves or transitions.", Toggle, B(false), P::Motion, "animation accessibility"),
     d("cache.auto_prune", Sec::Cache, "Prune automatically", "On start and when these limits change, delete the oldest cached files over the limits below. Off keeps only the built-in per-cache limits.", Toggle, B(true), P::None, "cache clean limit evict"),
     d("cache.max_mb", Sec::Cache, "Cache size limit", "Total for art, processed grids, metadata and downloaded images. Oldest entries go first.", Range { min: 256.0, max: 8192.0, step: 256.0, unit: " MB" }, N(2048.0), P::None, "cache size disk space limit maximum").when("cache.auto_prune", B(true)),
     d("cache.max_age", Sec::Cache, "Discard cached files older than", "Cached art and grids not rewritten for this long are removed. They are rebuilt when needed.", Choice(&[("0", "Never"), ("30", "30 days"), ("90", "90 days"), ("180", "180 days")]), S("0"), P::None, "cache age days expire old").when("cache.auto_prune", B(true)),
@@ -295,7 +314,7 @@ mod tests {
     fn dependencies_point_at_real_settings_and_hide_rows() {
         use serde_json::json;
         for d in DEFS {
-            if let Some(dep) = d.when {
+            for dep in d.when.iter().flatten() {
                 assert!(find_def(dep.key).is_some(), "{} depends on unknown {}", d.key, dep.key);
                 assert_ne!(dep.key, d.key);
             }

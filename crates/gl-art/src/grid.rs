@@ -8,6 +8,9 @@ pub struct LevelGrid {
     pub h: usize,
     pub levels: Vec<u8>,
     pub smooth: bool,
+    /// Original-colour art: three bytes (RGB) per cell, with `levels` as the 0..=255 coverage
+    /// that fades the cell into the page background. Empty for tinted grids.
+    pub colors: Vec<u8>,
 }
 
 impl LevelGrid {
@@ -17,6 +20,7 @@ impl LevelGrid {
             h,
             levels: vec![0; w * h],
             smooth: false,
+            colors: Vec::new(),
         }
     }
 
@@ -28,6 +32,15 @@ impl LevelGrid {
 
     /// Write RGBA8 into `out` (len >= w*h*4).
     pub fn to_rgba(&self, pal: &Palette, bg: Rgb, out: &mut [u8]) {
+        if self.colors.len() == self.levels.len() * 3 {
+            let cells = out.as_chunks_mut::<4>().0.iter_mut().zip(&self.levels).zip(self.colors.as_chunks::<3>().0);
+            for ((px, &a), c) in cells {
+                let k = a as u32;
+                let mix = |i: usize| ((bg[i] as u32 * (255 - k) + c[i] as u32 * k + 127) / 255) as u8;
+                px.copy_from_slice(&[mix(0), mix(1), mix(2), 255]);
+            }
+            return;
+        }
         let lut = grid_lut(self, pal, bg);
         for (px, &lv) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.levels) {
             px.copy_from_slice(&lut[lv as usize]);
@@ -68,6 +81,20 @@ pub fn dissolve_rgba(
     out: &mut [u8],
 ) {
     debug_assert_eq!((a.0.w, a.0.h), (b.0.w, b.0.h));
+    if !a.0.colors.is_empty() || !b.0.colors.is_empty() {
+        // Original-colour grids have no lookup table: render both, then pick per pixel.
+        let n = a.0.levels.len().min(out.len() / 4);
+        let (mut ra, mut rb) = (vec![0u8; n * 4], vec![0u8; n * 4]);
+        a.0.to_rgba(a.1, bg, &mut ra);
+        b.0.to_rgba(b.1, bg, &mut rb);
+        let kk = k.clamp(0.0, 1.0) * 16.0;
+        let w = a.0.w;
+        for i in 0..n {
+            let src = if kk > threshold(i % w, i / w) as f32 { &rb } else { &ra };
+            out[i * 4..i * 4 + 4].copy_from_slice(&src[i * 4..i * 4 + 4]);
+        }
+        return;
+    }
     let (la, lb) = (grid_lut(a.0, a.1, bg), grid_lut(b.0, b.1, bg));
     let kk = k.clamp(0.0, 1.0) * 16.0;
     let w = a.0.w;

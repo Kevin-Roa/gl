@@ -22,6 +22,26 @@ const MAX_MS: f32 = 900.0;
 /// How often the scramble glyphs change.
 const TICK_MS: f32 = 55.0;
 
+/// How much text the effect covers. Each level includes the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// Titles and headings.
+    Title,
+    /// Descriptions and summaries.
+    Description,
+    /// Everything else: playtime, dates, stats and other details.
+    Detail,
+}
+
+/// Coverage for a `theme.decrypt_scope` choice value.
+pub fn scope_level(choice: &str) -> Level {
+    match choice {
+        "descriptions" => Level::Description,
+        "all" => Level::Detail,
+        _ => Level::Title,
+    }
+}
+
 /// Speed multiplier for a `theme.decrypt_speed` choice value.
 pub fn speed_factor(choice: &str) -> f32 {
     match choice {
@@ -79,11 +99,12 @@ struct State {
     epoch: u64,
     enabled: bool,
     speed: f32,
+    scope: Option<Level>,
     active: bool,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { enabled: true, speed: 1.0, ..State::default() });
+    static STATE: RefCell<State> = RefCell::new(State { enabled: true, speed: 1.0, scope: Some(Level::Title), ..State::default() });
 }
 
 /// Turn the effect on or off (the Motion preference). Off shows text as-is.
@@ -94,6 +115,11 @@ pub fn set_enabled(on: bool) {
 /// Set the playback speed multiplier (1.0 is normal; larger resolves faster).
 pub fn set_speed(speed: f32) {
     STATE.with(|s| s.borrow_mut().speed = speed.clamp(0.1, 10.0));
+}
+
+/// Set how much text is covered (the `theme.decrypt_scope` preference).
+pub fn set_scope(level: Level) {
+    STATE.with(|s| s.borrow_mut().scope = Some(level));
 }
 
 /// A new page was entered: every key replays its effect the next time it is drawn.
@@ -110,9 +136,15 @@ pub fn take_active() -> bool {
 /// Text to draw now for the element identified by `key`. Keys must be unique per place on screen
 /// (for example `"game.title"`); the same key with new text restarts the effect.
 pub fn decrypt(key: &str, text: &str) -> SharedString {
+    decrypt_at(Level::Title, key, text)
+}
+
+/// Like [`decrypt`] for text of the given `level`; shown as-is when the scope preference does not
+/// reach that level.
+pub fn decrypt_at(level: Level, key: &str, text: &str) -> SharedString {
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        if !st.enabled || text.is_empty() {
+        if !st.enabled || text.is_empty() || level > st.scope.unwrap_or(Level::Title) {
             return SharedString::from(text.to_string());
         }
         let epoch = st.epoch;
@@ -172,6 +204,23 @@ mod tests {
         assert!(speed_factor("slow") < speed_factor("normal"));
         assert!(speed_factor("normal") < speed_factor("fast"));
         assert_eq!(speed_factor("bogus"), 1.0);
+    }
+
+    #[test]
+    fn scope_limits_levels() {
+        assert_eq!(scope_level("titles"), Level::Title);
+        assert_eq!(scope_level("descriptions"), Level::Description);
+        assert_eq!(scope_level("all"), Level::Detail);
+        assert_eq!(scope_level("bogus"), Level::Title);
+        set_enabled(true);
+        set_speed(1.0);
+        set_scope(Level::Title);
+        assert_eq!(decrypt_at(Level::Description, "scope.d", "Some summary").as_ref(), "Some summary");
+        assert_eq!(decrypt_at(Level::Detail, "scope.x", "12 h").as_ref(), "12 h");
+        set_scope(Level::Detail);
+        assert_ne!(decrypt_at(Level::Detail, "scope.y", "12 hours").as_ref(), "12 hours");
+        take_active();
+        set_scope(Level::Title);
     }
 
     #[test]

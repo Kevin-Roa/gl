@@ -21,7 +21,10 @@ use std::{
 
 use gl_art::{GenParams, Generator, LevelGrid, Mask};
 
-use crate::{art::real_grid, backend::ArtImage};
+use crate::{
+    art::{fit_for, real_grid},
+    backend::ArtImage,
+};
 
 const MEM_ENTRIES: usize = 6000;
 const PREFETCH_BYTES: usize = 48 * 1024 * 1024;
@@ -43,6 +46,8 @@ pub struct GridKey {
     pub dither: bool,
     /// Palette-banded levels (true) or smooth tone (real art only).
     pub banded: bool,
+    /// Tinted with the game's palette (true) or in the artwork's original colours (real art only).
+    pub tint: bool,
 }
 
 fn mask_code(m: Mask) -> u8 {
@@ -54,6 +59,7 @@ fn mask_code(m: Mask) -> u8 {
         Mask::Tv => 4,
         Mask::Cover => 5,
         Mask::Shot => 6,
+        Mask::Page => 7,
     }
 }
 
@@ -66,6 +72,7 @@ fn mask_from(c: u8) -> Option<Mask> {
         4 => Mask::Tv,
         5 => Mask::Cover,
         6 => Mask::Shot,
+        7 => Mask::Page,
         _ => return None,
     })
 }
@@ -84,7 +91,7 @@ pub fn art_sig(a: &ArtImage) -> u64 {
 pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> LevelGrid {
     let (gw, gh) = (key.gw as usize, key.gh as usize);
     match art {
-        Some(a) if key.real => real_grid(a, gw, gh, key.mask, 0.0, key.light, key.dither, key.banded),
+        Some(a) if key.real => real_grid(a, gw, gh, 0, fit_for(key.mask), key.mask, key.light, key.dither, key.banded, key.tint),
         _ => {
             let hash = gl_core::stable_hash(&key.id) ^ (key.variant as u64).wrapping_mul(0x9E37_79B9);
             let params = GenParams::from_hash(hash);
@@ -98,22 +105,23 @@ pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> L
 }
 
 fn file_for(dir: &Path, key: &GridKey) -> PathBuf {
-    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither, key.banded);
+    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither, key.banded, key.tint);
     dir.join(format!("{:016x}.lg", gl_core::stable_hash(&name)))
 }
 
 fn encode(key: &GridKey, sig: u64, g: &LevelGrid) -> Vec<u8> {
     let id = key.id.as_bytes();
-    let mut b = Vec::with_capacity(32 + id.len() + g.levels.len());
+    let mut b = Vec::with_capacity(32 + id.len() + g.levels.len() + g.colors.len());
     b.extend_from_slice(MAGIC);
     b.extend_from_slice(&sig.to_le_bytes());
     b.extend_from_slice(&key.gw.to_le_bytes());
     b.extend_from_slice(&key.gh.to_le_bytes());
     b.extend_from_slice(&key.variant.to_le_bytes());
-    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8 | (!key.banded as u8) << 1]);
+    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8 | (!key.banded as u8) << 1 | (!key.tint as u8) << 2]);
     b.extend_from_slice(&(id.len() as u16).to_le_bytes());
     b.extend_from_slice(id);
     b.extend_from_slice(&g.levels);
+    b.extend_from_slice(&g.colors);
     b
 }
 
@@ -128,14 +136,20 @@ fn decode(b: &[u8]) -> Option<(GridKey, u64, LevelGrid)> {
     let variant = u32::from_le_bytes(b[20..24].try_into().ok()?);
     let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, b[27] & 1 != 0);
     let banded = b[27] & 2 == 0;
+    let tint = b[27] & 4 == 0;
     let n = u16::from_le_bytes(b[28..30].try_into().ok()?) as usize;
     let id = String::from_utf8(b.get(30..30 + n)?.to_vec()).ok()?;
-    let levels = b.get(30 + n..)?;
-    if gw == 0 || gh == 0 || levels.len() != gw as usize * gh as usize || (banded && levels.iter().any(|l| *l > 4)) {
+    let rest = b.get(30 + n..)?;
+    let cells = gw as usize * gh as usize;
+    // Original-colour grids carry three colour bytes per cell after the levels; a file written
+    // as untinted but without them was a tinted fallback (no colour data existed).
+    let (levels, colors) = if rest.len() == cells * 4 { rest.split_at(cells) } else { (rest, &rest[..0]) };
+    if gw == 0 || gh == 0 || levels.len() != cells || (banded && colors.is_empty() && levels.iter().any(|l| *l > 4)) {
         return None;
     }
-    let grid = LevelGrid { w: gw as usize, h: gh as usize, levels: levels.to_vec(), smooth: !banded && real };
-    Some((GridKey { id, variant, gw, gh, mask, light, real, dither, banded }, sig, grid))
+    let smooth = !banded && real && colors.is_empty();
+    let grid = LevelGrid { w: gw as usize, h: gh as usize, levels: levels.to_vec(), smooth, colors: colors.to_vec() };
+    Some((GridKey { id, variant, gw, gh, mask, light, real, dither, banded, tint }, sig, grid))
 }
 
 fn disk_read(dir: &Path, key: &GridKey) -> Option<(u64, LevelGrid)> {
@@ -183,7 +197,7 @@ pub enum Lookup {
 
 enum Slot {
     /// `verified`: matches the current source image (always true for generated grids).
-    Ready { grid: Arc<LevelGrid>, verified: bool },
+    Ready { grid: Arc<LevelGrid>, verified: bool, art: usize },
     /// Real grid not on disk and no image yet.
     Absent,
 }
@@ -295,9 +309,12 @@ impl GridCache {
         let tick = st.tick;
         let enqueue;
         let out = match st.mem.get_mut(key) {
-            Some((Slot::Ready { grid, verified }, used)) => {
+            Some((Slot::Ready { grid, verified, art: seen }, used)) => {
                 *used = tick;
-                enqueue = key.real && !*verified && art.is_some();
+                // Re-check when the source image object changed (art replaced), not only when the
+                // grid came from disk.
+                let now = art.map_or(0, |a| Arc::as_ptr(a) as usize);
+                enqueue = key.real && now != 0 && (!*verified || (*seen != 0 && *seen != now));
                 Lookup::Ready(grid.clone())
             }
             Some((Slot::Absent, used)) => {
@@ -391,7 +408,7 @@ fn worker(sh: Arc<Shared>) {
                     }
                     if !st.mem.contains_key(&key) {
                         let verified = !key.real;
-                        insert(&mut st, key, Slot::Ready { grid: Arc::new(grid), verified });
+                        insert(&mut st, key, Slot::Ready { grid: Arc::new(grid), verified, art: 0 });
                     }
                 }
                 sh.done.fetch_add(1, Ordering::Relaxed);
@@ -399,23 +416,24 @@ fn worker(sh: Arc<Shared>) {
             Work::Job(job, dir) => {
                 let Job { key, art } = job;
                 let sig = art.as_deref().map(art_sig).unwrap_or(0);
+                let art_ptr = art.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
                 let mut replaced = false;
                 let slot = if key.real && art.is_none() {
                     // Disk only: show last session's grid until the image arrives to verify it.
                     match dir.as_deref().and_then(|d| disk_read(d, &key)) {
-                        Some((_, g)) => Slot::Ready { grid: Arc::new(g), verified: false },
+                        Some((_, g)) => Slot::Ready { grid: Arc::new(g), verified: false, art: 0 },
                         None => Slot::Absent,
                     }
                 } else {
                     match dir.as_deref().and_then(|d| disk_read(d, &key)) {
-                        Some((s, g)) if !key.real || s == sig => Slot::Ready { grid: Arc::new(g), verified: true },
+                        Some((s, g)) if !key.real || s == sig => Slot::Ready { grid: Arc::new(g), verified: true, art: art_ptr },
                         old => {
                             let g = compute(&mut gen_, &key, art.as_deref());
                             if let Some(d) = dir.as_deref() {
                                 disk_write(d, &key, sig, &g);
                             }
                             replaced = old.is_some();
-                            Slot::Ready { grid: Arc::new(g), verified: true }
+                            Slot::Ready { grid: Arc::new(g), verified: true, art: art_ptr }
                         }
                     }
                 };
@@ -425,13 +443,14 @@ fn worker(sh: Arc<Shared>) {
                     continue;
                 }
                 // A verified grid identical to the one on screen must not invalidate textures.
-                let same = matches!((&slot, st.mem.get(&key)), (Slot::Ready { grid: n, .. }, Some((Slot::Ready { grid: o, .. }, _))) if n.levels == o.levels);
+                let same = matches!((&slot, st.mem.get(&key)), (Slot::Ready { grid: n, .. }, Some((Slot::Ready { grid: o, .. }, _))) if n.levels == o.levels && n.colors == o.colors);
                 if replaced && !same {
                     st.epoch += 1;
                 }
                 if same {
-                    if let (Slot::Ready { verified, .. }, Some((Slot::Ready { verified: v, .. }, _))) = (&slot, st.mem.get_mut(&key)) {
+                    if let (Slot::Ready { verified, art, .. }, Some((Slot::Ready { verified: v, art: a, .. }, _))) = (&slot, st.mem.get_mut(&key)) {
                         *v = *verified;
+                        *a = *art;
                     }
                 } else {
                     insert(&mut st, key, slot);
@@ -449,12 +468,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(real: bool) -> GridKey {
-        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true, banded: true }
+        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true, banded: true, tint: true }
     }
 
     fn art(v: u8) -> Arc<ArtImage> {
         let luma: Vec<u8> = (0..64 * 96).map(|i| ((i * 7) % 256) as u8 ^ v).collect();
-        Arc::new(ArtImage { w: 64, h: 96, luma, hue: (10.0, 0.5) })
+        Arc::new(ArtImage { w: 64, h: 96, luma, hue: (10.0, 0.5), chroma: None })
     }
 
     fn wait(c: &GridCache, k: &GridKey, a: Option<&Arc<ArtImage>>) -> Arc<LevelGrid> {

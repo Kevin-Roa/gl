@@ -47,10 +47,10 @@ impl Palette {
     /// Light theme: lightness is inverted so higher levels are darker ink on a light page.
     pub fn light(h: f32, s: f32) -> Self {
         Palette([
-            hsl(h, s * 0.45, 0.90),
-            hsl(h, s * 0.55, 0.76),
-            hsl(h + 6.0, s, 0.50),
-            hsl(h + 18.0, (s * 0.9).min(1.0), 0.18),
+            hsl(h, s * 0.40, 0.88),
+            hsl(h, s * 0.50, 0.72),
+            hsl(h + 6.0, s * 0.85, 0.52),
+            hsl(h + 18.0, s * 0.80, 0.26),
         ])
     }
 

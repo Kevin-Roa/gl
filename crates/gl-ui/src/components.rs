@@ -229,7 +229,7 @@ pub fn slider(state: &gpui::Entity<SliderState>, t: &Theme, width: f32, cx: &App
         .into_any_element()
 }
 
-pub use crate::input::{InputOutcome, InputState, input_box};
+pub use crate::input::{InputOutcome, InputState, input_box, key_box};
 
 /// Section heading in small mono caps.
 pub fn eyebrow(label: &str, t: &Theme) -> AnyElement {

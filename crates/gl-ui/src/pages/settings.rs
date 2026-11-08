@@ -31,6 +31,25 @@ pub fn encryption_status(v: Option<&Value>) -> (&'static str, bool) {
     }
 }
 
+/// Width of the live preview pane and its padding on every side, in logical px.
+const PREVIEW_W: f32 = 400.0;
+const PREVIEW_PAD: f32 = 16.0;
+
+/// What a section previews when no setting is hovered; `None` when nothing in it has an effect
+/// the preview could show.
+fn section_preview(section: Section) -> Option<Preview> {
+    match section {
+        Section::Theme => Some(Preview::Theme),
+        Section::Display => Some(Preview::Display),
+        Section::Power => Some(Preview::Power),
+        Section::Controller => Some(Preview::Controller),
+        Section::Library => Some(Preview::LibraryView),
+        Section::Layout => None,
+        Section::General => Some(Preview::Offline),
+        Section::Stores | Section::Emulators | Section::Profiles | Section::Cache | Section::Updates | Section::Diagnostics => None,
+    }
+}
+
 impl AppRoot {
     pub fn settings_nav(&mut self, nav: Nav, _window: &mut Window, cx: &mut Context<Self>) {
         let ix = Section::ALL
@@ -169,6 +188,8 @@ impl AppRoot {
                     .child(
                         div()
                             .w(t.s(58.0))
+                            .flex()
+                            .justify_end()
                             .font_family(FONT_MONO)
                             .text_size(t.s(12.0))
                             .text_color(t.dim)
@@ -405,12 +426,28 @@ impl AppRoot {
                 self.settings.cache.fresh = false;
                 self.settings.cache.confirm = None;
             }
+            let mut group: Option<&str> = None;
             for def in defs_in(section) {
-                if self.prefs(cx).visible(def) {
-                    rows.push(self.setting_row(def, &t, window, cx));
+                if !self.prefs(cx).visible(def) {
+                    continue;
                 }
+                if let Some(g) = def.group.filter(|g| Some(*g) != group) {
+                    rows.push(
+                        div()
+                            .px(t.s(14.0))
+                            .pt(t.s(if group.is_some() { 22.0 } else { 8.0 }))
+                            .pb(t.s(6.0))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(eyebrow(g, &t))
+                            .into_any_element(),
+                    );
+                }
+                group = def.group.or(group);
+                rows.push(self.setting_row(def, &t, window, cx));
             }
             match section {
+                Section::Layout => rows.push(self.layout_pane(&t, cx)),
                 Section::Cache => rows.push(self.cache_pane(&t, cx)),
                 Section::Stores => rows.push(self.stores_pane(&t, window, cx)),
                 Section::Emulators => rows.push(self.emulators_pane(&t, window, cx)),
@@ -425,9 +462,13 @@ impl AppRoot {
                         .child(
                             button("reset-all", "Reset all settings", BtnKind::Danger, &t)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    cx.global_mut::<crate::style::Prefs>().reset_all();
-                                    this.settings.sliders.clear();
-                                    this.toast("Settings reset to defaults", cx);
+                                    this.ask_confirm(
+                                        "Reset all settings?",
+                                        "Every setting goes back to its default. Your library, playtime and accounts are not affected.",
+                                        "Reset",
+                                        crate::pages::ConfirmAction::ResetSettings,
+                                        cx,
+                                    );
                                 })),
                         )
                         .into_any_element(),
@@ -473,10 +514,12 @@ impl AppRoot {
             .pb(t.s(40.0))
             .child(
                 div()
-                    .h(px(96.0))
+                    // Grows with the display scale so TV mode's larger title is never clipped.
+                    .min_h(t.s(96.0))
                     .flex()
                     .flex_col()
                     .justify_end()
+                    .pt(t.s(12.0))
                     .pb(t.s(14.0))
                     .child(
                         div()
@@ -514,26 +557,16 @@ impl AppRoot {
         );
         self.pin_hints(hints);
 
+        // The pane only appears where something in the section feeds it: the hovered setting's
+        // preview, else the section's own (none for sections with nothing to preview).
         let kind = self
             .settings
             .hover_key
             .and_then(find_def)
+            .filter(|d| !query.is_empty() || d.section == section)
             .map(|d| d.preview)
             .filter(|p| *p != Preview::None)
-            .unwrap_or(match section {
-                Section::Theme
-                | Section::Cache
-                | Section::General
-                | Section::Updates
-                | Section::Diagnostics
-                | Section::Stores
-                | Section::Emulators
-                | Section::Profiles => Preview::Theme,
-                Section::Display => Preview::Display,
-                Section::Power => Preview::Power,
-                Section::Controller => Preview::Controller,
-                Section::Library => Preview::LibraryView,
-            });
+            .or_else(|| if query.is_empty() { section_preview(section) } else { None });
         let center = div()
             .relative()
             .flex_1()
@@ -546,17 +579,17 @@ impl AppRoot {
                 &t,
             ));
         let mut root = div().size_full().flex().child(nav).child(center);
-        if vw >= 1040.0 {
+        if let (true, Some(kind)) = (vw >= 1040.0, kind) {
             let preview = self.render_preview(kind, &t, window, cx);
             root = root.child(
                 div()
-                    .w(t.s(400.0))
+                    .w(t.s(PREVIEW_W))
                     .h_full()
                     .flex_none()
                     .border_l_1()
                     .border_color(t.border)
                     .bg(rgb_hsla(t.bg, 0.78))
-                    .p(t.s(16.0))
+                    .p(t.s(PREVIEW_PAD))
                     .flex()
                     .flex_col()
                     .gap(t.s(12.0))
@@ -760,20 +793,13 @@ impl AppRoot {
                         )
                         .h(t.target(24.0))
                         .on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| {
-                                let (p, i) = (prov.clone(), id.clone());
-                                this.run_bg(
-                                    window,
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.ask_confirm(
+                                    "Remove account?",
+                                    "gl forgets this linked account and its stored credentials. Games that only came from it leave your library until you link it again.",
+                                    "Remove",
+                                    crate::pages::ConfirmAction::Account { provider: prov.clone(), id: id.clone() },
                                     cx,
-                                    move |b| b.unlink_account(&p, &i).map_err(|e| e.to_string()),
-                                    |this, res, _, cx| {
-                                        match res {
-                                            Ok(()) => this.toast("Account removed", cx),
-                                            Err(e) => this.toast(e, cx),
-                                        }
-                                        this.poll_backend(cx);
-                                        cx.notify();
-                                    },
                                 );
                             },
                         )),
@@ -1155,6 +1181,7 @@ impl AppRoot {
             .into_iter()
             .map(|p| {
                 let pid = p.id.clone();
+                let pname = p.name.clone();
                 let is_active = active.as_ref() == Some(&p.id);
                 div()
                     .py(t.s(10.0))
@@ -1182,10 +1209,7 @@ impl AppRoot {
                         .disabled(count <= 1 || is_active)
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
-                                match this.backend.delete_profile(&pid) {
-                                    Ok(()) => this.toast("Profile deleted", cx),
-                                    Err(e) => this.toast(e.to_string(), cx),
-                                }
+                                this.ask_delete_profile(pid.clone(), &pname, cx);
                             },
                         )),
                     )
@@ -1508,7 +1532,10 @@ impl AppRoot {
     ) -> AnyElement {
         let t = *t;
         let d = cx.global::<crate::style::Prefs>().d;
-        let (pw, ph) = (360.0 * t.scale.min(1.1), 200.0 * t.scale.min(1.1));
+        // Every item fills the pane's content box exactly: pane width minus padding on both
+        // sides and the divider line.
+        let pw = f32::from(t.s(PREVIEW_W)) - 2.0 * f32::from(t.s(PREVIEW_PAD)) - 1.0;
+        let ph = 200.0 * t.scale.min(1.1);
         let sf = window.scale_factor();
         let cell = crate::art::cell_px(d.art_scale, sf);
         let (gw, gh) = (
@@ -1527,6 +1554,7 @@ impl AppRoot {
             div()
                 .flex()
                 .flex_col()
+                .w(px(pw))
                 .gap(t.s(10.0))
                 .children(children)
                 .into_any_element()
@@ -1542,6 +1570,30 @@ impl AppRoot {
                     "Grid {gw} x {gh} cells. Higher scale means chunkier art and a cheaper frame."
                 )),
             ]),
+            Preview::CardScale => {
+                // A real game card at the current card scale, so the dither cell size is visible.
+                let row = crate::backend::GameRow {
+                    id: gl_core::GameId::new("pv-card-scale"),
+                    title: "Sample game".into(),
+                    installed: true,
+                    providers: vec![],
+                    playtime_secs: 0,
+                    last_played: None,
+                    tags: vec![],
+                    genres: vec![],
+                    hidden: false,
+                    rating: None,
+                    year: None,
+                    hue: 205.0,
+                    sat: 0.6,
+                    extra: Default::default(),
+                };
+                let cw = (pw * 0.6).round();
+                col(vec![
+                    div().flex().justify_center().child(self.cover(&row, cw, &t, window, cx)).into_any_element(),
+                    note(format!("Card scale {}x: each dither cell on a card is {} px on screen", d.card_scale, crate::art::cell_px(d.card_scale, sf))),
+                ])
+            }
             Preview::Particles => col(vec![
                 self.preview_art_box(&t, pw, ph),
                 note(if d.particles {

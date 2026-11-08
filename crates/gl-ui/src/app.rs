@@ -268,6 +268,9 @@ pub struct AppRoot {
     pub focus: FocusHandle,
     pub route: Route,
     pub history: Vec<Route>,
+    /// Pages left by going back, for the mouse's forward button. Cleared by any other navigation.
+    pub forward: Vec<Route>,
+    keep_forward: bool,
     pub route_started: Instant,
     pub transition_ms: f32,
     pub hero_from: f32,
@@ -295,6 +298,8 @@ pub struct AppRoot {
     pub home_recent_scroll: gpui::ScrollHandle,
     pub home_ready_scroll: gpui::ScrollHandle,
     pub profile_scroll: gpui::ScrollHandle,
+    focus_lost: Option<Instant>,
+    pub profile_data: Option<std::rc::Rc<crate::pages::profile::ProfileData>>,
     pub detail: Option<GameDetail>,
     pub lib: LibState,
     pub settings: SettingsState,
@@ -307,6 +312,8 @@ pub struct AppRoot {
     pub palette: Option<PaletteState>,
     /// Per-game settings dialog (launch, tags, artwork, details); opens over any page.
     pub gm: Option<crate::pages::GameModal>,
+    /// Open "are you sure?" dialog for a destructive action.
+    pub confirm: Option<crate::pages::Confirm>,
     /// The dialog just closed: hand keyboard focus back to the root on the next tick.
     pub gm_refocus: bool,
     /// Profile dropdown in the top bar.
@@ -392,7 +399,7 @@ pub const LIBRARY_HERO_H: f32 = 290.0;
 pub fn hero_target(route: &Route, content_h: f32, scale: f32) -> (f32, Mask) {
     match route {
         Route::Home => (home_hero_height(content_h, scale), Mask::Left),
-        Route::Game(_) => (420.0, Mask::Left),
+        Route::Game(_) => (420.0 * scale.min(1.15), Mask::Page),
         Route::Library => (LIBRARY_HERO_H, Mask::Dim),
         Route::Profile => (170.0, Mask::Dim),
         Route::Settings => (96.0, Mask::Dim),
@@ -445,6 +452,8 @@ impl AppRoot {
             focus,
             route: Route::Profiles,
             history: vec![],
+            forward: vec![],
+            keep_forward: false,
             route_started: Instant::now() - Duration::from_secs(5),
             transition_ms: 0.0,
             hero_from: 0.0,
@@ -467,6 +476,8 @@ impl AppRoot {
             home_recent_scroll: gpui::ScrollHandle::new(),
             home_ready_scroll: gpui::ScrollHandle::new(),
             profile_scroll: gpui::ScrollHandle::new(),
+            focus_lost: None,
+            profile_data: None,
             detail: None,
             lib: LibState {
                 view: ViewMode::Grid,
@@ -497,12 +508,13 @@ impl AppRoot {
                 cache: Default::default(),
                 scroll: gpui::ScrollHandle::new(),
             },
-            picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i }, pin_for: None, error: None },
+            picker: PickerState { sel: 0, pin: { let mut i = mk(cx); i.set_masked(true); i.set_digits(crate::onboarding::PIN_UNLOCK_MAX); i }, pin_for: None, error: None },
             onboard: None,
             game: GameState::new(&mut || mk(cx)),
             org: crate::pages::OrgState::new(&mut || mk(cx)),
             palette: None,
             gm: None,
+            confirm: None,
             gm_refocus: false,
             menu: None,
             toast: None,
@@ -534,6 +546,14 @@ impl AppRoot {
 
     pub fn prefs<'a>(&self, cx: &'a App) -> &'a Prefs {
         cx.global::<Prefs>()
+    }
+
+    /// Persist a value that does not change appearance (a list order, say) without dropping the
+    /// cover caches the way [`set_pref`](Self::set_pref) does.
+    pub fn set_pref_quiet(&mut self, key: &str, v: Value, cx: &mut Context<Self>) {
+        cx.global_mut::<Prefs>().set_raw(key, v.clone());
+        let _ = self.writer.send(WriteMsg::Set(key.to_string(), v));
+        cx.notify();
     }
 
     /// Apply a setting immediately and persist it off the UI thread.
@@ -699,7 +719,7 @@ impl AppRoot {
                 b.unlock_profile(&id2, pin.as_deref()).map_err(|e| e.to_string())?;
                 let settings = b.settings_all();
                 let (filter, _) = filter_from_settings(&settings, base);
-                Ok(UnlockData { profile: b.active_profile(), recent: b.recent(10), rows: b.list_games(&filter), filter, settings })
+                Ok(UnlockData { profile: b.active_profile(), recent: visible_recent(b.as_ref(), 10), rows: visible_games(b.as_ref(), &filter), filter, settings })
             },
             |this, res, window, cx| this.finish_unlock(res, window, cx),
         );
@@ -734,6 +754,9 @@ impl AppRoot {
                 self.lib.view = view;
                 self.lib.filter = d.filter;
                 self.lib.rows = d.rows;
+                // The sidebar's games, counts and filters belong to the previous profile.
+                self.org_reset();
+                self.org_reload();
                 self.lib.sel = self.lib.sel.min(self.lib.rows.len().saturating_sub(1));
                 self.update_lib_empty();
                 self.lib_rev += 1;
@@ -777,6 +800,7 @@ impl AppRoot {
         self.home_sel = 0;
         self.detail = None;
         self.lib.rows.clear();
+        self.org_reset();
         self.lib.detail_cache = None;
         self.lib.sel = 0;
         self.lib.empty = false;
@@ -791,7 +815,7 @@ impl AppRoot {
     }
 
     pub fn refresh_all(&mut self, _cx: &mut Context<Self>) {
-        self.recent = self.backend.recent(10);
+        self.recent = self.recent_rows(10);
         if self.selected.is_none()
             && let Some(r) = self.default_row() {
                 self.selected = Some(r);
@@ -802,24 +826,23 @@ impl AppRoot {
     /// Recompute whether the profile has no games at all (hidden ones count as games).
     fn update_lib_empty(&mut self) {
         self.lib.empty = self.lib.rows.is_empty()
-            && self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).is_empty();
+            && self.games(&GameFilter { include_hidden: true, ..Default::default() }).is_empty();
+    }
+
+    /// Games the current profile shows: the backend's rows without those that only come from
+    /// stores the profile has not connected. Every list of games (library, sidebar counts,
+    /// search, recents, profile stats) goes through this so they always agree.
+    pub fn games(&self, filter: &GameFilter) -> Vec<GameRow> {
+        visible_games(self.backend.as_ref(), filter)
+    }
+
+    pub fn recent_rows(&self, limit: usize) -> Vec<GameRow> {
+        visible_recent(self.backend.as_ref(), limit)
     }
 
     pub fn refresh_library(&mut self) {
         self.lib_rev += 1;
-        let mut rows = self.backend.list_games(&self.lib.filter);
-        // Hide games that only come from stores the user has not connected. Local sources
-        // (manual, emulators, ROMs) have no account and always show.
-        let off: Vec<String> = self
-            .backend
-            .accounts()
-            .into_iter()
-            .filter(|a| !a.connected && !matches!(a.provider.as_str(), "manual" | "emu" | "emulator" | "emulators" | "rom" | "roms" | "local"))
-            .map(|a| a.provider)
-            .collect();
-        if !off.is_empty() {
-            rows.retain(|r| r.providers.is_empty() || r.providers.iter().any(|p| !off.contains(p)));
-        }
+        let rows = self.games(&self.lib.filter.clone());
         self.lib.rows = self.org_apply(rows);
         self.update_lib_empty();
         if self.lib.sel >= self.lib.rows.len() {
@@ -846,6 +869,9 @@ impl AppRoot {
         self.hero_from = self.hero_h_now;
         self.route_started = Instant::now();
         self.transition_ms = if motion { 220.0 } else { 0.0 };
+        if !self.keep_forward {
+            self.forward.clear();
+        }
         if !matches!(route, Route::Profiles) && !matches!(self.route, Route::Profiles) {
             if self.history.last() != Some(&self.route) {
                 self.history.push(self.route.clone());
@@ -856,18 +882,19 @@ impl AppRoot {
         }
         match &route {
             Route::Home => {
-                self.recent = self.backend.recent(10);
+                self.recent = self.recent_rows(10);
                 self.update_lib_empty();
                 if self.home_sel > self.recent.len() {
                     self.home_sel = 0;
                 }
             }
             Route::Library => self.refresh_library(),
+            Route::Profile => self.profile_data = None,
             Route::Game(id) => {
                 self.detail = self.backend.game_detail(id);
                 self.load_game_fields();
                 self.maybe_auto_refresh(id, cx);
-                if let Some(row) = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| &r.id == id) {
+                if let Some(row) = self.games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| &r.id == id) {
                     self.select_game(&row);
                 }
             }
@@ -885,11 +912,28 @@ impl AppRoot {
         if let Some(prev) = self.history.pop() {
             // Avoid re-pushing the page we are leaving.
             let cur = self.route.clone();
+            self.keep_forward = true;
             self.go(prev, cx);
+            self.keep_forward = false;
             if self.history.last() == Some(&cur) {
                 self.history.pop();
             }
+            self.forward.push(cur);
         }
+    }
+
+    /// Mouse forward button: undo a [`back`](Self::back).
+    pub fn forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.forward.pop() {
+            self.keep_forward = true;
+            self.go(next, cx);
+            self.keep_forward = false;
+        }
+    }
+
+    /// True while a modal owns input, so the mouse's back/forward buttons leave the page alone.
+    fn modal_open(&self) -> bool {
+        self.gm.is_some() || self.palette.is_some() || self.confirm.is_some() || self.org.coll_edit.is_some() || self.org.editor.is_some() || self.onboard.is_some()
     }
 
     pub fn open_game(&mut self, id: &GameId, cx: &mut Context<Self>) {
@@ -1009,7 +1053,7 @@ impl AppRoot {
             move |this, _, cx| {
                 this.stopping = false;
                 this.session_started = None;
-                this.recent = this.backend.recent(10);
+                this.recent = this.recent_rows(10);
                 if matches!(this.route, Route::Game(_)) {
                     this.detail = this.backend.game_detail(&gid2);
                 }
@@ -1136,7 +1180,7 @@ impl AppRoot {
         if self.profile.is_none() {
             return;
         }
-        self.recent = self.backend.recent(10);
+        self.recent = self.recent_rows(10);
         self.refresh_library();
         self.home_detail = None;
         self.lib.detail_cache = None;
@@ -1214,6 +1258,21 @@ impl AppRoot {
             }
         if std::mem::take(&mut self.gm_refocus) {
             window.focus(&self.focus, cx);
+        }
+        // Shortcuts only reach the root handler while something inside the app holds focus. When
+        // the focused element leaves the tree (a field that unmounts, a closed dialog) or the
+        // window regains the foreground with no focus, take it back so hotkeys keep working
+        // without a click.
+        // A short grace period: a field that was just focused (palette, dialogs) is not in the
+        // rendered tree until the next frame.
+        if active && !self.focus.contains_focused(window, cx) {
+            let since = *self.focus_lost.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_millis(250) {
+                self.focus_lost = None;
+                window.focus(&self.focus, cx);
+            }
+        } else {
+            self.focus_lost = None;
         }
         self.poll_art(cx);
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
@@ -1340,12 +1399,20 @@ impl AppRoot {
             }
             return;
         }
+        if self.confirm.is_some() {
+            self.confirm_nav(nav, window, cx);
+            return;
+        }
         if self.menu.is_some() {
             self.menu_nav(nav, window, cx);
             return;
         }
         if self.palette.is_some() {
             self.palette_nav(nav, window, cx);
+            return;
+        }
+        if self.org.coll_edit.is_some() {
+            self.coll_editor_nav(nav, window, cx);
             return;
         }
         if self.org.editor.is_some() {
@@ -1528,6 +1595,7 @@ impl Render for AppRoot {
             let d = cx.global::<Prefs>().d;
             crate::decrypt::set_enabled(d.motion && d.decrypt);
             crate::decrypt::set_speed(d.decrypt_speed);
+            crate::decrypt::set_scope(d.decrypt_scope);
         }
         let el = self.render_root(window, cx);
         if crate::decrypt::take_active() {
@@ -1561,8 +1629,11 @@ impl AppRoot {
         }
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
-        let footer_h = footer_height(t.scale);
+        // TV safe area: every edge is inset by the same fraction of its own dimension.
+        let safe = d.safe_frac();
+        let (safe_x, safe_y) = (vw * safe, vh * safe);
+        let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) + safe_y };
+        let footer_h = footer_height(t.scale) + safe_y;
         let content_h = (vh - top_h - footer_h).max(0.0);
 
         // Shared hero layer: height eases between page targets.
@@ -1583,6 +1654,7 @@ impl AppRoot {
                 parallax: d.parallax,
                 dither: d.dither,
                 banded: d.banded,
+                tint: d.tint,
             });
             hero.accent = t.accent_rgb;
             hero.ambient = d.ambient;
@@ -1604,7 +1676,12 @@ impl AppRoot {
                 (_, Some(r)) => {
                     let art = self.art_for(&r.id, ArtKind::Hero);
                     let (h, s) = art.as_ref().map(|a| (a.hue.0, a.hue.1.max(0.25))).unwrap_or((r.hue, r.sat.max(0.25)));
-                    hero.set_game_art(r.id.as_str(), h, s, art);
+                    // While the new game's art is still loading keep showing the current picture
+                    // rather than dissolving through a generated placeholder first.
+                    let hold = art.is_none() && hero.has_real() && self.art.borrow().is_loading(&r.id, ArtKind::Hero);
+                    if !hold {
+                        hero.set_game_art(r.id.as_str(), h, s, art);
+                    }
                 }
                 _ => hero.set_game("gl", 190.0, 0.5),
             }
@@ -1622,6 +1699,7 @@ impl AppRoot {
                 parallax: d.parallax,
                 dither: d.dither,
                 banded: d.banded,
+                tint: d.tint,
             });
             pv.accent = t.accent_rgb;
             if let Some(r) = &self.selected {
@@ -1631,7 +1709,6 @@ impl AppRoot {
             }
         }
 
-        let safe = d.safe_frac();
         let page: AnyElement = match self.route.clone() {
             Route::Profiles => self.render_picker(&t, window, cx),
             Route::Home => self.render_home(&t, window, cx),
@@ -1642,7 +1719,7 @@ impl AppRoot {
         };
         // Quick page transition: fade and a small slide.
         let page = div()
-            .absolute()
+            .relative()
             .size_full()
             .opacity(0.25 + 0.75 * p)
             .top(px((1.0 - p) * 10.0))
@@ -1660,7 +1737,7 @@ impl AppRoot {
             }
         }
 
-        let mut hero_el = div()
+        let hero_el = div()
             .absolute()
             .top(px(top_h))
             .left_0()
@@ -1668,11 +1745,6 @@ impl AppRoot {
             .h(px(self.hero_h_now))
             .overflow_hidden()
             .child(hero_canvas(self.hero.clone()));
-        // A hairline marks the bottom edge of the art on other pages; the game page's header fades
-        // into the page with no line.
-        if !matches!(self.route, Route::Game(_)) {
-            hero_el = hero_el.child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(t.border));
-        }
 
         let body = div()
             .relative()
@@ -1680,7 +1752,7 @@ impl AppRoot {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(div().absolute().size_full().when_safe(safe, vw, content_h).child(page));
+            .child(div().absolute().size_full().when_safe(safe_x, if top_h == 0.0 { safe_y } else { 0.0 }).child(page));
         // Controls and hints stay at the bottom of the window on every page.
         let footer = self.pinned_hints.take().map(|hints| {
             div()
@@ -1688,9 +1760,11 @@ impl AppRoot {
                 .flex_none()
                 .h(px(footer_h))
                 .overflow_hidden()
-                .px(t.pad(36.0))
+                .px(t.pad(36.0) + px(safe_x))
+                .pb(px(safe_y))
                 .flex()
                 .items_center()
+                .bg(rgb_hsla(t.bg, 0.8))
                 .border_t_1()
                 .border_color(t.border)
                 .child(hints)
@@ -1734,6 +1808,16 @@ impl AppRoot {
             .on_action(cx.listener(|this, _: &GoProfile, _, cx| this.go_if_unlocked(Route::Profile, cx)))
             .on_action(cx.listener(|this, _: &GoSettings, _, cx| this.go_if_unlocked(Route::Settings, cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.back(cx)))
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if !this.modal_open() {
+                    this.back(cx);
+                }
+            }))
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if !this.modal_open() {
+                    this.forward(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleStats, _, cx| {
                 this.show_stats = !this.show_stats;
@@ -1759,7 +1843,7 @@ impl AppRoot {
             );
         }
         root = root.child(body).children(footer);
-        if let Some(m) = self.render_profile_menu(&t, t.target(44.0), cx) {
+        if let Some(m) = self.render_profile_menu(&t, px(top_h), cx) {
             root = root.child(m);
         }
 
@@ -1767,6 +1851,12 @@ impl AppRoot {
             root = root.child(self.render_palette(&t, window, cx));
         }
         if let Some(m) = self.render_game_modal(&t, window, cx) {
+            root = root.child(m);
+        }
+        if let Some(m) = self.render_coll_editor(&t, window, cx) {
+            root = root.child(m);
+        }
+        if let Some(m) = self.render_confirm(&t, cx) {
             root = root.child(m);
         }
         if let Some((msg, at)) = &self.toast {
@@ -1802,12 +1892,40 @@ impl AppRoot {
     }
 }
 
+/// Drop games that only come from stores the profile has not connected. Local sources
+/// (manual, emulators, ROMs) have no account and always show.
+fn hide_unconnected(b: &dyn Backend, rows: &mut Vec<GameRow>) {
+    let off: Vec<String> = b
+        .accounts()
+        .into_iter()
+        .filter(|a| !a.connected && !matches!(a.provider.as_str(), "manual" | "emu" | "emulator" | "emulators" | "rom" | "roms" | "local"))
+        .map(|a| a.provider)
+        .collect();
+    if !off.is_empty() {
+        rows.retain(|r| r.providers.is_empty() || r.providers.iter().any(|p| !off.contains(p)));
+    }
+}
+
+pub fn visible_games(b: &dyn Backend, filter: &GameFilter) -> Vec<GameRow> {
+    let mut rows = b.list_games(filter);
+    hide_unconnected(b, &mut rows);
+    rows
+}
+
+pub fn visible_recent(b: &dyn Backend, limit: usize) -> Vec<GameRow> {
+    // Ask for extra so filtering still leaves `limit` rows.
+    let mut rows = b.recent(limit.saturating_mul(4).max(limit));
+    hide_unconnected(b, &mut rows);
+    rows.truncate(limit);
+    rows
+}
+
 trait SafeArea: Sized {
-    fn when_safe(self, safe: f32, vw: f32, h: f32) -> Self;
+    fn when_safe(self, x: f32, top: f32) -> Self;
 }
 impl SafeArea for gpui::Div {
-    fn when_safe(self, safe: f32, vw: f32, h: f32) -> Self {
-        if safe > 0.0 { self.px(px(vw * safe)).py(px(h * safe)) } else { self }
+    fn when_safe(self, x: f32, top: f32) -> Self {
+        if x > 0.0 { self.px(px(x)).pt(px(top)) } else { self }
     }
 }
 
@@ -1843,7 +1961,9 @@ impl AppRoot {
 
     fn render_topbar(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let safe_x = _window.viewport_size().width * cx.global::<Prefs>().d.safe_frac();
+        let safe = cx.global::<Prefs>().d.safe_frac();
+        let safe_x = _window.viewport_size().width * safe;
+        let safe_y = _window.viewport_size().height * safe;
         let motion = cx.global::<Prefs>().d.motion;
         let phase = if motion { (self.started.elapsed().as_millis() / 110) as usize } else { 0 };
         let activity: Option<String> = if let Some(id) = &self.unlocking {
@@ -1876,7 +1996,8 @@ impl AppRoot {
             .id("topbar")
             .relative()
             .w_full()
-            .h(t.target(44.0))
+            .h(t.target(44.0) + safe_y)
+            .pt(safe_y)
             .flex_none()
             .flex()
             .items_center()
@@ -1947,12 +2068,16 @@ impl AppRoot {
             // palette grows out of this spot (see `render_palette`).
             .child(
                 div().absolute().top_0().left_0().w_full().h_full().flex().items_center().justify_center().child(
-                    button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
-                        .w(crate::palette::search_button_w(&t))
-                        .justify_center()
-                        .font_family(FONT_MONO)
-                        .text_size(t.s(11.5))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
+                    // Occlude: this sits over the title bar's drag region, which on Windows would
+                    // otherwise take the click as a caption press.
+                    div().occlude().child(
+                        button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
+                            .w(crate::palette::search_button_w(&t))
+                            .justify_center()
+                            .font_family(FONT_MONO)
+                            .text_size(t.s(11.5))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
+                    ),
                 ),
             )
             .into_any_element()
@@ -2004,7 +2129,7 @@ impl AppRoot {
             }
             "game" => self.open_game(&GameId::new("kestrel"), cx),
             "profile" => self.go(Route::Profile, cx),
-            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-emulators" | "settings-cache" | "settings-diagnostics" => {
+            "settings" | "settings-updates" | "settings-profiles" | "settings-general" | "settings-display" | "settings-theme" | "settings-controller" | "settings-stores" | "settings-power" | "settings-library" | "settings-layout" | "settings-emulators" | "settings-cache" | "settings-diagnostics" => {
                 self.settings.section = match page {
                     "settings-display" => Section::Display,
                     "settings-profiles" => Section::Profiles,
@@ -2013,6 +2138,7 @@ impl AppRoot {
                     "settings-stores" => Section::Stores,
                     "settings-power" => Section::Power,
                     "settings-library" => Section::Library,
+                    "settings-layout" => Section::Layout,
                     "settings-emulators" => Section::Emulators,
                     "settings-updates" => Section::Updates,
                     "settings-cache" => Section::Cache,

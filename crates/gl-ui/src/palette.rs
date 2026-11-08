@@ -466,7 +466,7 @@ impl AppRoot {
             }
             return;
         }
-        let rows = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() });
+        let rows = self.games(&GameFilter { include_hidden: true, ..Default::default() });
         let (games, info) = build_games(&rows, exclude);
         self.pal_index = Some((stamp, PaletteIndex { registry, games, info }));
     }
@@ -592,7 +592,7 @@ impl AppRoot {
         match h.kind {
             HitKind::Game(id) => {
                 if alt && h.installed {
-                    if let Some(row) = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| r.id == id) {
+                    if let Some(row) = self.games(&GameFilter { include_hidden: true, ..Default::default() }).into_iter().find(|r| r.id == id) {
                         self.select_game(&row);
                     }
                     self.play(&id, window, cx);

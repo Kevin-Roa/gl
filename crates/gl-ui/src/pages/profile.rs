@@ -114,13 +114,31 @@ pub fn fmt_month_year(ts: i64) -> String {
     format!("{} {y}", N[(m - 1) as usize])
 }
 
+/// Everything the profile page reads from the backend, cached between frames.
+pub struct ProfileData {
+    key: Option<gl_core::ProfileId>,
+    s: ProfileStats,
+    fun: FunStats,
+    recent: Vec<GameRow>,
+}
+
 impl AppRoot {
     pub fn render_profile(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let s = self.backend.stats();
-        let rows = self.backend.list_games(&GameFilter { include_hidden: true, ..Default::default() });
-        let fun = compute_fun(&rows, &s);
-        let recent = self.backend.recent(5);
+        // Stats come from several database queries and the page repaints every frame, so load
+        // them once per visit. `go` clears the cache when the page is entered.
+        let key = self.profile.as_ref().map(|p| p.id.clone());
+        let data = match &self.profile_data {
+            Some(d) if d.key == key => d.clone(),
+            _ => {
+                let s = self.backend.stats();
+                let rows = self.games(&GameFilter { include_hidden: true, ..Default::default() });
+                let d = std::rc::Rc::new(ProfileData { key, fun: compute_fun(&rows, &s), recent: self.recent_rows(5), s });
+                self.profile_data = Some(d.clone());
+                d
+            }
+        };
+        let (s, fun, recent) = (&data.s, &data.fun, &data.recent);
         let now = now_unix();
         let hue = self.profile.as_ref().map(|p| p.hue).unwrap_or(190.0);
         let avatar = gl_art::Palette::for_theme(hue, 0.55, t.light).0[2];
@@ -143,7 +161,7 @@ impl AppRoot {
                 .flex_col()
                 .gap(t.s(4.0))
                 .child(div().font_family(FONT_MONO).text_size(t.s(10.0)).text_color(t.faint).child(SharedString::from(k.to_uppercase())))
-                .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt(&format!("profile.stat.{k}"), &v)))
+                .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt_at(crate::decrypt::Level::Detail, &format!("profile.stat.{k}"), &v)))
                 .into_any_element()
         };
         let bar = |label: String, value: String, frac: f32, click: Option<gl_core::GameId>, i: usize, cx: &mut Context<Self>| -> AnyElement {

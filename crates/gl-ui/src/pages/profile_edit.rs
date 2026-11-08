@@ -5,13 +5,13 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
-    Styled, Window, div,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_base::Button;
 
 use crate::{
     app::AppRoot,
-    components::{BtnKind, InputOutcome, InputState, button, eyebrow, input_box},
+    components::{BtnKind, InputOutcome, InputState, button, eyebrow, input_box, key_box},
     focus::{NodeKind, tracker},
     onboarding::{HUES, HUE_NAMES, nearest_swatch, validate_name, validate_pin},
     style::{FONT_MONO, Theme, rgb_hsla},
@@ -27,23 +27,27 @@ pub struct ProfileEdit {
     pub seeded: Option<String>,
     pub msg: Option<(String, bool)>,
     pub recovery: Option<String>,
+    /// Read-only field showing `recovery`, so it can be selected and copied.
+    pub key_view: InputState,
 }
 
 impl ProfileEdit {
     pub fn new(cx: &mut Context<AppRoot>) -> Self {
-        let masked = |cx: &mut Context<AppRoot>| {
+        let masked = |cx: &mut Context<AppRoot>, max: usize| {
             let mut i = InputState::new(cx.focus_handle());
             i.set_masked(true);
+            i.set_digits(max);
             i
         };
         Self {
             name: InputState::new(cx.focus_handle()),
-            cur_pin: masked(cx),
-            new_pin: masked(cx),
-            confirm: masked(cx),
+            cur_pin: masked(cx, crate::onboarding::PIN_UNLOCK_MAX),
+            new_pin: masked(cx, crate::onboarding::PIN_MAX),
+            confirm: masked(cx, crate::onboarding::PIN_MAX),
             seeded: None,
             msg: None,
             recovery: None,
+            key_view: InputState::new_readonly(cx.focus_handle()),
         }
     }
 
@@ -53,6 +57,39 @@ impl ProfileEdit {
 }
 
 impl AppRoot {
+    /// A recovery key the user can click to copy or select with the mouse and copy by hand.
+    /// `view` must already hold `key`.
+    pub(crate) fn recovery_key_box(&self, id: &'static str, view: &InputState, window: &Window, cx: &mut Context<Self>, t: &Theme, copy: fn(&mut AppRoot, &mut Context<AppRoot>)) -> AnyElement {
+        key_box(id, view, view.focus.is_focused(window), t)
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                let outcome = match id {
+                    "ob-key" => this.onboard.as_mut().map(|o| AppRoot::input_key(ev, &mut o.key_view, cx)),
+                    _ => Some(AppRoot::input_key(ev, &mut this.pedit.key_view, cx)),
+                };
+                if outcome.is_some_and(|o| o != InputOutcome::Ignored) {
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // A plain click copies the whole key; dragging a selection leaves copying to Ctrl+C.
+                let selecting = match id {
+                    "ob-key" => this.onboard.as_ref().is_some_and(|o| o.key_view.has_selection()),
+                    _ => this.pedit.key_view.has_selection(),
+                };
+                if !selecting {
+                    copy(this, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn pe_copy_key(&mut self, cx: &mut Context<Self>) {
+        if let Some(k) = self.pedit.recovery.clone() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(k));
+            self.toast("Recovery key copied", cx);
+        }
+    }
+
     fn pe_refresh(&mut self) {
         self.profiles = self.backend.list_profiles();
         if let Some(p) = self.backend.active_profile() {
@@ -196,7 +233,7 @@ impl AppRoot {
 
         let name = self.pe_field(0, "pe-name", "Name", "Profile name", &t, window, cx);
         let cur = self.pe_field(1, "pe-cur", "Current PIN", "Only if one is set", &t, window, cx);
-        let new = self.pe_field(2, "pe-new", "New PIN", "4 to 12 digits", &t, window, cx);
+        let new = self.pe_field(2, "pe-new", "New PIN", "4 to 6 digits", &t, window, cx);
         let conf = self.pe_field(3, "pe-conf", "Confirm new PIN", "Enter it again", &t, window, cx);
 
         let mut pin_btns = div().flex().gap(t.s(8.0)).child(
@@ -242,6 +279,10 @@ impl AppRoot {
         }
         col = col.child(new).child(conf).child(pin_btns);
         if let Some(k) = self.pedit.recovery.clone() {
+            if self.pedit.key_view.text() != k {
+                self.pedit.key_view.set(&k);
+            }
+            let key_el = self.recovery_key_box("pe-key", &self.pedit.key_view, window, cx, &t, AppRoot::pe_copy_key);
             col = col.child(
                 div()
                     .p(t.s(10.0))
@@ -251,7 +292,8 @@ impl AppRoot {
                     .flex_col()
                     .gap(t.s(4.0))
                     .child(eyebrow("New recovery key (shown once)", &t))
-                    .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).child(SharedString::from(k)))
+                    .child(key_el)
+                    .child(div().text_size(t.s(11.5)).text_color(t.faint).child("Click the key to copy it, or select it to copy part."))
                     .child(button("pe-key-ok", "I saved it", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.pedit.recovery = None;
                         cx.notify();

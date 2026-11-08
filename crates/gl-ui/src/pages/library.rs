@@ -11,6 +11,8 @@ use gpui::{
 
 use gl_input::controller::UiAction;
 
+use crate::{decrypt::Level, layout};
+
 use crate::{
     app::{AppRoot, Nav, ViewMode},
     focus::{NodeKind, lib_key, tracker},
@@ -224,7 +226,9 @@ impl AppRoot {
             &t,
             cx,
         );
-        let sidebar = self.render_lib_sidebar(&t, window, cx);
+        let right = self.prefs(cx).string(layout::KEY_SIDEBAR_SIDE) == "right";
+        let sidebar = self.render_lib_sidebar(&t, window, right, cx);
+        let (sidebar_l, sidebar_r) = if right { (None, Some(sidebar)) } else { (Some(sidebar), None) };
         let editor = self.render_rule_editor(&t, window, cx);
         let menu = self.render_game_menu(&t, window, cx);
         let page = div()
@@ -233,7 +237,7 @@ impl AppRoot {
             .flex()
             .flex()
             // The sidebar runs the full page height; the header and results sit beside it.
-            .child(sidebar)
+            .children(sidebar_l)
             .child(
                 div()
                     .flex_1()
@@ -245,6 +249,7 @@ impl AppRoot {
                     .child(filters)
                     .child(div().flex_1().min_h_0().w_full().pt(t.s(10.0)).child(body)),
             )
+            .children(sidebar_r)
             .children(editor)
             .children(menu)
             .into_any_element();
@@ -497,16 +502,20 @@ impl AppRoot {
                     .gap(t.s(10.0))
                     .child(eyebrow(&row.genres.join(" / "), &t))
                     .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("library.title", &row.title)))
-                    .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(detail.chapter.clone().unwrap_or_default())))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, "library.chapter", &detail.chapter.clone().unwrap_or_default())))
                     .child(div().flex().gap(t.s(6.0)).children(self.provider_tags(&row, &t)))
                     .child(div().flex().gap(t.s(10.0)).child(primary).child(button("dp-open", "Open page", BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx)))).child(button("dp-settings", "Settings", BtnKind::Subtle, &t).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_game_modal(&id3, crate::pages::GmTab::Launch, window, cx)))))
-                    .child(div().text_color(t.dim).line_height(t.s(20.0)).child(SharedString::from(detail.game.summary.clone().unwrap_or_default())))
-                    .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(format!(
-                        "{}  /  last played {}  /  rating {}",
-                        fmt_hours(row.playtime_secs),
-                        fmt_ago(row.last_played, now_unix()),
-                        row.rating.map(|r| format!("{r:.0}")).unwrap_or("-".into())
-                    )))),
+                    .child(div().text_color(t.dim).line_height(t.s(20.0)).child(crate::decrypt::decrypt_at(Level::Description, "library.summary", &detail.game.summary.clone().unwrap_or_default())))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(crate::decrypt::decrypt_at(
+                        Level::Detail,
+                        "library.facts",
+                        &format!(
+                            "{}  /  last played {}  /  rating {}",
+                            fmt_hours(row.playtime_secs),
+                            fmt_ago(row.last_played, now_unix()),
+                            row.rating.map(|r| format!("{r:.0}")).unwrap_or("-".into())
+                        ),
+                    ))),
             );
         div().relative().size_full().child(panel).child(bar).into_any_element()
     }

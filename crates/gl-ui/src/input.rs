@@ -17,7 +17,7 @@ use gpui::{
 use crate::{
     edit::Editor,
     focus::{NodeKind, tracker},
-    style::{FONT_UI, Theme},
+    style::{FONT_MONO, FONT_UI, Theme},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,6 +43,17 @@ struct Shared {
     drag: bool,
     /// Text changed through the platform handler (typing, IME); owners poll [`InputState::take_external`].
     external: bool,
+    /// Selectable but not editable (e.g. a recovery key).
+    readonly: bool,
+    /// Digits only, at most this many (PIN fields). Typing, IME and paste are all filtered.
+    digits: Option<usize>,
+}
+
+/// What survives of `text` when inserted into `ed`: digits only, within `max` characters after
+/// the current selection is replaced.
+fn digits_only(ed: &Editor, text: &str, max: usize) -> String {
+    let room = max.saturating_sub(ed.len_graphemes().saturating_sub(ed.copy_text().map_or(0, |s| s.chars().count())));
+    text.chars().filter(char::is_ascii_digit).take(room).collect()
 }
 
 impl Shared {
@@ -65,7 +76,7 @@ pub struct InputState {
 
 impl InputState {
     pub fn new(focus: FocusHandle) -> Self {
-        Self { focus, shared: Rc::new(RefCell::new(Shared { ed: Editor::new(), layout: None, scroll: 0.0, drag: false, external: false })) }
+        Self { focus, shared: Rc::new(RefCell::new(Shared { ed: Editor::new(), layout: None, scroll: 0.0, drag: false, external: false, readonly: false, digits: None })) }
     }
 
     pub fn text(&self) -> String {
@@ -81,12 +92,32 @@ impl InputState {
         self.shared.borrow().ed.len_graphemes()
     }
 
+    /// A field whose text can be selected and copied but not changed.
+    pub fn new_readonly(focus: FocusHandle) -> Self {
+        let st = Self::new(focus);
+        st.shared.borrow_mut().readonly = true;
+        st
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.shared.borrow().ed.has_selection()
+    }
+
+    pub fn select_all(&mut self) {
+        self.shared.borrow_mut().ed.select_all();
+    }
+
     pub fn set(&mut self, s: &str) {
         self.shared.borrow_mut().ed.set(s);
     }
 
     pub fn clear(&mut self) {
         self.set("");
+    }
+
+    /// Accept only digits, up to `max` of them.
+    pub fn set_digits(&mut self, max: usize) {
+        self.shared.borrow_mut().digits = Some(max);
     }
 
     pub fn set_masked(&mut self, m: bool) {
@@ -116,8 +147,13 @@ impl InputState {
         let cmd = m.control || m.platform;
         let shift = m.shift;
         let mut sh = self.shared.borrow_mut();
+        let readonly = sh.readonly;
+        let digits = sh.digits;
         let ed = &mut sh.ed;
         let edit = |ok: bool| if ok { InputOutcome::Changed } else { InputOutcome::Moved };
+        if readonly {
+            return Self::handle_readonly_key(ed, ks.key.as_str(), cmd, shift, cx);
+        }
         match ks.key.as_str() {
             "enter" => return InputOutcome::Submit,
             "escape" => return InputOutcome::Cancel,
@@ -148,7 +184,7 @@ impl InputState {
                 ed.end(shift);
                 return InputOutcome::Moved;
             }
-            "insert" if shift && !cmd => return Self::paste(ed, cx),
+            "insert" if shift && !cmd => return Self::paste(ed, digits, cx),
             "insert" if cmd => {
                 if let Some(t) = ed.copy_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(t));
@@ -178,7 +214,7 @@ impl InputState {
                 }
                 None => InputOutcome::Moved,
             },
-            "v" => Self::paste(ed, cx),
+            "v" => Self::paste(ed, digits, cx),
             "z" if shift => edit(ed.redo()),
             "z" => edit(ed.undo()),
             "y" => edit(ed.redo()),
@@ -186,9 +222,34 @@ impl InputState {
         }
     }
 
-    fn paste(ed: &mut Editor, cx: &mut App) -> InputOutcome {
+    /// Movement, select-all and copy only.
+    fn handle_readonly_key(ed: &mut Editor, key: &str, cmd: bool, shift: bool, cx: &mut App) -> InputOutcome {
+        match key {
+            "left" => ed.left(shift),
+            "right" => ed.right(shift),
+            "home" => ed.home(shift),
+            "end" => ed.end(shift),
+            "a" if cmd => ed.select_all(),
+            "c" | "insert" if cmd => {
+                if let Some(t) = ed.copy_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                }
+            }
+            _ => return InputOutcome::Ignored,
+        }
+        InputOutcome::Moved
+    }
+
+    fn paste(ed: &mut Editor, digits: Option<usize>, cx: &mut App) -> InputOutcome {
         match cx.read_from_clipboard().and_then(|i| i.text()) {
             Some(t) if !t.is_empty() => {
+                let t = match digits {
+                    Some(max) => digits_only(ed, &t, max),
+                    None => t,
+                };
+                if t.is_empty() {
+                    return InputOutcome::Moved;
+                }
                 ed.insert(&t);
                 InputOutcome::Changed
             }
@@ -223,6 +284,20 @@ impl InputHandler for FieldHandler {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, _: &mut App) {
         let mut sh = self.shared.borrow_mut();
+        if sh.readonly {
+            return;
+        }
+        let clean;
+        let text = match sh.digits {
+            Some(max) => {
+                clean = digits_only(&sh.ed, text, max);
+                if clean.is_empty() && !text.is_empty() {
+                    return;
+                }
+                clean.as_str()
+            }
+            None => text,
+        };
         sh.ed.ime_replace(range, text, false, None);
         sh.external = true;
         window.refresh();
@@ -230,6 +305,20 @@ impl InputHandler for FieldHandler {
 
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, sel: Option<Range<usize>>, window: &mut Window, _: &mut App) {
         let mut sh = self.shared.borrow_mut();
+        if sh.readonly {
+            return;
+        }
+        let clean;
+        let (text, sel) = match sh.digits {
+            Some(max) => {
+                clean = digits_only(&sh.ed, text, max);
+                if clean.is_empty() && !text.is_empty() {
+                    return;
+                }
+                (clean.as_str(), None)
+            }
+            None => (text, sel),
+        };
         sh.ed.ime_replace(range, text, true, sel);
         sh.external = true;
         window.refresh();
@@ -257,6 +346,16 @@ impl InputHandler for FieldHandler {
 
 /// Render a text field. Wire key events with `.on_key_down(...)` on the returned element.
 pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, focused: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    field_box(id, st, placeholder, focused, t, false)
+}
+
+/// A large monospace read-only field for secrets the user has to copy (recovery keys). Click
+/// handling is up to the caller; selecting with the mouse and Ctrl+C work like any field.
+pub fn key_box(id: impl Into<ElementId>, st: &InputState, focused: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    field_box(id, st, "", focused, t, true)
+}
+
+fn field_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, focused: bool, t: &Theme, key: bool) -> gpui::Stateful<gpui::Div> {
     let t = *t;
     let id: ElementId = id.into();
     let node = tracker(&id.to_string(), NodeKind::Input, None, Some(st.focus.clone()));
@@ -266,35 +365,36 @@ pub fn input_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, f
     let field = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds: Bounds<Pixels>, hitbox: Hitbox, window, cx| {
-            paint_field(&shared, &focus, &placeholder, &t, bounds, hitbox, window, cx);
+            paint_field(&shared, &focus, &placeholder, &t, key, bounds, hitbox, window, cx);
         },
     )
     .w_full()
-    .h(t.s(18.0));
+    .h(t.s(if key { 26.0 } else { 18.0 }));
     div()
         .id(id)
         .track_focus(&st.focus)
         .relative()
-        .h(t.target(32.0))
-        .px(t.s(10.0))
+        .h(t.target(if key { 48.0 } else { 32.0 }))
+        .px(t.s(if key { 14.0 } else { 10.0 }))
         .flex()
         .items_center()
         .border_1()
-        .border_color(if focused { t.accent } else { t.border_strong })
-        .bg(t.surface_hsla())
+        .border_color(if focused || key { t.accent } else { t.border_strong })
+        .bg(if key { t.surface2_hsla() } else { t.surface_hsla() })
         .overflow_hidden()
         .child(node)
         .child(field)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &SharedString, t: &Theme, bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
+fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &SharedString, t: &Theme, key: bool, bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
     // PIN bullets are small at body size, so masked fields draw them larger.
     let masked = shared.borrow().ed.masked();
-    let font_size = if masked { t.s(13.0 * 1.7) } else { t.s(13.0) };
-    let lh = t.s(18.0);
+    let font_size = if key { t.s(17.0) } else if masked { t.s(13.0 * 1.7) } else { t.s(13.0) };
+    let lh = t.s(if key { 26.0 } else { 18.0 });
     let focused = focus.is_focused(window);
-    let base = font(FONT_UI);
+    let base = font(if key { FONT_MONO } else { FONT_UI });
+    let text_color = if key { t.accent_hi } else { t.text };
     {
         let mut sh = shared.borrow_mut();
         let display = sh.ed.display();
@@ -302,18 +402,18 @@ fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &
         let mut runs = Vec::new();
         match sh.ed.marked().map(|r| sh.ed.display_index(r.start)..sh.ed.display_index(r.end)) {
             Some(m) if m.end <= display.len() && !m.is_empty() => {
-                let ul = Some(UnderlineStyle { thickness: px(1.0), color: Some(t.text), wavy: false });
+                let ul = Some(UnderlineStyle { thickness: px(1.0), color: Some(text_color), wavy: false });
                 if m.start > 0 {
-                    runs.push(mk_run(m.start, t.text, None));
+                    runs.push(mk_run(m.start, text_color, None));
                 }
-                runs.push(mk_run(m.end - m.start, t.text, ul));
+                runs.push(mk_run(m.end - m.start, text_color, ul));
                 if m.end < display.len() {
-                    runs.push(mk_run(display.len() - m.end, t.text, None));
+                    runs.push(mk_run(display.len() - m.end, text_color, None));
                 }
             }
             _ => {
                 if !display.is_empty() {
-                    runs.push(mk_run(display.len(), t.text, None));
+                    runs.push(mk_run(display.len(), text_color, None));
                 }
             }
         }
@@ -349,7 +449,7 @@ fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &
                 window.paint_quad(fill(Bounds::new(point(x0, origin.y), size(x1 - x0, lh)), c));
             }
             let _ = line.paint(origin, lh, TextAlign::Left, None, window, cx);
-            if focused && !sh.ed.has_selection() {
+            if focused && !sh.ed.has_selection() && !sh.readonly {
                 window.paint_quad(fill(Bounds::new(point(x_at(sh.ed.cursor()), origin.y + px(1.0)), size(t.s(1.5).max(px(1.0)), lh - px(2.0))), t.accent_hi));
             }
         });

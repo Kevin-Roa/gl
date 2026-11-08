@@ -171,6 +171,8 @@ impl AppRoot {
                 if has_pin {
                     self.picker.sel = idx;
                     self.picker.pin_for = Some(id);
+                    self.fx.borrow_mut().focused = None;
+                    window.focus(&self.picker.pin.focus, cx);
                 } else {
                     self.begin_unlock(&id, None, window, cx);
                 }

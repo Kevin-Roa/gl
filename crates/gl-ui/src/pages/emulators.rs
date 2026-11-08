@@ -452,7 +452,19 @@ impl AppRoot {
         div().w_full().child(el).into_any_element()
     }
 
-    fn emu_remove(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn ask_remove_emulator(&mut self, id: &str, cx: &mut Context<Self>) {
+        let cfg = self.backend.emu_config();
+        let name = cfg.emulator(id).map(|e| e.name.clone()).unwrap_or_else(|| id.to_string());
+        self.ask_confirm(
+            "Remove emulator?",
+            format!("\u{201C}{name}\u{201D} will be removed from gl. Its ROM folders and games stay on disk; the games leave your library until you set an emulator up again."),
+            "Remove",
+            crate::pages::ConfirmAction::Emulator(id.to_string()),
+            cx,
+        );
+    }
+
+    pub(crate) fn emu_remove(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut cfg = self.backend.emu_config();
         cfg.emulators.retain(|e| e.id != id);
         if self.settings.emu.sel_emu.as_deref() == Some(id) {
@@ -813,7 +825,7 @@ impl AppRoot {
                         this.emu_begin(d, Some(&e), window, cx);
                     }
                 })))
-                .child(button(SharedString::from(format!("emu-rm-{eid2}")), "Remove", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.emu_remove(&eid2, cx)))),
+                .child(button(SharedString::from(format!("emu-rm-{eid2}")), "Remove", BtnKind::Danger, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.ask_remove_emulator(&eid2, cx)))),
         )
         .into_any_element()
     }

@@ -8,6 +8,8 @@ use gpui::{
 
 use gl_input::controller::UiAction;
 
+use crate::decrypt::Level;
+
 use crate::{
     app::{AppRoot, Nav, Route, home_recent_height},
     backend::{GameRow, fmt_ago, fmt_hours, now_unix},
@@ -121,21 +123,21 @@ impl AppRoot {
                     .bg(t.art_scrim)
                     .child(eyebrow(if is_continue { "Continue playing" } else { "Selected" }, &t))
                     .child(div().text_size(t.s(48.0)).font_weight(FontWeight::BOLD).line_height(t.s(52.0)).child(crate::decrypt::decrypt("home.title", &row.title)))
-                    .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(chapter)))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, "home.chapter", &chapter)))
                     .children((!summary.is_empty()).then(|| {
-                        div().max_h(t.s(66.0)).overflow_hidden().text_color(t.dim).line_height(t.s(22.0)).child(SharedString::from(summary))
+                        div().max_h(t.s(66.0)).overflow_hidden().text_color(t.dim).line_height(t.s(22.0)).child(crate::decrypt::decrypt_at(Level::Description, "home.summary", &summary))
                     }))
                     .children((!facts.is_empty()).then(|| {
-                        div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.faint).child(SharedString::from(facts.join("  /  ")))
+                        div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.faint).child(crate::decrypt::decrypt_at(Level::Detail, "home.facts", &facts.join("  /  ")))
                     }))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(t.s(8.0))
-                            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.text).child(SharedString::from(fmt_hours(row.playtime_secs))))
+                            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.text).child(crate::decrypt::decrypt_at(Level::Detail, "home.playtime", &fmt_hours(row.playtime_secs))))
                             .child(div().text_color(t.faint).child("/"))
-                            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(SharedString::from(fmt_ago(row.last_played, now))))
+                            .child(div().font_family(FONT_MONO).text_size(t.s(12.0)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, "home.last", &fmt_ago(row.last_played, now))))
                             .children(self.provider_tags(&row, &t)),
                     )
                     .child(
