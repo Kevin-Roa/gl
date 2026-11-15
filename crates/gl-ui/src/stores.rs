@@ -26,6 +26,7 @@ pub static STORES: &[StoreInfo] = &[
     StoreInfo { id: "xbox", name: "Xbox", code: "XB", init: "X" },
     StoreInfo { id: "gog", name: "GOG", code: "GG", init: "G" },
     StoreInfo { id: "epic", name: "Epic Games", code: "EP", init: "E" },
+    StoreInfo { id: "humble", name: "Humble Bundle", code: "HB", init: "H" },
     StoreInfo { id: "ea", name: "EA app", code: "EA", init: "EA" },
     StoreInfo { id: "ubisoft", name: "Ubisoft Connect", code: "UB", init: "U" },
     StoreInfo { id: "battlenet", name: "Battle.net", code: "BN", init: "B" },
@@ -70,6 +71,47 @@ pub fn store_initial(id: &str) -> Cow<'static, str> {
     match store_info(id) {
         Some(s) => Cow::Borrowed(s.init),
         None => Cow::Owned(id.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())),
+    }
+}
+
+/// How the store badges on game covers look (`theme.badge_style`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeStyle {
+    /// Two-letter store code ("ST", "GG").
+    #[default]
+    Code,
+    /// One-letter store initial.
+    Initial,
+    /// A small unlabelled square per store.
+    Dot,
+    /// No store badges.
+    Hidden,
+}
+
+impl BadgeStyle {
+    pub const ALL: [BadgeStyle; 4] = [Self::Code, Self::Initial, Self::Dot, Self::Hidden];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Initial => "initial",
+            Self::Dot => "dot",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|b| b.id() == id).unwrap_or_default()
+    }
+
+    /// Text for the badge of store `provider`: `Some("")` is an unlabelled dot, `None` draws nothing.
+    pub fn label(self, provider: &str) -> Option<String> {
+        match self {
+            Self::Code => Some(store_code(provider).into_owned()),
+            Self::Initial => Some(store_initial(provider).into_owned()),
+            Self::Dot => Some(String::new()),
+            Self::Hidden => None,
+        }
     }
 }
 
@@ -135,7 +177,7 @@ mod tests {
 
     #[test]
     fn every_provider_id_has_an_entry() {
-        for id in ["steam", "epic", "gog", "itch", "xbox", "emu", "manual"] {
+        for id in ["steam", "epic", "gog", "itch", "xbox", "amazon", "ubisoft", "ea", "battlenet", "humble", "emu", "manual"] {
             assert!(store_info(id).is_some(), "{id}");
         }
         assert_eq!(store_code("steam"), "ST");
@@ -144,10 +186,27 @@ mod tests {
     }
 
     #[test]
+    fn badge_styles_label_stores_and_the_default_is_the_old_code() {
+        assert_eq!(BadgeStyle::default(), BadgeStyle::Code);
+        assert_eq!(BadgeStyle::Code.label("steam").as_deref(), Some("ST"));
+        assert_eq!(BadgeStyle::Initial.label("steam").as_deref(), Some("S"));
+        assert_eq!(BadgeStyle::Initial.label("humble").as_deref(), Some("H"));
+        assert_eq!(BadgeStyle::Dot.label("steam").as_deref(), Some(""), "a dot is an empty label");
+        assert_eq!(BadgeStyle::Hidden.label("steam"), None);
+        // Unknown stores still get something sensible, never "??" or a panic.
+        assert_eq!(BadgeStyle::Code.label("fanatical").as_deref(), Some("FA"));
+        assert_eq!(BadgeStyle::Initial.label("").as_deref(), Some("?"));
+        for b in BadgeStyle::ALL {
+            assert_eq!(BadgeStyle::from_id(b.id()), b);
+        }
+        assert_eq!(BadgeStyle::from_id("nope"), BadgeStyle::Code);
+    }
+
+    #[test]
     fn unknown_ids_fall_back_gracefully() {
-        assert_eq!(store_name("humble"), "Humble");
-        assert_eq!(store_code("humble"), "HU");
-        assert_eq!(store_initial("humble"), "H");
+        assert_eq!(store_name("fanatical"), "Fanatical");
+        assert_eq!(store_code("fanatical"), "FA");
+        assert_eq!(store_initial("fanatical"), "F");
         assert_eq!(store_name(""), "Other");
         assert_eq!(store_code(""), "??");
     }

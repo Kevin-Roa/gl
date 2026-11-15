@@ -9,6 +9,7 @@
 //! - Steam: Web API key + SteamID64 / vanity name / profile URL. [`steam_openid_login_url`] and
 //!   [`verify_steam_openid`] implement the OpenID alternative for a UI that can host a callback.
 //! - itch.io: API key (validated against `/profile`).
+//! - Humble Bundle: the `_simpleauth_sess` session cookie (validated against the order list).
 //! - GOG: OAuth authorization-code flow; open [`AccountLinker::auth_url`], then paste the redirect URL.
 //! - Epic: `legendary auth --code` with the authorization code from the login page.
 //! - Xbox: gamertag label only; Microsoft sign-in (XSTS) is not implemented.
@@ -83,7 +84,7 @@ fn urldecode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn query_string(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn query_string(pairs: &[(&str, &str)]) -> String {
     pairs.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&")
 }
 
@@ -153,7 +154,7 @@ impl Transport for UreqTransport {
 }
 
 /// Map a non-2xx response to a clear error.
-fn check(r: HttpResponse, what: &str) -> Result<String> {
+pub(crate) fn check(r: HttpResponse, what: &str) -> Result<String> {
     match r.status {
         200..=299 => Ok(r.body),
         401 | 403 => Err(Error::Auth(format!("{what} rejected the credentials"))),
@@ -209,11 +210,11 @@ pub trait AccountLinker: Send + Sync {
     fn list_owned(&self, acct: &mut LinkedAccount) -> Result<Vec<DiscoveredGame>>;
 }
 
-fn field<'a>(input: &'a BTreeMap<String, String>, k: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(input: &'a BTreeMap<String, String>, k: &str) -> Option<&'a str> {
     input.get(k).map(|s| s.trim()).filter(|s| !s.is_empty())
 }
 
-fn secret<'a>(a: &'a LinkedAccount, k: &str) -> Result<&'a str> {
+pub(crate) fn secret<'a>(a: &'a LinkedAccount, k: &str) -> Result<&'a str> {
     a.secrets.get(k).map(String::as_str).filter(|s| !s.is_empty()).ok_or_else(|| Error::Auth(format!("missing {k}; link the account again")))
 }
 
@@ -957,6 +958,7 @@ impl LinkerRegistry {
         Self::new(vec![
             Arc::new(SteamLinker::new(http.clone())),
             Arc::new(ItchLinker::new(http.clone())),
+            Arc::new(crate::humble::HumbleLinker::new(http.clone())),
             Arc::new(GogLinker::new(http)),
             Arc::new(EpicLinker::new(runner)),
             Arc::new(XboxLinker),

@@ -15,8 +15,22 @@ use crate::{
     style::{FONT_MONO, Theme, transparent},
 };
 
-/// Cards shown per shelf before the "more" button.
-const SHELF_CARDS: usize = 24;
+/// How many cards a shelf shows before "+N more": the `library.shelf_cards` setting, kept in a
+/// sensible range so a stored value can neither empty a shelf nor make it unbounded.
+fn shelf_card_limit(wanted: f64) -> usize {
+    wanted.round().clamp(6.0, 48.0) as usize
+}
+
+/// Cover width on a shelf for a `library.shelf_cover` id, from the library's cover width `cw`.
+/// Normal is the original 80%.
+fn shelf_cover_width(cw: f32, id: &str) -> f32 {
+    let k = match id {
+        "small" => 0.65,
+        "large" => 1.0,
+        _ => 0.8,
+    };
+    (cw * k).round()
+}
 
 pub struct Shelf {
     pub id: String,
@@ -124,16 +138,19 @@ impl AppRoot {
                 .child(button("shelf-manage-empty", "Choose shelves", BtnKind::Ghost, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_section(Section::Layout, cx))))
                 .into_any_element();
         }
-        let cw = (cw * 0.8).round();
+        let (limit, show_counts, cw) = {
+            let p = self.prefs(cx);
+            (shelf_card_limit(p.num("library.shelf_cards")), p.bool("library.shelf_counts"), shelf_cover_width(cw, &p.string("library.shelf_cover")))
+        };
         let mut col = div().w_full().flex().flex_col().gap(t.s(18.0)).px(t.pad(24.0)).pb(t.s(24.0));
         col = col.child(div().flex().justify_end().child(button("shelf-manage", "Choose shelves", BtnKind::Subtle, &t).h(t.target(26.0)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_section(Section::Layout, cx)))));
         for (si, sh) in shelves.into_iter().enumerate() {
             let total = sh.rows.len();
             let scope = sh.scope.clone();
-            let cards: Vec<AnyElement> = sh.rows.iter().take(SHELF_CARDS).map(|r| self.shelf_card(si, r, cw, &t, window, cx)).collect();
-            let more = (total > SHELF_CARDS).then(|| {
+            let cards: Vec<AnyElement> = sh.rows.iter().take(limit).map(|r| self.shelf_card(si, r, cw, &t, window, cx)).collect();
+            let more = (total > limit).then(|| {
                 let sc = scope.clone();
-                button(SharedString::from(format!("shelf-more-{si}")), format!("+{} more", total - SHELF_CARDS), BtnKind::Ghost, &t)
+                button(SharedString::from(format!("shelf-more-{si}")), format!("+{} more", total - limit), BtnKind::Ghost, &t)
                     .flex_none()
                     .self_center()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_scope(sc.clone(), cx)))
@@ -158,7 +175,7 @@ impl AppRoot {
                             .items_center()
                             .gap(t.s(10.0))
                             .child(div().text_size(t.s(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(sh.title)))
-                            .child(div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child(SharedString::from(total.to_string())))
+                            .children(show_counts.then(|| div().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child(SharedString::from(total.to_string()))))
                             .child(hide_btn),
                     )
                     .child(
@@ -179,5 +196,43 @@ impl AppRoot {
             .child(div().id("shelf-scroll").size_full().overflow_y_scroll().track_scroll(&self.org.shelf_scroll).pt(t.s(8.0)).child(col))
             .child(scrollbar("sb-shelf", &self.org.shelf_scroll, &t))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{Dv, Kind, find_def};
+
+    #[test]
+    fn card_limit_defaults_to_the_original_24_and_clamps_stored_values() {
+        let def = find_def("library.shelf_cards").expect("library.shelf_cards exists");
+        assert_eq!(def.default, Dv::N(24.0));
+        assert!(matches!(def.kind, Kind::Range { min, max, .. } if min == 6.0 && max == 48.0));
+        assert_eq!(shelf_card_limit(24.0), 24);
+        assert_eq!(shelf_card_limit(0.0), 6, "a shelf can never be emptied");
+        assert_eq!(shelf_card_limit(1000.0), 48, "nor unbounded");
+        assert_eq!(shelf_card_limit(11.6), 12);
+    }
+
+    #[test]
+    fn shelf_covers_step_up_and_normal_is_the_original_80_percent() {
+        let Some(Kind::Choice(opts)) = find_def("library.shelf_cover").map(|d| d.kind) else {
+            panic!("library.shelf_cover must be a Choice");
+        };
+        assert_eq!(opts.iter().map(|(v, _)| *v).collect::<Vec<_>>(), ["small", "normal", "large"]);
+        assert_eq!(find_def("library.shelf_cover").map(|d| d.default), Some(Dv::S("normal")));
+        for cw in [140.0f32, 180.0, 221.0] {
+            let (s, n, l) = (shelf_cover_width(cw, "small"), shelf_cover_width(cw, "normal"), shelf_cover_width(cw, "large"));
+            assert!(s < n && n < l, "cw {cw}: {s} {n} {l}");
+            assert_eq!(n, (cw * 0.8).round(), "normal must match the old calculation");
+            assert_eq!(l, cw.round(), "large is the library's own cover width");
+            assert_eq!(shelf_cover_width(cw, "nope"), n);
+        }
+    }
+
+    #[test]
+    fn shelf_counts_default_on() {
+        assert_eq!(find_def("library.shelf_counts").map(|d| d.default), Some(Dv::B(true)));
     }
 }

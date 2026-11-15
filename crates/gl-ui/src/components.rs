@@ -33,6 +33,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Bt
     let b = Button::new(id)
         .h(t.target(32.0))
         .px(t.s(14.0))
+        .rounded(t.corner())
         .border_1()
         .border_color(transparent())
         .cursor_pointer()
@@ -47,21 +48,21 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Bt
             .border_color(t.accent_hi)
             .shadow(t.glow(1.0))
             .hover(move |s| s.bg(t.accent_hi))
-            .focus_visible(move |s| s.border_color(t.text)),
+            .focus_visible(move |s| s.border_color(t.ring(t.text))),
         BtnKind::Ghost => b
             .border_color(t.border_strong)
             .text_color(t.text)
             .hover(move |s| s.bg(t.surface2_hsla()))
-            .focus_visible(move |s| s.border_color(t.accent_hi)),
+            .focus_visible(move |s| s.border_color(t.ring(t.accent_hi))),
         BtnKind::Subtle => b
             .text_color(t.dim)
             .hover(move |s| s.bg(t.surface2_hsla()).text_color(t.text))
-            .focus_visible(move |s| s.border_color(t.accent_hi)),
+            .focus_visible(move |s| s.border_color(t.ring(t.accent_hi))),
         BtnKind::Danger => b
             .border_color(t.danger)
             .text_color(t.danger)
             .hover(move |s| s.bg(t.surface2_hsla()))
-            .focus_visible(move |s| s.border_color(t.text)),
+            .focus_visible(move |s| s.border_color(t.ring(t.text))),
     }
 }
 
@@ -74,17 +75,18 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, t: &Theme) -> Button {
         .px(t.s(12.0))
         .gap(t.s(10.0))
         .justify_start()
+        .rounded(t.corner())
         .border_1()
         .border_color(transparent())
         .relative()
-        .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(if selected { t.accent } else { transparent() }))
-        .bg(if selected { t.tinted(0.14) } else { transparent() })
+        .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(if selected { t.sel_rail() } else { transparent() }))
+        .bg(if selected { t.sel_bg(0.14) } else { transparent() })
         .cursor_pointer()
         .font_family(FONT_UI)
         .text_size(t.s(13.0))
         .text_color(t.text)
         .hover(move |s| s.bg(t.tinted(0.08)))
-        .focus_visible(move |s| s.border_color(t.accent_hi))
+        .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
 }
 
 /// Small tag / filter chip.
@@ -95,6 +97,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
     let b = Button::new(id)
         .h(t.target(22.0))
         .px(t.s(8.0))
+        .rounded(t.corner())
         .border_1()
         .cursor_pointer()
         .font_family(FONT_MONO)
@@ -106,7 +109,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
     } else {
         b.border_color(t.border).text_color(t.dim).hover(move |s| s.border_color(t.border_strong).text_color(t.text))
     }
-    .focus_visible(move |s| s.border_color(t.accent_hi))
+    .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
 }
 
 /// Static (non-interactive) tag.
@@ -116,6 +119,7 @@ pub fn tag(label: impl Into<SharedString>, t: &Theme) -> AnyElement {
         .px(t.s(7.0))
         .flex()
         .items_center()
+        .rounded(t.corner())
         .border_1()
         .border_color(t.border)
         .font_family(FONT_MONO)
@@ -148,7 +152,7 @@ pub fn toggle(
         .cursor_pointer()
         .flex()
         .items_center()
-        .focus_visible(move |s| s.border_color(t.accent_hi))
+        .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
         .on_change(on_change)
         .child(tracker(&key, NodeKind::Click, None, None))
         .child(
@@ -168,6 +172,8 @@ where
     let tt = *t;
     div()
         .flex()
+        // Long option lists (color schemes) wrap instead of running off the row.
+        .flex_wrap()
         .border_1()
         .border_color(t.border_strong)
         .children(options.iter().enumerate().map(|(i, label)| {
@@ -184,7 +190,7 @@ where
                 .bg(if sel { tt.accent } else { transparent() })
                 .text_color(if sel { tt.on_accent } else { tt.dim })
                 .hover(move |s| if sel { s } else { s.bg(tt.surface2_hsla()).text_color(tt.text) })
-                .focus_visible(move |s| s.border_color(tt.text))
+                .focus_visible(move |s| s.border_color(tt.ring(tt.text)))
                 .selected(sel)
                 .on_click(move |_, w, cx| cb(i, w, cx))
                 .child(SharedString::from(label.to_string()))

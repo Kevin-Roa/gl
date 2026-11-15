@@ -129,6 +129,42 @@ pub const TEST_EXIT_HOLD: Duration = Duration::from_millis(1000);
 /// Length of the rumble test pulse.
 pub const RUMBLE_PULSE: Duration = Duration::from_millis(450);
 
+/// How the hint bar at the bottom of each page looks (`theme.hint_style`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HintStyle {
+    /// Boxed key with its label (the original look).
+    #[default]
+    Chips,
+    /// The key as plain text, no box.
+    Plain,
+    /// Boxed keys only, without labels.
+    Keys,
+    /// No hint bar; the page gets the footer row back.
+    Hidden,
+}
+
+impl HintStyle {
+    pub const ALL: [HintStyle; 4] = [Self::Chips, Self::Plain, Self::Keys, Self::Hidden];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chips => "chips",
+            Self::Plain => "plain",
+            Self::Keys => "keys",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|h| h.id() == id).unwrap_or_default()
+    }
+
+    /// Height of the footer row for this style at UI `scale` (nothing when the bar is hidden).
+    pub fn footer_height(self, scale: f32) -> f32 {
+        if self == Self::Hidden { 0.0 } else { crate::app::footer_height(scale) }
+    }
+}
+
 /// Hold B (East) or Start+Select to leave the controller test.
 pub fn exit_combo_held(pressed: &HashSet<Button>) -> bool {
     pressed.contains(&Button::East) || (pressed.contains(&Button::Start) && pressed.contains(&Button::Select))
@@ -397,8 +433,10 @@ impl AppRoot {
     // ------------------------------------------------------------------------------------
 
     /// `[key] label` chips. Shows controller glyphs once a pad is in use, else keyboard keys.
+    /// The look follows `theme.hint_style` (the page layout drops the footer row when hidden).
     pub fn hint_bar(&self, items: &[(UiAction, &str)], t: &Theme, cx: &App) -> AnyElement {
         let t = *t;
+        let style = cx.global::<crate::style::Prefs>().d.hint_style;
         let use_pad = self.pad.used || self.pad.connected();
         let g = self.glyphs(cx);
         div()
@@ -413,24 +451,15 @@ impl AppRoot {
                 } else {
                     keyboard_hint(*action).to_string()
                 };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.s(6.0))
-                    .child(
-                        div()
-                            .h(t.s(18.0))
-                            .px(t.s(6.0))
-                            .flex()
-                            .items_center()
-                            .border_1()
-                            .border_color(t.border_strong)
-                            .font_family(FONT_MONO)
-                            .text_size(t.s(10.5))
-                            .text_color(t.text)
-                            .child(SharedString::from(key)),
-                    )
-                    .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(label.to_string())))
+                let key_el = div().h(t.s(18.0)).flex().items_center().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.text);
+                // Plain text drops the box around the key; the other styles keep it.
+                let key_el = if style == HintStyle::Plain { key_el } else { key_el.px(t.s(6.0)).border_1().border_color(t.border_strong) };
+                let row = div().flex().items_center().gap(t.s(6.0)).child(key_el.child(SharedString::from(key)));
+                if style == HintStyle::Keys {
+                    row
+                } else {
+                    row.child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(label.to_string())))
+                }
             }))
             .into_any_element()
     }

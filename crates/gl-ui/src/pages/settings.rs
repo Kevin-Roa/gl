@@ -34,6 +34,42 @@ pub fn encryption_status(v: Option<&Value>) -> (&'static str, bool) {
 /// Width of the live preview pane and its padding on every side, in logical px.
 const PREVIEW_W: f32 = 400.0;
 const PREVIEW_PAD: f32 = 16.0;
+/// Width of the section list at the left of the settings page.
+const NAV_W: f32 = 230.0;
+/// Narrowest window that has room for the live preview beside the settings.
+const PREVIEW_MIN_VW: f32 = 1040.0;
+/// Widest the settings rows grow in the comfortable content width (design px).
+const COMFORTABLE_W: f32 = 880.0;
+
+/// How the settings page itself is laid out (`settings.nav_width`, `settings.preview`,
+/// `settings.content_width`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SettingsLayout {
+    /// Section list width relative to the original.
+    nav_k: f32,
+    preview: bool,
+    /// Cap on the width of the settings rows, or none to fill the pane.
+    content_max: Option<f32>,
+}
+
+impl SettingsLayout {
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        Self {
+            nav_k: match p.string("settings.nav_width").as_str() {
+                "narrow" => 0.82,
+                "wide" => 1.2,
+                _ => 1.0,
+            },
+            preview: p.bool("settings.preview"),
+            content_max: (p.string("settings.content_width") == "comfortable").then_some(COMFORTABLE_W),
+        }
+    }
+
+    /// The live preview shows when it is on and the window is wide enough to fit it.
+    fn preview_shown(self, viewport_w: f32) -> bool {
+        self.preview && viewport_w >= PREVIEW_MIN_VW
+    }
+}
 
 /// What a section previews when no setting is hovered; `None` when nothing in it has an effect
 /// the preview could show.
@@ -357,6 +393,7 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *t;
+        let layout = SettingsLayout::from_prefs(self.prefs(cx));
         let vw = f32::from(window.viewport_size().width);
         let section = self.settings.section;
         add_scroller(&self.settings.scroll);
@@ -364,7 +401,7 @@ impl AppRoot {
         let focused = self.settings.search.focus.is_focused(window);
 
         let nav = div()
-            .w(t.s(230.0))
+            .w(t.s(NAV_W * layout.nav_k))
             .h_full()
             .flex_none()
             .flex()
@@ -537,13 +574,13 @@ impl AppRoot {
                             .child(div().text_color(t.dim).child(SharedString::from(blurb))),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb_hsla(t.bg, 0.8))
-                    .children(rows),
-            );
+            .child({
+                let list = div().flex().flex_col().bg(rgb_hsla(t.bg, 0.8)).children(rows);
+                match layout.content_max {
+                    Some(w) => list.max_w(t.s(w)),
+                    None => list,
+                }
+            });
         let hints = self.hint_bar(
             &[
                 (UiAction::Up, "Move"),
@@ -579,7 +616,7 @@ impl AppRoot {
                 &t,
             ));
         let mut root = div().size_full().flex().child(nav).child(center);
-        if let (true, Some(kind)) = (vw >= 1040.0, kind) {
+        if let (true, Some(kind)) = (layout.preview_shown(vw), kind) {
             let preview = self.render_preview(kind, &t, window, cx);
             root = root.child(
                 div()
@@ -1937,7 +1974,7 @@ impl AppRoot {
                                 0,
                                 row.hue,
                                 row.sat,
-                                ((cw * scale).round(), (cw * 1.4 * scale).round()),
+                                ((cw * scale).round(), (t.cover_h(cw) * scale).round()),
                                 gl_art::Mask::Cover,
                                 &t,
                                 window,
@@ -1999,5 +2036,57 @@ mod enc_tests {
         );
         assert!(!encryption_status(Some(&json!(false))).1);
         assert_eq!(encryption_status(None).0, "Encryption status unknown");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::schema::{Dv, Kind, find_def};
+    use serde_json::json;
+
+    fn layout(pairs: &[(&str, serde_json::Value)]) -> SettingsLayout {
+        SettingsLayout::from_prefs(&crate::style::Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()))
+    }
+
+    #[test]
+    fn the_default_layout_is_the_original_one() {
+        let l = layout(&[]);
+        assert_eq!(l, SettingsLayout { nav_k: 1.0, preview: true, content_max: None });
+        // Original: the preview appears from 1040 px wide.
+        assert!(!l.preview_shown(1039.0) && l.preview_shown(1040.0) && l.preview_shown(2560.0));
+        assert_eq!(NAV_W * l.nav_k, 230.0);
+    }
+
+    #[test]
+    fn each_setting_changes_only_its_own_part() {
+        let narrow = layout(&[("settings.nav_width", json!("narrow"))]);
+        let wide = layout(&[("settings.nav_width", json!("wide"))]);
+        assert!(narrow.nav_k < 1.0 && 1.0 < wide.nav_k);
+        assert_eq!((narrow.preview, narrow.content_max), (true, None));
+        let no_preview = layout(&[("settings.preview", json!(false))]);
+        assert!(!no_preview.preview_shown(3000.0), "off stays off however wide the window is");
+        assert_eq!((no_preview.nav_k, no_preview.content_max), (1.0, None));
+        let comfy = layout(&[("settings.content_width", json!("comfortable"))]);
+        assert_eq!(comfy.content_max, Some(COMFORTABLE_W));
+        assert_eq!((comfy.nav_k, comfy.preview), (1.0, true));
+        // Unknown stored values fall back to the originals.
+        let odd = layout(&[("settings.nav_width", json!("nope")), ("settings.content_width", json!("nope"))]);
+        assert_eq!((odd.nav_k, odd.content_max), (1.0, None));
+    }
+
+    #[test]
+    fn the_settings_exist_with_the_right_options_and_defaults() {
+        let choices = |key: &str| match find_def(key).map(|d| d.kind) {
+            Some(Kind::Choice(o)) => o.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+            _ => panic!("{key} must be a Choice"),
+        };
+        assert_eq!(choices("settings.nav_width"), ["narrow", "standard", "wide"]);
+        assert_eq!(choices("settings.content_width"), ["full", "comfortable"]);
+        assert_eq!(find_def("settings.nav_width").map(|d| d.default), Some(Dv::S("standard")));
+        assert_eq!(find_def("settings.content_width").map(|d| d.default), Some(Dv::S("full")));
+        assert_eq!(find_def("settings.preview").map(|d| d.default), Some(Dv::B(true)));
+        // The content stays wide enough for a row's label and control at the largest UI size.
+        assert!(COMFORTABLE_W >= 720.0);
     }
 }

@@ -11,7 +11,7 @@ mod image_src;
 mod mask;
 mod palette;
 
-pub use bayer::{BAYER, quantize, quantize_opt};
+pub use bayer::{BAYER, Dither, Quant, quantize, quantize_opt};
 pub use generate::{GenParams, Generator};
 pub use grid::{LevelGrid, dissolve_rgba, smooth_lut};
 pub use image_src::{

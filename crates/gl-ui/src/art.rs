@@ -7,7 +7,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
-use gl_art::{GenParams, Generator, LevelGrid, Mask, Palette, PlaceOpts, Placement, Rgb, color_placed, dissolve_rgba, quantize_placed};
+use gl_art::{GenParams, Generator, Quant, LevelGrid, Mask, Palette, PlaceOpts, Placement, Rgb, color_placed, dissolve_rgba, quantize_placed};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, canvas};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::{
     backend::ArtImage,
     gridcache::{GridCache, GridKey, Lookup, compute},
-    particles::Particles,
+    particles::{Particles, Shape},
 };
 
 /// How real art is fitted to its box.
@@ -66,7 +66,7 @@ pub fn placement(sw: usize, sh: usize, gw: usize, gh: usize, fit: Fit) -> Placem
 /// `invert` flips luma for light themes so bright image areas land on the light page colour;
 /// `tint` false keeps the picture's own colours.
 #[allow(clippy::too_many_arguments)]
-pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, pad: usize, fit: Fit, mask: Mask, invert: bool, dither: bool, banded: bool, tint: bool) -> LevelGrid {
+pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, pad: usize, fit: Fit, mask: Mask, invert: bool, dither: Quant, banded: bool, tint: bool) -> LevelGrid {
     if gw == 0 || gh == 0 || art.w == 0 || art.h == 0 || art.luma.len() != art.w * art.h {
         return LevelGrid::new(gw, gh);
     }
@@ -78,7 +78,7 @@ pub fn real_grid(art: &ArtImage, gw: usize, gh: usize, pad: usize, fit: Fit, mas
 }
 
 /// Cache key for a padded hero grid: (image, grid size, pad, mask, light, dither, banded, tint).
-type RealKey = (usize, u32, u32, u32, Mask, bool, bool, bool, bool);
+type RealKey = (usize, u32, u32, u32, Mask, bool, Quant, bool, bool);
 
 /// Quantized real-art grids for the hero, cached per (image, padded grid size, mask, theme,
 /// style). Panning slides a window over a grid, so a pan never recomputes anything.
@@ -89,7 +89,7 @@ pub struct RealGrids {
 
 impl RealGrids {
     #[allow(clippy::too_many_arguments)]
-    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, pad: usize, mask: Mask, invert: bool, dither: bool, banded: bool, tint: bool) -> &LevelGrid {
+    pub fn get(&mut self, art: &Arc<ArtImage>, gw: usize, gh: usize, pad: usize, mask: Mask, invert: bool, dither: Quant, banded: bool, tint: bool) -> &LevelGrid {
         if self.map.len() > 12 {
             self.map.clear();
         }
@@ -189,17 +189,37 @@ pub struct ArtStyle {
     pub particles: bool,
     pub density: f32,
     pub parallax: bool,
-    /// Ordered dithering; false renders flat banded levels.
-    pub dither: bool,
+    /// Dither pattern and tone count; `Dither::Off` as the pattern renders flat banded levels.
+    pub dither: Quant,
     /// Reduce real art to the palette's five levels; false keeps a smooth tone range.
     pub banded: bool,
     /// Tint real art with the game's palette; false keeps the picture's own colours.
     pub tint: bool,
+    pub particle_shape: Shape,
+    /// Duration multiplier for the dissolve between games (`Derived::motion_speed`).
+    pub motion_speed: f32,
+    /// How far the hero art is pulled toward the page colour, 0 (full brightness) to 0.8.
+    pub art_dim: f32,
+}
+
+/// Pull every pixel of an RGBA buffer toward `bg` by `amount` (0 leaves it as is).
+pub fn dim_rgba(rgba: &mut [u8], bg: Rgb, amount: f32) {
+    let k = amount.clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return;
+    }
+    let keep = ((1.0 - k) * 256.0) as u32;
+    let take = 256 - keep;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        for c in 0..3 {
+            px[c] = ((px[c] as u32 * keep + bg[c] as u32 * take) >> 8) as u8;
+        }
+    }
 }
 
 impl Default for ArtStyle {
     fn default() -> Self {
-        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true, dither: true, banded: true, tint: true }
+        Self { bg: [12, 13, 16], light: false, scale: 2, mask: Mask::Left, motion: true, particles: true, density: 520.0, parallax: true, dither: Quant::default(), banded: true, tint: true, particle_shape: Shape::Specks, motion_speed: 1.0, art_dim: 0.0 }
     }
 }
 
@@ -426,7 +446,7 @@ impl HeroArt {
         // Dissolve progress.
         let mut k = None;
         if let Some((_, started)) = self.prev {
-            let kk = started.elapsed().as_secs_f32() / DISSOLVE_SECS;
+            let kk = started.elapsed().as_secs_f32() / (DISSOLVE_SECS * st.motion_speed.max(0.1));
             if kk >= 1.0 {
                 self.prev = None;
                 // Do not reuse the last (almost finished) dissolve frame as the settled image.
@@ -471,7 +491,10 @@ impl HeroArt {
         } else {
             self.grid.to_rgba(&pal, st.bg, &mut self.rgba);
         }
+        // Dim the picture, not the particles drawn over it.
+        dim_rgba(&mut self.rgba, st.bg, st.art_dim);
         if particles_on {
+            self.particles.set_shape(st.particle_shape);
             self.particles.set_field(gwx, gh, st.density);
             let cur = self.cursor.map(|(u, v)| (u * gw as f32, v * gh as f32));
             for (ux, uy, n) in self.pending_bursts.drain(..) {
@@ -540,7 +563,7 @@ struct FillArgs {
 fn fill_grid(gen_: &mut Generator, cache: &mut RealGrids, look: &Look, out: &mut LevelGrid, a: &FillArgs) {
     let (gwx, gh) = a.size;
     let st = &a.style;
-    gen_.no_dither = !st.dither;
+    gen_.dither = st.dither;
     match &look.real {
         Some(img) => {
             let pad = pan_pad(a.vis_w);
@@ -595,7 +618,7 @@ pub struct StaticKey {
     pub hue10: u32,
     pub bg: [u8; 3],
     pub mask: Mask,
-    pub dither: bool,
+    pub dither: Quant,
     pub banded: bool,
     pub tint: bool,
     /// Pointer identity of the real art used (0 for generated).
@@ -683,7 +706,7 @@ impl ImageCache {
         bg: Rgb,
         light: bool,
         real: Option<&Arc<ArtImage>>,
-        dither: bool,
+        dither: Quant,
         banded: bool,
         tint: bool,
     ) -> Arc<RenderImage> {
@@ -753,6 +776,33 @@ pub fn static_image(img: Arc<RenderImage>) -> impl gpui::IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimming_blends_toward_the_page_colour_and_keeps_alpha() {
+        let bg = [10, 20, 30];
+        let src = [200u8, 100, 0, 255, 10, 20, 30, 255];
+        let mut none = src;
+        dim_rgba(&mut none, bg, 0.0);
+        assert_eq!(none, src, "zero dim must not touch the buffer");
+        let mut half = src;
+        dim_rgba(&mut half, bg, 0.5);
+        assert_eq!(half[3], 255);
+        // Halfway, give or take rounding.
+        for (got, want) in [(half[0], 105), (half[1], 60), (half[2], 15)] {
+            assert!((got as i32 - want).abs() <= 1, "{got} vs {want}");
+        }
+        // Page-coloured cells stay page-coloured.
+        assert!(half[4..7].iter().zip(bg).all(|(g, b)| (*g as i32 - b as i32).abs() <= 1));
+        // More dimming is never brighter than less.
+        let (mut a, mut b) = (src, src);
+        dim_rgba(&mut a, bg, 0.25);
+        dim_rgba(&mut b, bg, 0.75);
+        assert!(b[0] < a[0] && a[0] < src[0]);
+        // Full dim lands on the page colour.
+        let mut full = src;
+        dim_rgba(&mut full, bg, 1.0);
+        assert_eq!(&full[..3], &bg);
+    }
 
     #[test]
     fn cover_fit_fills_the_grid_from_the_centre() {

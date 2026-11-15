@@ -19,7 +19,7 @@ use crate::{
     backend::{GameRow, SortKey, fmt_ago, fmt_hours, now_unix},
     components::{BtnKind, InputOutcome, button, chip, eyebrow, input_box, scrollbar, scrollbar_list, segmented},
     pages::provider_code,
-    style::{FONT_MONO, Theme, transparent},
+    style::{CardText, FONT_MONO, Theme},
 };
 
 const GRID_GAP: f32 = 18.0;
@@ -123,11 +123,12 @@ impl AppRoot {
         let n = self.lib.rows.len();
         let focused = self.lib.query.focus.is_focused(window);
         let pad = t.pad(PAD);
+        let parts = HeaderParts::from_prefs(self.prefs(cx));
 
         // Header over the dim hero strip.
         let header = div()
             .w_full()
-            .h(px(150.0))
+            .h(px(crate::app::library_header_height(t.scale, t.library_header)))
             .flex_none()
             .px(pad)
             .flex()
@@ -140,7 +141,7 @@ impl AppRoot {
                     .flex_col()
                     .gap(t.s(4.0))
                     .child(eyebrow(&self.org.scope_title(), &t))
-                    .child(div().text_size(t.s(30.0)).font_weight(FontWeight::BOLD).child(SharedString::from(format!("{n} games")))),
+                    .children(parts.count.then(|| div().text_size(t.s(30.0)).font_weight(FontWeight::BOLD).child(SharedString::from(format!("{n} games"))))),
             )
             .child(
                 div()
@@ -169,14 +170,16 @@ impl AppRoot {
                             },
                         ))),
                     )
-                    .child(segmented("lib-view", &["Grid", "List", "Detail", "Shelf"], self.lib.view.index(), &t, {
-                        let h = cx.entity();
-                        move |i, _, cx| {
-                            h.update(cx, |this, cx| {
-                                this.lib.view = [ViewMode::Grid, ViewMode::List, ViewMode::Detail, ViewMode::Shelf][i];
-                                cx.notify();
-                            })
-                        }
+                    .children(parts.view_switch.then(|| {
+                        segmented("lib-view", &["Grid", "List", "Detail", "Shelf"], self.lib.view.index(), &t, {
+                            let h = cx.entity();
+                            move |i, _, cx| {
+                                h.update(cx, |this, cx| {
+                                    this.lib.view = [ViewMode::Grid, ViewMode::List, ViewMode::Detail, ViewMode::Shelf][i];
+                                    cx.notify();
+                                })
+                            }
+                        })
                     })),
             );
 
@@ -185,8 +188,8 @@ impl AppRoot {
         let body: AnyElement = match self.lib.view {
             ViewMode::Grid => {
                 let rows_n = n.div_ceil(cols);
-                let ch = (cw * 1.4).round();
-                let row_h = ch + t.scale * 48.0 + GRID_GAP;
+                let ch = t.cover_h(cw);
+                let row_h = ch + t.scale * CardText::from_id(&self.prefs(cx).string("library.card_text")).reserve() + GRID_GAP;
                 let list = uniform_list(
                     "lib-grid",
                     rows_n,
@@ -322,6 +325,7 @@ impl AppRoot {
         let group = format!("cell-{}", row.id);
         let cover = self.cover_with_play(&row, cw, selected, &group, t, window, cx);
         let t = *t;
+        let text = CardText::from_id(&self.prefs(cx).string("library.card_text"));
         let rid = row.id.clone();
         let rrow = row.clone();
         div()
@@ -336,8 +340,8 @@ impl AppRoot {
             .gap(t.s(5.0))
             .cursor_pointer()
             .border_1()
-            .border_color(if selected { t.accent } else { transparent() })
-            .shadow(if selected { t.glow(0.8) } else { vec![] })
+            .border_color(t.card_border(selected))
+            .shadow(t.card_glow(selected, 0.8))
             .hover(move |s| s.border_color(t.border_strong))
             .opacity(if row.installed { 1.0 } else { 0.78 })
             // Anywhere on the card opens the game page; the Play button handles its own click.
@@ -352,21 +356,23 @@ impl AppRoot {
             }))
             .child(cover)
             .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
-            .child(div().overflow_hidden().whitespace_nowrap().text_size(t.s(12.5)).child(SharedString::from(row.title.clone())))
-            .child(
+            .children(text.title().then(|| div().overflow_hidden().whitespace_nowrap().text_size(t.s(12.5)).child(SharedString::from(row.title.clone()))))
+            .children(text.details().then(|| {
                 div()
                     .font_family(FONT_MONO)
                     .text_size(t.s(10.5))
                     .text_color(t.faint)
-                    .child(SharedString::from(if row.playtime_secs > 0 { fmt_hours(row.playtime_secs) } else { row.genres.first().cloned().unwrap_or_default() })),
-            )
+                    .child(SharedString::from(if row.playtime_secs > 0 { fmt_hours(row.playtime_secs) } else { row.genres.first().cloned().unwrap_or_default() }))
+            }))
             .into_any_element()
     }
 
     fn list_view(&mut self, t: &Theme, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let n = self.lib.rows.len();
-        let row_h = t.scale * if compact { 38.0 } else { 40.0 };
+        let row_h = list_row_height(&self.prefs(cx).string("library.list_density"), compact, t.scale, f32::from(t.target(36.0)));
+        let cols = if compact { Vec::new() } else { ListCols::from_prefs(self.prefs(cx)).widths() };
         let t = *t;
+        let row_cols = cols.clone();
         let list = uniform_list(
             "lib-list",
             n,
@@ -400,12 +406,14 @@ impl AppRoot {
                             .child(tracker(&lib_key(i), NodeKind::Lib(i), None, None))
                             .child(div().w(px(6.0)).h(px(6.0)).flex_none().bg(if row.installed { t.ok } else { t.faint }))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(if row.installed { t.text } else { t.dim }).child(SharedString::from(row.title.clone())));
-                        if !compact {
-                            el = el
-                                .child(div().w(t.s(110.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child(SharedString::from(row.providers.iter().map(|p| provider_code(p)).collect::<Vec<_>>().join(" "))))
-                                .child(div().w(t.s(120.0)).flex_none().text_color(t.dim).child(SharedString::from(row.genres.first().cloned().unwrap_or_default())))
-                                .child(div().w(t.s(80.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.5)).child(SharedString::from(fmt_hours(row.playtime_secs))))
-                                .child(div().w(t.s(110.0)).flex_none().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(fmt_ago(row.last_played, now))));
+                        for (col, w) in &row_cols {
+                            let cell = div().w(t.s(*w)).flex_none();
+                            el = el.child(match col {
+                                ListCol::Stores => cell.font_family(FONT_MONO).text_size(t.s(11.0)).text_color(t.faint).child(SharedString::from(row.providers.iter().map(|p| provider_code(p)).collect::<Vec<_>>().join(" "))),
+                                ListCol::Genre => cell.text_color(t.dim).child(SharedString::from(row.genres.first().cloned().unwrap_or_default())),
+                                ListCol::Time => cell.font_family(FONT_MONO).text_size(t.s(11.5)).child(SharedString::from(fmt_hours(row.playtime_secs))),
+                                ListCol::Last => cell.font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(SharedString::from(fmt_ago(row.last_played, now))),
+                            });
                         }
                         el = el.child(this.gear_button_row(&row.id, &group, selected, &t, cx));
                         div().w_full().px(t.s(PAD / 2.0)).child(el)
@@ -450,12 +458,13 @@ impl AppRoot {
             .border_color(t.border)
             .child(div().w(px(6.0)).flex_none())
             .child(col("lh-title", "Title", Some(SortKey::Title), None, cx));
-        if !compact {
-            head = head
-                .child(col("lh-stores", "Stores", None, Some(110.0), cx))
-                .child(col("lh-genre", "Genre", None, Some(120.0), cx))
-                .child(col("lh-time", "Playtime", Some(SortKey::Playtime), Some(80.0), cx))
-                .child(col("lh-last", "Last played", Some(SortKey::LastPlayed), Some(110.0), cx));
+        for (c, w) in &cols {
+            head = head.child(match c {
+                ListCol::Stores => col("lh-stores", "Stores", None, Some(*w), cx),
+                ListCol::Genre => col("lh-genre", "Genre", None, Some(*w), cx),
+                ListCol::Time => col("lh-time", "Playtime", Some(SortKey::Playtime), Some(*w), cx),
+                ListCol::Last => col("lh-last", "Last played", Some(SortKey::LastPlayed), Some(*w), cx),
+            });
         }
         let body = div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar_list("sb-lib-list", &self.lib.list_scroll, &t));
         div().size_full().flex().flex_col().child(head).child(body).into_any_element()
@@ -503,7 +512,7 @@ impl AppRoot {
                     .child(eyebrow(&row.genres.join(" / "), &t))
                     .child(div().text_size(t.s(26.0)).font_weight(FontWeight::BOLD).child(crate::decrypt::decrypt("library.title", &row.title)))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(crate::decrypt::decrypt_at(Level::Detail, "library.chapter", &detail.chapter.clone().unwrap_or_default())))
-                    .child(div().flex().gap(t.s(6.0)).children(self.provider_tags(&row, &t)))
+                    .child(div().flex().gap(t.s(6.0)).children(self.provider_tags(&row, &t, cx)))
                     .child(div().flex().gap(t.s(10.0)).child(primary).child(button("dp-open", "Open page", BtnKind::Ghost, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_game(&id2, cx)))).child(button("dp-settings", "Settings", BtnKind::Subtle, &t).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_game_modal(&id3, crate::pages::GmTab::Launch, window, cx)))))
                     .child(div().text_color(t.dim).line_height(t.s(20.0)).child(crate::decrypt::decrypt_at(Level::Description, "library.summary", &detail.game.summary.clone().unwrap_or_default())))
                     .child(div().font_family(FONT_MONO).text_size(t.s(11.5)).text_color(t.dim).child(crate::decrypt::decrypt_at(
@@ -521,9 +530,159 @@ impl AppRoot {
     }
 }
 
+/// Which optional parts of the library header are shown (`library.show_count`, `library.show_view`).
+/// The collection title and the search box are always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeaderParts {
+    count: bool,
+    view_switch: bool,
+}
+
+impl HeaderParts {
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        Self { count: p.bool("library.show_count"), view_switch: p.bool("library.show_view") }
+    }
+}
+
+/// Which optional columns the wide list view shows (`library.col_*`). Title is always shown. The
+/// header and every row read the same value, so they cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListCols {
+    stores: bool,
+    genre: bool,
+    time: bool,
+    last: bool,
+}
+
+impl ListCols {
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        Self { stores: p.bool("library.col_stores"), genre: p.bool("library.col_genre"), time: p.bool("library.col_time"), last: p.bool("library.col_last") }
+    }
+
+    /// Width in design px of every shown column, in order, for the header and the row to share.
+    fn widths(self) -> Vec<(ListCol, f32)> {
+        [(self.stores, ListCol::Stores, 110.0), (self.genre, ListCol::Genre, 120.0), (self.time, ListCol::Time, 80.0), (self.last, ListCol::Last, 110.0)]
+            .into_iter()
+            .filter(|(on, ..)| *on)
+            .map(|(_, c, w)| (c, w))
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListCol {
+    Stores,
+    Genre,
+    Time,
+    Last,
+}
+
+/// Height of one list row for a `library.list_density` id. `min_target` is the smallest height a
+/// row can take (its own minimum for the display mode): a uniform list needs every row exactly the
+/// height it is told, so the tight setting never goes below that. The default is the original
+/// 40 (38 in the narrow list beside the detail panel).
+fn list_row_height(density: &str, compact: bool, scale: f32, min_target: f32) -> f32 {
+    let base = match density {
+        "tight" => 34.0,
+        "roomy" => 52.0,
+        _ if compact => 38.0,
+        _ => 40.0,
+    };
+    (scale * base).max(min_target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_text_options_match_the_schema_and_the_reserved_height_follows_them() {
+        let Some(crate::schema::Kind::Choice(opts)) = crate::schema::find_def("library.card_text").map(|d| d.kind) else {
+            panic!("library.card_text must be a Choice");
+        };
+        const IDS: [&str; 3] = ["full", "title", "none"];
+        assert_eq!(opts.iter().map(|(v, _)| *v).collect::<Vec<_>>(), IDS);
+        assert_eq!(crate::schema::find_def("library.card_text").map(|d| d.default), Some(crate::schema::Dv::S("full")));
+        let [full, title, none] = IDS.map(CardText::from_id);
+        assert_eq!((full, title, none), (CardText::Full, CardText::Title, CardText::None));
+        assert_eq!(CardText::from_id("nope"), CardText::Full);
+        // Default keeps the original 48 and both lines.
+        assert_eq!(full.reserve(), 48.0);
+        assert!(full.title() && full.details());
+        assert!(title.title() && !title.details());
+        assert!(!none.title() && !none.details());
+        // Less text reserves less room, and every style still keeps the card's own padding and border.
+        assert!(none.reserve() < title.reserve() && title.reserve() < full.reserve());
+        assert!(none.reserve() >= 8.0, "3 px padding and a 1 px border on each side");
+    }
+
+    #[test]
+    fn header_parts_default_to_shown_and_toggles_are_independent() {
+        use crate::style::Prefs;
+        use serde_json::json;
+        let prefs = |pairs: &[(&str, serde_json::Value)]| Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        for key in ["library.show_count", "library.show_view"] {
+            assert_eq!(crate::schema::find_def(key).map(|d| d.default), Some(crate::schema::Dv::B(true)), "{key}");
+        }
+        let all = HeaderParts::from_prefs(&prefs(&[]));
+        assert_eq!(all, HeaderParts { count: true, view_switch: true });
+        assert_eq!(HeaderParts::from_prefs(&prefs(&[("library.show_count", json!(false))])), HeaderParts { count: false, ..all });
+        assert_eq!(HeaderParts::from_prefs(&prefs(&[("library.show_view", json!(false))])), HeaderParts { view_switch: false, ..all });
+    }
+
+    #[test]
+    fn list_columns_default_to_the_original_four_and_header_and_rows_share_them() {
+        use crate::style::Prefs;
+        use serde_json::json;
+        let prefs = |pairs: &[(&str, serde_json::Value)]| Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        for key in ["library.col_stores", "library.col_genre", "library.col_time", "library.col_last"] {
+            assert_eq!(crate::schema::find_def(key).map(|d| d.default), Some(crate::schema::Dv::B(true)), "{key}");
+        }
+        // Default: the four original columns, same order and widths as before.
+        let all = ListCols::from_prefs(&prefs(&[])).widths();
+        assert_eq!(all, [(ListCol::Stores, 110.0), (ListCol::Genre, 120.0), (ListCol::Time, 80.0), (ListCol::Last, 110.0)]);
+        // Turning one off removes just that column and keeps the others in order.
+        let c = ListCols::from_prefs(&prefs(&[("library.col_genre", json!(false))]));
+        assert_eq!(c, ListCols { stores: true, genre: false, time: true, last: true });
+        assert_eq!(c.widths().iter().map(|(c, _)| *c).collect::<Vec<_>>(), [ListCol::Stores, ListCol::Time, ListCol::Last]);
+        // All off leaves only the title.
+        let none = ListCols::from_prefs(&prefs(&[
+            ("library.col_stores", json!(false)),
+            ("library.col_genre", json!(false)),
+            ("library.col_time", json!(false)),
+            ("library.col_last", json!(false)),
+        ]));
+        assert!(none.widths().is_empty());
+    }
+
+    #[test]
+    fn list_density_steps_up_and_never_drops_below_a_rows_own_minimum() {
+        let Some(crate::schema::Kind::Choice(opts)) = crate::schema::find_def("library.list_density").map(|d| d.kind) else {
+            panic!("library.list_density must be a Choice");
+        };
+        assert_eq!(opts.iter().map(|(v, _)| *v).collect::<Vec<_>>(), ["tight", "normal", "roomy"]);
+        assert_eq!(crate::schema::find_def("library.list_density").map(|d| d.default), Some(crate::schema::Dv::S("normal")));
+        // (UI scale, minimum row height for that display mode): desktop, handheld, TV.
+        for (scale, min) in [(1.0f32, 36.0f32), (1.15, 42.0), (1.5, 58.0)] {
+            for compact in [false, true] {
+                let h = |d: &str| list_row_height(d, compact, scale, min);
+                assert!(h("tight") <= h("normal") && h("normal") < h("roomy"), "scale {scale} compact {compact}");
+                for d in ["tight", "normal", "roomy", "nope"] {
+                    assert!(h(d) >= min, "{d} row {} is below the minimum {min}", h(d));
+                }
+            }
+            // The default keeps the original heights, except where those were smaller than the
+            // row's own minimum (TV, narrow list: 57 against 58), which overflowed by a pixel.
+            assert_eq!(list_row_height("normal", false, scale, min), (scale * 40.0).max(min));
+            assert_eq!(list_row_height("normal", true, scale, min), (scale * 38.0).max(min));
+            assert_eq!(list_row_height("nope", false, scale, min), (scale * 40.0).max(min));
+        }
+        // Everywhere but that one case the default is exactly the original.
+        assert_eq!(list_row_height("normal", false, 1.0, 36.0), 40.0);
+        assert_eq!(list_row_height("normal", true, 1.0, 36.0), 38.0);
+        assert_eq!(list_row_height("normal", false, 1.5, 58.0), 60.0);
+        assert!(list_row_height("tight", false, 1.0, 36.0) < list_row_height("normal", false, 1.0, 36.0));
+    }
 
     #[test]
     fn grid_never_overflows_at_any_width() {

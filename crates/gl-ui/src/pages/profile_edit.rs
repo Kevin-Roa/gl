@@ -224,7 +224,7 @@ impl AppRoot {
                     .border_2()
                     .border_color(if i == sel { t.text } else { t.border_strong })
                     .cursor_pointer()
-                    .focus_visible(move |s| s.border_color(t.accent_hi))
+                    .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pe_set_hue(hue, cx)))
                     .child(tracker(&key, NodeKind::Click, None, None))
                     .into_any_element()

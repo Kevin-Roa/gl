@@ -11,6 +11,7 @@
 mod art;
 mod blobcache;
 mod cachectl;
+mod dupes;
 mod linking;
 mod legendary;
 mod emu;
@@ -432,6 +433,11 @@ fn provider_note(id: &str) -> &'static str {
         "gog" => "Installed games come from the registry; the owned list reads the GOG Galaxy database.",
         "itch" => "Installed games come from the itch app. Add an itch.io API key for owned games.",
         "xbox" => "Scans XboxGames folders for installed Game Pass and Store games (Windows).",
+        "humble" => "Owned DRM-free games come from your Humble Bundle account. Link it with your session cookie.",
+        "amazon" => "Scans the Amazon Games launcher's install database for installed games (Windows).",
+        "ea" => "Reads EA app installs from the registry and the EA Games folders (Windows).",
+        "battlenet" => "Reads Blizzard game installs from the Windows uninstall registry (Windows).",
+        "ubisoft" => "Reads installed games from the Ubisoft Connect registry entries (Windows).",
         "emu" => "Set up emulators and ROM folders in Settings > Emulators; ROMs become games.",
         _ => "",
     }
@@ -549,6 +555,7 @@ impl Backend for RealBackend {
             hero_custom: art::get_override(&ctx, id, ArtKind::Hero).is_some(),
             achievements: None,
             metadata_note,
+            duplicates: dupes::suggestions(&ctx, id),
             game,
             sources: gws.sources,
             hue,
@@ -666,6 +673,25 @@ impl Backend for RealBackend {
     fn set_art(&self, id: &GameId, kind: ArtKind, choice: gl_ui::backend::ArtChoice) -> Result<()> {
         let ctx = self.require_ctx()?;
         art::set_art(&self.inner, &ctx, id, kind, choice)
+    }
+
+    fn merge_games(&self, from: &GameId, into: &GameId) -> Result<usize> {
+        let ctx = self.require_ctx()?;
+        let moved = dupes::merge(&ctx, from, into)?;
+        self.inner.bump();
+        Ok(moved)
+    }
+
+    fn split_source(&self, game: &GameId, source: &SourceId) -> Result<GameId> {
+        let ctx = self.require_ctx()?;
+        let id = dupes::split(&ctx, game, source)?;
+        self.inner.bump();
+        Ok(id)
+    }
+
+    fn dismiss_duplicate(&self, a: &GameId, b: &GameId) -> Result<()> {
+        let ctx = self.require_ctx()?;
+        dupes::dismiss(&ctx, a, b)
     }
 
     fn recent(&self, limit: usize) -> Vec<GameRow> {

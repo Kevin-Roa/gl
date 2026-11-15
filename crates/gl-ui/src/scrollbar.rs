@@ -63,6 +63,7 @@ pub fn scrollbar(id: impl Into<SharedString>, handle: &ScrollHandle, t: &Theme) 
     let state = sb_state(&id);
     let handle = handle.clone();
     let col = t.text;
+    let look = t.scrollbar;
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _cx| {
@@ -83,17 +84,22 @@ pub fn scrollbar(id: impl Into<SharedString>, handle: &ScrollHandle, t: &Theme) 
             st.last_off = Some(off);
             let Some((top, len)) = scrollbar_thumb(view, max, off, track) else { return };
             let idle = st.active_at.map_or(f32::MAX, |a| now.duration_since(a).as_secs_f32());
-            let a = scrollbar_alpha(idle);
+            let fade = scrollbar_alpha(idle);
+            let a = look.alpha(fade);
             if a <= 0.0 {
                 return;
             }
             let hot = near || st.drag.is_some();
-            let w = if hot { 6.0 } else { 3.0 };
+            let w = look.width(hot);
             let mut c = col;
             c.a *= a * if hot { 0.55 } else { 0.32 };
             let thumb = gpui::Bounds { origin: point(bounds.right() - px(w + 2.0), bounds.top() + px(top)), size: gpui::size(px(w), px(len)) };
             window.paint_quad(quad(thumb, Corners::all(px(w / 2.0)), c, 0.0, gpui::transparent_black(), gpui::BorderStyle::default()));
-            window.request_animation_frame();
+            // A bar that never fades only needs frames while something is changing (a fade that
+            // would have been running, a drag, the pointer near it), not for ever.
+            if look.fades() || fade > 0.0 || hot {
+                window.request_animation_frame();
+            }
             drop(st);
 
             let s2 = state.clone();
@@ -156,6 +162,30 @@ mod tests {
         let mid = scrollbar_alpha(SB_HOLD + SB_FADE / 2.0);
         assert!(mid > 0.4 && mid < 0.6);
         assert_eq!(scrollbar_alpha(SB_HOLD + SB_FADE + 1.0), 0.0);
+    }
+
+    #[test]
+    fn scrollbar_styles_fade_or_stay_and_wide_is_thicker() {
+        use crate::style::ScrollbarStyle::{Always, Fade, Wide};
+        let Some(crate::schema::Kind::Choice(opts)) = crate::schema::find_def("theme.scrollbar").map(|d| d.kind) else {
+            panic!("theme.scrollbar must be a Choice");
+        };
+        assert_eq!(opts.iter().map(|(v, _)| *v).collect::<Vec<_>>(), crate::style::ScrollbarStyle::ALL.iter().map(|s| s.id()).collect::<Vec<_>>());
+        assert_eq!(crate::schema::find_def("theme.scrollbar").map(|d| d.default), Some(crate::schema::Dv::S("fade")));
+        assert_eq!(crate::style::ScrollbarStyle::from_id("nope"), Fade);
+        // The default is exactly the original: thin, 3 px idle and 6 px hot, and it fades.
+        assert_eq!((Fade.width(false), Fade.width(true)), (3.0, 6.0));
+        assert_eq!(Fade.alpha(0.25), 0.25);
+        // The others never fade, even long after the last scroll.
+        let gone = scrollbar_alpha(SB_HOLD + SB_FADE + 10.0);
+        assert_eq!(gone, 0.0);
+        assert_eq!(Fade.alpha(gone), 0.0);
+        assert_eq!((Always.alpha(gone), Wide.alpha(gone)), (1.0, 1.0));
+        // Always keeps the original width; wide is thicker both at rest and under the pointer.
+        assert_eq!((Always.width(false), Always.width(true)), (3.0, 6.0));
+        assert!(Wide.width(false) > Always.width(false) && Wide.width(true) > Always.width(true));
+        // The thumb fits inside the grab zone next to the edge.
+        assert!(Wide.width(true) + 2.0 <= SB_ZONE);
     }
 
     #[test]

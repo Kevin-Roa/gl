@@ -901,3 +901,54 @@ fn a_new_profile_sees_no_games_until_it_connects_something() {
     r.be.unlock_profile(&a.id, None).unwrap();
     assert!(r.be.collections().iter().any(|c| c.name == "Alice picks"));
 }
+
+#[test]
+fn duplicates_are_suggested_dismissed_merged_split_and_survive_resync() {
+    let r = unlocked(false);
+    r.provider.installed.lock().unwrap().push(dg("9", "Alpha Quest Deluxe", true, exe()));
+    sync_now(&r);
+    let dupes_of = |r: &Rig, id: &GameId| r.be.game_detail(id).unwrap().duplicates;
+    let id_of = |t: &str| r.be.list_games(&GameFilter::default()).into_iter().find(|g| g.title == t).unwrap().id;
+    let (alpha, deluxe) = (id_of("Alpha Quest"), id_of("Alpha Quest Deluxe"));
+
+    // Fuzzy matches are only suggestions, and show from either side.
+    assert_eq!(dupes_of(&r, &alpha).iter().map(|d| d.id.clone()).collect::<Vec<_>>(), [deluxe.clone()]);
+    assert_eq!(dupes_of(&r, &deluxe)[0].id, alpha);
+    assert_eq!(dupes_of(&r, &alpha)[0].providers, ["steam"]);
+    assert_eq!(titles(&r).len(), 3, "nothing merged on its own");
+
+    // Dismissing hides it for both, and a new sync does not bring it back.
+    r.be.dismiss_duplicate(&alpha, &deluxe).unwrap();
+    assert!(dupes_of(&r, &alpha).is_empty() && dupes_of(&r, &deluxe).is_empty());
+    sync_now(&r);
+    assert!(dupes_of(&r, &alpha).is_empty());
+
+    // Merge: one entry with both copies, and a sync keeps it that way.
+    r.be.set_notes(&deluxe, "remember the shortcut").unwrap();
+    r.be.set_tags(&deluxe, vec!["coop".into()]).unwrap();
+    assert_eq!(r.be.merge_games(&deluxe, &alpha).unwrap(), 1);
+    assert_eq!(titles(&r).len(), 2);
+    let d = r.be.game_detail(&alpha).unwrap();
+    assert_eq!(d.sources.len(), 2);
+    assert_eq!(d.notes, "remember the shortcut");
+    assert_eq!(d.game.tags, ["coop"]);
+    assert!(r.be.game_detail(&deluxe).is_none());
+    sync_now(&r);
+    assert_eq!(titles(&r).len(), 2, "a re-sync must not recreate the merged entry");
+    assert_eq!(r.be.game_detail(&alpha).unwrap().sources.len(), 2);
+    assert!(r.be.merge_games(&alpha, &alpha).is_err());
+
+    // Split one copy back out; the other stays put, and a sync keeps them apart.
+    let copy = r.be.game_detail(&alpha).unwrap().sources.into_iter().find(|s| s.external_id == "9").unwrap().id;
+    let only = r.be.game_detail(&alpha).unwrap().sources.into_iter().find(|s| s.external_id == "1").unwrap().id;
+    assert!(r.be.split_source(&alpha, &SourceId::new("nope")).is_err());
+    let fresh = r.be.split_source(&alpha, &copy).unwrap();
+    assert_ne!(fresh, alpha);
+    assert_eq!(titles(&r).len(), 3);
+    assert_eq!(r.be.game_detail(&fresh).unwrap().sources[0].id, copy);
+    sync_now(&r);
+    assert_eq!(titles(&r).len(), 3);
+    assert_eq!(r.be.game_detail(&alpha).unwrap().sources.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [only.clone()]);
+    // A lone copy cannot be split from its own game.
+    assert!(r.be.split_source(&alpha, &only).is_err());
+}

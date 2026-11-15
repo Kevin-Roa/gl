@@ -350,6 +350,7 @@ impl Backend for DemoBackend {
             hero_custom: st.art_over.contains_key(&(id.clone(), false)),
             achievements: (sd.hours > 5.0 && s.iter().any(|x| x.provider.0 == "steam")).then(|| (((sd.hours * 1.7) as u32).min(40), 48)),
             metadata_note: None,
+            duplicates: Vec::new(),
             game,
             sources: s.clone(),
             hue: sd.hue,

@@ -408,7 +408,7 @@ pub struct PaletteState {
 
 /// Width of the centred top-bar search button, the size the palette grows from.
 pub fn search_button_w(t: &Theme) -> gpui::Pixels {
-    t.s(150.0)
+    t.s(t.search_button.width())
 }
 
 const OPEN_SECS: f32 = 0.18;
@@ -747,9 +747,9 @@ impl AppRoot {
                     .justify_between()
                     .gap(t.s(10.0))
                     .cursor_pointer()
-                    .bg(if i == sel { t.tinted(0.16) } else { transparent() })
+                    .bg(if i == sel { t.sel_bg(0.16) } else { transparent() })
                     .border_l_2()
-                    .border_color(if i == sel { t.accent } else { transparent() })
+                    .border_color(if i == sel { t.sel_rail() } else { transparent() })
                     .hover(move |s| s.bg(t.tinted(0.10)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.run_hit(hit.clone(), false, window, cx)))
                     .child(
@@ -980,10 +980,14 @@ mod tests {
     fn hidden_games_follow_exclude_setting() {
         let rows = [row("secret", "Secret Game", true, true), row("open", "Open Game", false, true)];
         let c = ctx(Page::Home, false, false);
+        // "secret" appears only in this game's title; a common word such as "game" also matches many
+        // setting names and could push the game out of the top results as settings are added.
         let mut excl = index(false, &rows, true, UsageStats::default());
-        assert!(!search(&mut excl, "game", &c, 10).iter().any(|h| h.id == "g:secret"));
+        assert!(!search(&mut excl, "secret", &c, 10).iter().any(|h| h.id == "g:secret"));
         let mut incl = index(false, &rows, false, UsageStats::default());
-        assert!(search(&mut incl, "game", &c, 10).iter().any(|h| h.id == "g:secret"));
+        assert!(search(&mut incl, "secret", &c, 10).iter().any(|h| h.id == "g:secret"));
+        // The visible game is found either way.
+        assert!(search(&mut excl, "open", &c, 10).iter().any(|h| h.id == "g:open"));
     }
 
     #[test]

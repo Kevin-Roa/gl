@@ -19,7 +19,7 @@ use std::{
     },
 };
 
-use gl_art::{GenParams, Generator, LevelGrid, Mask};
+use gl_art::{Dither, GenParams, Generator, LevelGrid, Mask, Quant};
 
 use crate::{
     art::{fit_for, real_grid},
@@ -42,8 +42,8 @@ pub struct GridKey {
     pub light: bool,
     /// Real art (true) or the generated landscape (false).
     pub real: bool,
-    /// Ordered dithering on (true) or flat banded levels.
-    pub dither: bool,
+    /// Dither pattern and tone count (`Dither::Off` as the pattern for flat banded levels).
+    pub dither: Quant,
     /// Palette-banded levels (true) or smooth tone (real art only).
     pub banded: bool,
     /// Tinted with the game's palette (true) or in the artwork's original colours (real art only).
@@ -77,6 +77,35 @@ fn mask_from(c: u8) -> Option<Mask> {
     })
 }
 
+/// Flag byte bits for the pattern: bit 0 says a pattern is on (as before patterns existed), bits 3-5
+/// hold its index in `Dither::ALL` and bits 6-7 the tone count (0 five, 1 three, 2 two). Files from
+/// before patterns have bit 0 and no index: the default pattern, five tones.
+fn dither_bits(q: Quant) -> u8 {
+    let ix = Dither::ALL.iter().position(|x| *x == q.pattern).unwrap_or(0) as u8;
+    let tones = match q.tone_count() {
+        3 => 1,
+        2 => 2,
+        _ => 0,
+    };
+    (q.pattern != Dither::Off) as u8 | ix << 3 | tones << 6
+}
+
+fn dither_from_bits(b: u8) -> Quant {
+    let tones = match b >> 6 {
+        1 => 3,
+        2 => 2,
+        _ => 5,
+    };
+    if b & 1 == 0 {
+        return Quant::new(Dither::Off, tones);
+    }
+    let pattern = match (b >> 3) & 7 {
+        0 => Dither::Bayer4,
+        ix => Dither::ALL.get(ix as usize).copied().unwrap_or_default(),
+    };
+    Quant::new(pattern, tones)
+}
+
 /// Content signature of a decoded image (FNV-1a over size and pixels).
 pub fn art_sig(a: &ArtImage) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((a.w as u64) << 32 | a.h as u64);
@@ -97,7 +126,7 @@ pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> L
             let params = GenParams::from_hash(hash);
             let t = 4.0 + (hash % 400) as f32 / 10.0;
             let mut g = LevelGrid::default();
-            gen_.no_dither = !key.dither;
+            gen_.dither = key.dither;
             gen_.levels(&mut g, gw, gh, &params, t, key.mask, None, 0.0);
             g
         }
@@ -105,7 +134,7 @@ pub fn compute(gen_: &mut Generator, key: &GridKey, art: Option<&ArtImage>) -> L
 }
 
 fn file_for(dir: &Path, key: &GridKey) -> PathBuf {
-    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, key.dither, key.banded, key.tint);
+    let name = format!("{}|{}|{}x{}|{}|{}|{}|{}|{}|{}", key.id, key.variant, key.gw, key.gh, mask_code(key.mask), key.light, key.real, format_args!("{}{}", key.dither.pattern.id(), key.dither.tone_count()), key.banded, key.tint);
     dir.join(format!("{:016x}.lg", gl_core::stable_hash(&name)))
 }
 
@@ -117,7 +146,7 @@ fn encode(key: &GridKey, sig: u64, g: &LevelGrid) -> Vec<u8> {
     b.extend_from_slice(&key.gw.to_le_bytes());
     b.extend_from_slice(&key.gh.to_le_bytes());
     b.extend_from_slice(&key.variant.to_le_bytes());
-    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, key.dither as u8 | (!key.banded as u8) << 1 | (!key.tint as u8) << 2]);
+    b.extend_from_slice(&[mask_code(key.mask), key.light as u8, key.real as u8, dither_bits(key.dither) | (!key.banded as u8) << 1 | (!key.tint as u8) << 2]);
     b.extend_from_slice(&(id.len() as u16).to_le_bytes());
     b.extend_from_slice(id);
     b.extend_from_slice(&g.levels);
@@ -134,7 +163,7 @@ fn decode(b: &[u8]) -> Option<(GridKey, u64, LevelGrid)> {
     let gw = u32::from_le_bytes(b[12..16].try_into().ok()?);
     let gh = u32::from_le_bytes(b[16..20].try_into().ok()?);
     let variant = u32::from_le_bytes(b[20..24].try_into().ok()?);
-    let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, b[27] & 1 != 0);
+    let (mask, light, real, dither) = (mask_from(b[24])?, b[25] != 0, b[26] != 0, dither_from_bits(b[27]));
     let banded = b[27] & 2 == 0;
     let tint = b[27] & 4 == 0;
     let n = u16::from_le_bytes(b[28..30].try_into().ok()?) as usize;
@@ -468,7 +497,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(real: bool) -> GridKey {
-        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: true, banded: true, tint: true }
+        GridKey { id: "game-1".into(), variant: 0, gw: 24, gh: 32, mask: Mask::Cover, light: false, real, dither: Quant::default(), banded: true, tint: true }
     }
 
     fn art(v: u8) -> Arc<ArtImage> {
@@ -495,6 +524,25 @@ mod tests {
         let (k2, sig, g2) = decode(&encode(&k, 77, &g)).unwrap();
         assert_eq!((k2, sig, g2.levels), (k, 77, g.levels));
         assert!(decode(b"junk").is_none());
+    }
+
+    #[test]
+    fn every_dither_pattern_survives_the_file_format_and_gets_its_own_file() {
+        let g = LevelGrid::new(24, 32);
+        let dir = Path::new("/c");
+        let mut files = std::collections::HashSet::new();
+        for d in Dither::ALL {
+            for tones in [5u8, 3, 2] {
+                let k = GridKey { dither: Quant::new(d, tones), ..key(true) };
+                assert_eq!(decode(&encode(&k, 1, &g)).unwrap().0, k, "{d:?} {tones}");
+                assert!(files.insert(file_for(dir, &k)), "{d:?} {tones} shares a cache file");
+            }
+        }
+        // A file written before patterns existed (bit 0 set, no index) is the default look.
+        assert_eq!(dither_from_bits(0b001), Quant::default());
+        assert_eq!(dither_from_bits(0b010), Quant::new(Dither::Off, 5));
+        // Unrelated flag bits (banded/tint) do not leak into the pattern or tones.
+        assert_eq!(dither_from_bits(dither_bits(Quant::new(Dither::Dots, 3)) | 0b110), Quant::new(Dither::Dots, 3));
     }
 
     #[test]

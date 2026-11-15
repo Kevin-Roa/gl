@@ -17,7 +17,7 @@ use gpui::{
 use crate::{
     edit::Editor,
     focus::{NodeKind, tracker},
-    style::{FONT_MONO, FONT_UI, Theme},
+    style::{FONT_MONO, Theme, typeface},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -378,6 +378,7 @@ fn field_box(id: impl Into<ElementId>, st: &InputState, placeholder: &str, focus
         .px(t.s(if key { 14.0 } else { 10.0 }))
         .flex()
         .items_center()
+        .rounded(t.corner())
         .border_1()
         .border_color(if focused || key { t.accent } else { t.border_strong })
         .bg(if key { t.surface2_hsla() } else { t.surface_hsla() })
@@ -393,7 +394,7 @@ fn paint_field(shared: &Rc<RefCell<Shared>>, focus: &FocusHandle, placeholder: &
     let font_size = if key { t.s(17.0) } else if masked { t.s(13.0 * 1.7) } else { t.s(13.0) };
     let lh = t.s(if key { 26.0 } else { 18.0 });
     let focused = focus.is_focused(window);
-    let base = font(if key { FONT_MONO } else { FONT_UI });
+    let base = font(if key { FONT_MONO } else { typeface().family() });
     let text_color = if key { t.accent_hi } else { t.text };
     {
         let mut sh = shared.borrow_mut();

@@ -40,6 +40,31 @@ pub enum GField {
     Year,
 }
 
+/// Which optional sections of the game page are shown (`game.show_*`). The header, About and the
+/// sources card (where each store's copy is launched or installed) are always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GameSections {
+    details: bool,
+    achievements: bool,
+    notes: bool,
+    screenshots: bool,
+    playtime: bool,
+    duplicates: bool,
+}
+
+impl GameSections {
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        Self {
+            details: p.bool("game.show_details"),
+            achievements: p.bool("game.show_achievements"),
+            notes: p.bool("game.show_notes"),
+            screenshots: p.bool("game.show_screenshots"),
+            playtime: p.bool("game.show_playtime"),
+            duplicates: p.bool("game.show_duplicates"),
+        }
+    }
+}
+
 impl AppRoot {
     fn gfield(&self, f: GField) -> &InputState {
         let g = &self.game;
@@ -291,6 +316,42 @@ impl AppRoot {
         cx.notify();
     }
 
+    // ---- duplicates --------------------------------------------------------------------------
+
+    /// Fold the entry `from` into the open game. Reversible: split its copies back out under Owned on.
+    fn merge_duplicate(&mut self, from: &GameId, into: &GameId, title: &str, cx: &mut Context<Self>) {
+        match self.backend.merge_games(from, into) {
+            Ok(_) => {
+                self.reload_game(into);
+                self.toast(format!("Merged \u{201C}{title}\u{201D} into this game. Split a copy under Owned on to undo."), cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+        cx.notify();
+    }
+
+    fn split_copy(&mut self, game: &GameId, source: &gl_core::SourceId, cx: &mut Context<Self>) {
+        match self.backend.split_source(game, source) {
+            Ok(_) => {
+                self.reload_game(game);
+                self.toast("Split into its own game. Find it in your library.", cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+        cx.notify();
+    }
+
+    fn dismiss_duplicate(&mut self, game: &GameId, other: &GameId, cx: &mut Context<Self>) {
+        match self.backend.dismiss_duplicate(game, other) {
+            Ok(()) => {
+                self.reload_game(game);
+                self.toast("Okay, they stay separate", cx);
+            }
+            Err(e) => self.toast(e.to_string(), cx),
+        }
+        cx.notify();
+    }
+
     // ---- art ---------------------------------------------------------------------------------
 
     pub(crate) fn apply_art(&mut self, id: &GameId, kind: ArtKind, choice: ArtChoice, done_msg: String, cx: &mut Context<Self>) {
@@ -407,7 +468,7 @@ impl AppRoot {
         let id_b = id.clone();
         let id_i = id.clone();
         let id_c = id.clone();
-        let hero_h = 420.0 * t.scale.min(1.15);
+        let hero_h = crate::app::game_hero_height(t.scale, t.game_header);
         let pad = t.pad(44.0);
         add_scroller(&self.game.scroll);
         let launching = self.launching.as_ref() == Some(&id);
@@ -582,6 +643,7 @@ impl AppRoot {
             .map(|i| self.art_box(d.game.id.as_str(), 10 + i, (d.hue + i as f32 * 9.0) % 360.0, d.sat, (200.0 * t.scale.min(1.2), 112.0 * t.scale.min(1.2)), Mask::Shot, &t, window, cx))
             .collect();
 
+        let sections = GameSections::from_prefs(self.prefs(cx));
         let left = div()
             .flex_1()
             .min_w_0()
@@ -589,10 +651,10 @@ impl AppRoot {
             .flex_col()
             .gap(t.s(22.0))
             .child(about)
-            .child(div().flex().flex_col().child(eyebrow("Details", &t)).child(div().h(t.s(6.0))).children(meta_rows))
-            .child(achievements)
-            .child(notes)
-            .children((d.screenshots > 0).then(|| {
+            .children(sections.details.then(|| div().flex().flex_col().child(eyebrow("Details", &t)).child(div().h(t.s(6.0))).children(meta_rows)))
+            .children(sections.achievements.then_some(achievements))
+            .children(sections.notes.then_some(notes))
+            .children((sections.screenshots && d.screenshots > 0).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -607,9 +669,9 @@ impl AppRoot {
             .flex()
             .flex_col()
             .gap(t.s(22.0))
-            .child(self.playtime_card(&d, &t, now))
+            .children(sections.playtime.then(|| self.playtime_card(&d, &t, now)))
             .child(self.sources_card(&d, &t, this_running, window, cx))
-            ;
+            .children(if sections.duplicates { self.duplicates_card(&d, &t, cx) } else { None });
 
         let hints = self.hint_bar(&[(UiAction::Up, "Move"), (UiAction::Confirm, "Select"), (UiAction::Context, "Play / stop"), (UiAction::Back, "Back")], &t, cx);
         self.pin_hints(hints);
@@ -693,6 +755,13 @@ impl AppRoot {
                 let sid = s.id.clone();
                 let installed = s.installed;
                 let key = format!("src-play-{i}");
+                // A lone copy has nothing to be split from.
+                let split = (d.sources.len() > 1).then(|| {
+                    let (gid, sid) = (d.game.id.clone(), s.id.clone());
+                    button(SharedString::from(format!("src-split-{i}")), "Split", BtnKind::Subtle, &t)
+                        .h(t.target(24.0))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.split_copy(&gid, &sid, cx)))
+                });
                 div()
                     .py(t.s(10.0))
                     .flex()
@@ -705,10 +774,17 @@ impl AppRoot {
                             .justify_between()
                             .child(div().flex().items_center().gap(t.s(8.0)).child(div().text_size(t.s(14.0)).child(provider_label(&s.provider.0))).child(tag(if installed { "Installed" } else { "Not installed" }, &t)))
                             .child(
-                                button(SharedString::from(key.clone()), "Launch", if installed && !this_running { BtnKind::Ghost } else { BtnKind::Subtle }, &t)
-                                    .h(t.target(24.0))
-                                    .disabled(!installed || this_running)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play_source(&gid, sid.clone(), &key, window, cx))),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.s(6.0))
+                                    .children(split)
+                                    .child(
+                                        button(SharedString::from(key.clone()), "Launch", if installed && !this_running { BtnKind::Ghost } else { BtnKind::Subtle }, &t)
+                                            .h(t.target(24.0))
+                                            .disabled(!installed || this_running)
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.play_source(&gid, sid.clone(), &key, window, cx))),
+                                    ),
                             ),
                     )
                     .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(format!(
@@ -724,6 +800,57 @@ impl AppRoot {
             .collect();
         div().flex().flex_col().child(eyebrow("Owned on", &t)).children(rows).into_any_element()
     }
+
+    /// Other entries that look like this game, each with Merge and "Not the same". Hidden when there are none.
+    fn duplicates_card(&self, d: &GameDetail, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if d.duplicates.is_empty() {
+            return None;
+        }
+        let t = *t;
+        let rows: Vec<AnyElement> = d
+            .duplicates
+            .iter()
+            .enumerate()
+            .map(|(i, dup)| {
+                let (this_id, other, title) = (d.game.id.clone(), dup.id.clone(), dup.title.clone());
+                let (this_id2, other2) = (this_id.clone(), other.clone());
+                let stores = dup.providers.iter().map(|p| provider_label(p)).collect::<Vec<_>>().join(", ");
+                div()
+                    .py(t.s(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(t.s(6.0))
+                    .child(div().text_size(t.s(14.0)).child(SharedString::from(dup.title.clone())))
+                    .child(div().font_family(FONT_MONO).text_size(t.s(10.5)).text_color(t.faint).child(SharedString::from(format!("{stores}  /  {:.0}% match", dup.score * 100.0))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(t.s(6.0))
+                            .child(
+                                button(SharedString::from(format!("dup-merge-{i}")), "Merge into this game", BtnKind::Ghost, &t)
+                                    .h(t.target(24.0))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.merge_duplicate(&other, &this_id, &title, cx))),
+                            )
+                            .child(
+                                button(SharedString::from(format!("dup-no-{i}")), "Not the same", BtnKind::Subtle, &t)
+                                    .h(t.target(24.0))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.dismiss_duplicate(&this_id2, &other2, cx))),
+                            ),
+                    )
+                    .child(hairline(&t))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .child(eyebrow("Possible duplicates", &t))
+                .child(div().pt(t.s(6.0)).text_size(t.s(12.0)).text_color(t.dim).child("These look like the same game. Merging moves their copies, playtime, tags and collections here."))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
 }
 
 fn fmt_clock(secs: u64) -> String {
@@ -732,7 +859,30 @@ fn fmt_clock(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_clock;
+    use super::{GameSections, fmt_clock};
+    use serde_json::json;
+
+    fn prefs(pairs: &[(&str, serde_json::Value)]) -> crate::style::Prefs {
+        crate::style::Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn game_sections_default_to_all_shown_and_each_toggle_is_independent() {
+        let keys = ["game.show_details", "game.show_achievements", "game.show_notes", "game.show_screenshots", "game.show_playtime", "game.show_duplicates"];
+        for key in keys {
+            assert_eq!(crate::schema::find_def(key).map(|d| d.default), Some(crate::schema::Dv::B(true)), "{key}");
+        }
+        let all = GameSections::from_prefs(&prefs(&[]));
+        assert_eq!(all, GameSections { details: true, achievements: true, notes: true, screenshots: true, playtime: true, duplicates: true });
+        assert_eq!(GameSections::from_prefs(&prefs(&[("game.show_notes", json!(false))])), GameSections { notes: false, ..all });
+        assert_eq!(GameSections::from_prefs(&prefs(&[("game.show_screenshots", json!(false))])), GameSections { screenshots: false, ..all });
+        assert_eq!(GameSections::from_prefs(&prefs(&[("game.show_playtime", json!(false))])), GameSections { playtime: false, ..all });
+        assert_eq!(GameSections::from_prefs(&prefs(&[("game.show_duplicates", json!(false))])), GameSections { duplicates: false, ..all });
+        // Everything off at once is allowed.
+        let off: Vec<_> = keys.iter().map(|k| (*k, json!(false))).collect();
+        let none = GameSections::from_prefs(&prefs(&off));
+        assert_eq!(none, GameSections { details: false, achievements: false, notes: false, screenshots: false, playtime: false, duplicates: false });
+    }
 
     #[test]
     fn clock_formats() {

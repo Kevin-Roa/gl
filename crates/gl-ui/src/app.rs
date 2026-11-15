@@ -30,7 +30,7 @@ use crate::{
     pad::PadState,
     palette::{PaletteIndex, PaletteState},
     schema::Section,
-    style::{FONT_MONO, FONT_UI, Prefs, Theme, ease, lerp_hue, rgb_hsla, transparent},
+    style::{FONT_MONO, FONT_UI, Prefs, Theme, ease, lerp_hue, rgb_hsla},
 };
 
 actions!(
@@ -379,8 +379,13 @@ pub fn nav_for_key(key: &str) -> Option<Nav> {
 }
 
 /// Height of the "Recently played" row pinned to the bottom of Home.
-pub fn home_recent_height(scale: f32) -> f32 {
-    148.0 * scale.min(1.2) * 1.4 + scale * 104.0
+pub fn home_recent_height(scale: f32, cover_aspect: f32, recent_scale: f32, text_trim: f32) -> f32 {
+    if recent_scale <= 0.0 {
+        return 0.0;
+    }
+    // Covers shrink with the row; the heading and padding around them do not. `text_trim` is how much
+    // shorter the cards are for showing less text under the cover (0 for title and details).
+    148.0 * scale.min(1.2) * recent_scale * cover_aspect + scale * (104.0 - text_trim)
 }
 
 /// Height reserved for the pinned hint bar.
@@ -389,18 +394,45 @@ pub fn footer_height(scale: f32) -> f32 {
 }
 
 /// Home: the selected-game section takes whatever the recent row and hint bar leave.
-pub fn home_hero_height(content_h: f32, scale: f32) -> f32 {
-    (content_h - home_recent_height(scale)).max(220.0)
+pub fn home_hero_height(content_h: f32, scale: f32, cover_aspect: f32, recent_scale: f32, text_trim: f32) -> f32 {
+    (content_h - home_recent_height(scale, cover_aspect, recent_scale, text_trim)).max(220.0)
 }
 
 /// Library hero: the 150px header plus art that runs on behind the filter bar and list, fading out.
 pub const LIBRARY_HERO_H: f32 = 290.0;
 
-pub fn hero_target(route: &Route, content_h: f32, scale: f32) -> (f32, Mask) {
+/// Height of the game page header; the hero art and the page layout both use it.
+pub fn game_hero_height(scale: f32, header: f32) -> f32 {
+    420.0 * scale.min(1.15) * header
+}
+
+/// Height of the library page's title and search header. The original is 150. A shorter header
+/// never goes below what its title, count and search box need at the current UI `scale`, and a
+/// taller one is simply scaled up.
+pub fn library_header_height(scale: f32, header: f32) -> f32 {
+    const BASE: f32 = 150.0;
+    if header >= 1.0 { BASE * header } else { (BASE * header).max(scale * 84.0).min(BASE) }
+}
+
+/// Page layout inputs that decide how tall the shared hero art is on each page.
+#[derive(Clone, Copy, Debug)]
+pub struct HeroLayout {
+    pub scale: f32,
+    pub cover_aspect: f32,
+    pub recent_scale: f32,
+    pub game_header: f32,
+    pub library_header: f32,
+    /// How much shorter Home's recent cards are for showing less text under the cover (design px).
+    pub home_text_trim: f32,
+}
+
+pub fn hero_target(route: &Route, content_h: f32, l: HeroLayout) -> (f32, Mask) {
+    let scale = l.scale;
     match route {
-        Route::Home => (home_hero_height(content_h, scale), Mask::Left),
-        Route::Game(_) => (420.0 * scale.min(1.15), Mask::Page),
-        Route::Library => (LIBRARY_HERO_H, Mask::Dim),
+        Route::Home => (home_hero_height(content_h, scale, l.cover_aspect, l.recent_scale, l.home_text_trim), Mask::Left),
+        Route::Game(_) => (game_hero_height(scale, l.game_header), Mask::Page),
+        // The hero runs on behind the filters and list, so it grows and shrinks with the header.
+        Route::Library => (LIBRARY_HERO_H - 150.0 + library_header_height(scale, l.library_header), Mask::Dim),
         Route::Profile => (170.0, Mask::Dim),
         Route::Settings => (96.0, Mask::Dim),
         Route::Profiles => (content_h, Mask::Tv),
@@ -859,7 +891,10 @@ impl AppRoot {
         self.menu = None;
         self.gm = None;
         crate::decrypt::new_page();
-        let motion = cx.global::<Prefs>().d.motion;
+        let (motion, speed) = {
+            let d = &cx.global::<Prefs>().d;
+            (d.motion, d.motion_speed)
+        };
         {
             let mut f = self.fx.borrow_mut();
             if let Some(cur) = f.focused.take() {
@@ -868,7 +903,7 @@ impl AppRoot {
         }
         self.hero_from = self.hero_h_now;
         self.route_started = Instant::now();
-        self.transition_ms = if motion { 220.0 } else { 0.0 };
+        self.transition_ms = if motion { 220.0 * speed } else { 0.0 };
         if !self.keep_forward {
             self.forward.clear();
         }
@@ -1251,8 +1286,9 @@ impl AppRoot {
             self.window_active = active;
             cx.notify();
         }
+        let toast_life = Duration::from_secs_f32(cx.global::<Prefs>().d.toast_life);
         if let Some((_, at)) = &self.toast
-            && at.elapsed() > Duration::from_millis(2600) {
+            && at.elapsed() > toast_life {
                 self.toast = None;
                 cx.notify();
             }
@@ -1354,7 +1390,10 @@ impl AppRoot {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
-        let motion = cx.global::<Prefs>().d.motion;
+        let (motion, speed) = {
+            let d = &cx.global::<Prefs>().d;
+            (d.motion, d.motion_speed)
+        };
         let (th, ts) = match (&self.route, &self.selected, &self.profile) {
             (Route::Profiles, _, _) => match &self.onboard {
                 Some(ob) => (ob.wiz.hue, 0.5),
@@ -1365,7 +1404,7 @@ impl AppRoot {
             _ => (190.0, 0.5),
         };
         let mut busy = false;
-        let k = if motion { 1.0 - (-dt * 9.0).exp() } else { 1.0 };
+        let k = if motion { 1.0 - (-dt * 9.0 / speed).exp() } else { 1.0 };
         let dh = ((th - self.tint_hue + 540.0).rem_euclid(360.0) - 180.0).abs();
         if dh > 0.3 || (ts - self.tint_sat).abs() > 0.004 {
             self.tint_hue = lerp_hue(self.tint_hue, th, k);
@@ -1634,11 +1673,22 @@ impl AppRoot {
         let (safe_x, safe_y) = (f32::from(vp.width) * safe, f32::from(vp.height) * safe);
         let (vw, vh) = (f32::from(vp.width) - 2.0 * safe_x, f32::from(vp.height) - 2.0 * safe_y);
         let top_h = if matches!(self.route, Route::Profiles) { 0.0 } else { f32::from(t.target(44.0)) };
-        let footer_h = footer_height(t.scale);
+        let footer_h = d.hint_style.footer_height(t.scale);
         let content_h = (vh - top_h - footer_h).max(0.0);
 
         // Shared hero layer: height eases between page targets.
-        let (target_h, mask) = hero_target(&self.route, content_h, t.scale);
+        let (target_h, mask) = hero_target(
+            &self.route,
+            content_h,
+            HeroLayout {
+                scale: t.scale,
+                cover_aspect: t.cover_aspect,
+                recent_scale: t.recent_scale,
+                game_header: t.game_header,
+                library_header: t.library_header,
+                home_text_trim: t.home_card_text.trim(),
+            },
+        );
         let p = ease(self.transition_progress());
         let target_h = if matches!(self.route, Route::Settings) && vw < 900.0 { 0.0 } else { target_h };
         self.hero_h_now = self.hero_from + (target_h - self.hero_from) * p;
@@ -1653,9 +1703,12 @@ impl AppRoot {
                 particles: false,
                 density: d.density,
                 parallax: d.parallax,
-                dither: d.dither,
+                dither: d.dither_mode(),
                 banded: d.banded,
                 tint: d.tint,
+                particle_shape: d.particle_shape,
+                motion_speed: d.motion_speed,
+                art_dim: d.art_dim,
             });
             hero.accent = t.accent_rgb;
             hero.ambient = d.ambient;
@@ -1664,6 +1717,7 @@ impl AppRoot {
                 pl.enabled = d.particles;
                 pl.motion = d.motion;
                 pl.density = d.density;
+                pl.set_shape(d.particle_shape);
                 pl.cell = d.art_scale as f32;
                 pl.hero = (top_h, self.hero_h_now);
                 pl.set_colors(&gl_art::Palette::for_theme(hero.hue(), self.tint_sat.max(0.2), d.light), t.accent_rgb);
@@ -1698,9 +1752,12 @@ impl AppRoot {
                 particles: d.particles,
                 density: d.density,
                 parallax: d.parallax,
-                dither: d.dither,
+                dither: d.dither_mode(),
                 banded: d.banded,
                 tint: d.tint,
+                particle_shape: d.particle_shape,
+                motion_speed: d.motion_speed,
+                art_dim: d.art_dim,
             });
             pv.accent = t.accent_rgb;
             if let Some(r) = &self.selected {
@@ -1755,7 +1812,8 @@ impl AppRoot {
             .overflow_hidden()
             .child(div().absolute().size_full().child(page));
         // Controls and hints stay at the bottom of the window on every page.
-        let footer = self.pinned_hints.take().map(|hints| {
+        // Hidden hints are still taken so a stale bar never lingers into the next frame.
+        let footer = self.pinned_hints.take().filter(|_| footer_h > 0.0).map(|hints| {
             div()
                 .w_full()
                 .flex_none()
@@ -1861,11 +1919,12 @@ impl AppRoot {
         }
         if let Some((msg, at)) = &self.toast {
             let age = at.elapsed().as_secs_f32();
-            let a = if d.motion { (1.0 - ((age - 2.2) / 0.4).clamp(0.0, 1.0)).min((age / 0.15).clamp(0.0, 1.0)) } else { 1.0 };
+            let a = crate::style::toast_alpha(age, d.toast_life, d.motion);
+            let spot = div().absolute();
+            // Top toasts sit just under the top bar; bottom ones above the hint bar.
+            let spot = if d.toast_top { spot.top(px(top_h) + t.s(16.0)) } else { spot.bottom(t.s(28.0) + px(footer_h)) };
             root = root.child(
-                div()
-                    .absolute()
-                    .bottom(t.s(28.0) + px(footer_h))
+                spot
                     .w_full()
                     .flex()
                     .justify_center()
@@ -1958,7 +2017,10 @@ impl AppRoot {
 
     fn render_topbar(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
-        let motion = cx.global::<Prefs>().d.motion;
+        let (motion, wordmark) = {
+            let d = &cx.global::<Prefs>().d;
+            (d.motion, d.wordmark)
+        };
         let phase = if motion { (self.started.elapsed().as_millis() / 110) as usize } else { 0 };
         let activity: Option<String> = if let Some(id) = &self.unlocking {
             let _ = id;
@@ -2000,14 +2062,14 @@ impl AppRoot {
             .bg(rgb_hsla(t.bg, 0.8))
             .border_b_1()
             .border_color(t.border)
-            .child(
+            .children(wordmark.then(|| {
                 div()
                     .font_family(FONT_MONO)
                     .text_size(t.s(15.0))
                     .text_color(t.accent_hi)
                     .mr(t.s(14.0))
-                    .child("gl_"),
-            )
+                    .child("gl_")
+            }))
             .children(tabs.into_iter().enumerate().map(|(i, (label, route))| {
                 let sel = self.route.same_page(&route);
                 let r = route.clone();
@@ -2015,8 +2077,9 @@ impl AppRoot {
                 button(SharedString::from(format!("tab-{i}")), label, BtnKind::Subtle, &t)
                     .h(t.target(28.0))
                     .text_color(if sel { t.text } else { t.dim })
+                    .bg(t.tab_fill(sel))
                     .border_b_1()
-                    .border_color(if sel { t.accent } else { transparent() })
+                    .border_color(t.tab_line(sel))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(r.clone(), cx)))
             }))
             .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
@@ -2051,6 +2114,7 @@ impl AppRoot {
                 button("top-profile", initial, BtnKind::Ghost, &t)
                     .w(t.s(32.0))
                     .px(px(0.0))
+                    .rounded(t.avatar_radius(32.0))
                     .bg(rgb_hsla(mix_hue(&t, hue), 1.0))
                     .text_color(t.on_accent)
                     .border_color(if menu_open || on_settings { t.accent } else { t.border })
@@ -2064,7 +2128,7 @@ impl AppRoot {
                     // Occlude: this sits over the title bar's drag region, which on Windows would
                     // otherwise take the click as a caption press.
                     div().occlude().child(
-                        button("top-palette", "Search  Ctrl K", BtnKind::Ghost, &t)
+                        button("top-palette", t.search_button.text(), BtnKind::Ghost, &t)
                             .w(crate::palette::search_button_w(&t))
                             .justify_center()
                             .font_family(FONT_MONO)
@@ -2198,16 +2262,58 @@ mod key_tests {
 
     #[test]
     fn home_gives_the_selected_game_the_majority_of_the_page() {
-        for scale in [0.9_f32, 1.0, 1.25, 1.5] {
-            let content = 1080.0 * scale;
-            let hero = home_hero_height(content, scale);
-            let row = home_recent_height(scale);
-            assert!(hero > row * 1.5, "scale {scale}: hero {hero} row {row}");
-            assert!((hero + row - content).abs() < 0.5, "the two sections fill the body");
-            assert!(footer_height(scale) > 0.0);
+        use crate::style::{CardText, DEFAULT_COVER_ASPECT, cover_aspect_factor};
+        // Every cover shape, row size and card text, not just the defaults.
+        for aspect in ["tall", "poster", "square", "wide"].map(cover_aspect_factor) {
+            for recent in ["full", "small", "hidden"].map(crate::style::recent_row_scale) {
+                for trim in ["full", "title", "none"].map(|id| CardText::from_id(id).trim()) {
+                    for scale in [0.9_f32, 1.0, 1.25, 1.5] {
+                        let content = 1080.0 * scale;
+                        let hero = home_hero_height(content, scale, aspect, recent, trim);
+                        let row = home_recent_height(scale, aspect, recent, trim);
+                        assert!(hero > row * 1.5, "aspect {aspect} recent {recent} trim {trim} scale {scale}: hero {hero} row {row}");
+                        assert!((hero + row - content).abs() < 0.5, "the two sections fill the body");
+                        assert!(footer_height(scale) > 0.0);
+                    }
+                }
+            }
         }
         // Tiny windows never collapse the selected section.
-        assert!(home_hero_height(300.0, 1.0) >= 220.0);
-        assert_eq!(hero_target(&Route::Home, 800.0, 1.0).0, home_hero_height(800.0, 1.0));
+        assert!(home_hero_height(300.0, 1.0, DEFAULT_COVER_ASPECT, 1.0, 0.0) >= 220.0);
+        let layout = HeroLayout { scale: 1.0, cover_aspect: 1.4, recent_scale: 1.0, game_header: 1.0, library_header: 1.0, home_text_trim: 0.0 };
+        assert_eq!(hero_target(&Route::Home, 800.0, layout).0, home_hero_height(800.0, 1.0, 1.4, 1.0, 0.0));
+        // Less text under the cards makes the row shorter, never taller, and the title-only trim is exact.
+        assert!(home_recent_height(1.0, 1.4, 1.0, CardText::None.trim()) < home_recent_height(1.0, 1.4, 1.0, CardText::Title.trim()));
+        assert!(home_recent_height(1.0, 1.4, 1.0, CardText::Title.trim()) < home_recent_height(1.0, 1.4, 1.0, 0.0));
+        assert_eq!(CardText::Full.trim(), 0.0);
+        assert_eq!(home_recent_height(1.0, 1.4, 1.0, 16.0), home_recent_height(1.0, 1.4, 1.0, 0.0) - 16.0);
+        assert_eq!(hero_target(&Route::Home, 800.0, HeroLayout { home_text_trim: 16.0, ..layout }).0, home_hero_height(800.0, 1.0, 1.4, 1.0, 16.0));
+        // The library header: 150 and a 290 hero by default; the hero follows the header exactly.
+        assert_eq!(library_header_height(1.0, 1.0), 150.0);
+        assert_eq!(hero_target(&Route::Library, 800.0, layout).0, LIBRARY_HERO_H);
+        for scale in [0.9f32, 1.0, 1.15, 1.5, 1.95] {
+            let (c, s, t) = (library_header_height(scale, 0.8), library_header_height(scale, 1.0), library_header_height(scale, 1.25));
+            assert!(c <= s && s < t, "scale {scale}: {c} {s} {t}");
+            assert_eq!(s, 150.0, "standard stays exactly 150 at scale {scale}");
+            assert!(c >= (scale * 84.0).min(150.0), "compact never drops below its content at scale {scale}");
+            let l = HeroLayout { scale, library_header: 0.8, ..layout };
+            assert_eq!(hero_target(&Route::Library, 800.0, l).0, LIBRARY_HERO_H - 150.0 + c);
+        }
+        assert!(library_header_height(1.0, 0.8) < 150.0);
+        // The game page header: the original 420 by default, shorter or taller by the setting, and
+        // the page layout and the hero art ask the same function so they cannot disagree.
+        let game = Route::Game(gl_core::GameId::new("x"));
+        assert_eq!(hero_target(&game, 800.0, layout).0, 420.0);
+        assert_eq!(hero_target(&game, 800.0, HeroLayout { game_header: 0.75, ..layout }).0, 315.0);
+        assert_eq!(hero_target(&game, 800.0, HeroLayout { scale: 1.5, ..layout }).0, game_hero_height(1.5, 1.0));
+        assert!(game_hero_height(1.0, 0.75) < game_hero_height(1.0, 1.0) && game_hero_height(1.0, 1.0) < game_hero_height(1.0, 1.25));
+        // The recent row is taller for taller covers, shorter when small, and gone when hidden.
+        assert!(home_recent_height(1.0, 1.5, 1.0, 0.0) > home_recent_height(1.0, 1.0, 1.0, 0.0));
+        assert!(home_recent_height(1.0, 1.4, 0.75, 0.0) < home_recent_height(1.0, 1.4, 1.0, 0.0));
+        assert_eq!(home_recent_height(1.0, 1.4, 0.0, 0.0), 0.0);
+        // Hidden: the selected game gets the whole body, whatever text the cards would have had.
+        assert_eq!(home_hero_height(1000.0, 1.0, 1.4, 0.0, 16.0), 1000.0);
+        // Full keeps the original formula exactly.
+        assert_eq!(home_recent_height(1.0, 1.4, 1.0, 0.0), 148.0 * 1.0 * 1.4 + 104.0);
     }
 }

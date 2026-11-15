@@ -71,8 +71,8 @@ pub struct Generator {
     ridges: [Vec<f32>; 3],
     mask_key: Option<(usize, usize, Mask)>,
     mask: Vec<f32>,
-    /// Skip the ordered-dither pattern (flat banded levels).
-    pub no_dither: bool,
+    /// Pattern and tone count used to reduce the landscape to levels (`Dither::Off` for flat bands).
+    pub dither: crate::Quant,
 }
 
 impl Generator {
@@ -155,7 +155,7 @@ impl Generator {
                     }
                 }
                 val *= self.mask[row + x];
-                out.levels[row + x] = quantize_opt(val, x, y, !self.no_dither);
+                out.levels[row + x] = quantize_opt(val, x, y, self.dither);
             }
         }
     }

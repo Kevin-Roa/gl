@@ -1,4 +1,4 @@
-use crate::{LevelGrid, Mask, bayer::quantize_opt};
+use crate::{LevelGrid, Mask, Quant, bayer::quantize_opt};
 
 /// Dither a real image. `luma` is `sw x sh` 8-bit luminance.
 /// Area-downsamples to `w x h`, contrast-stretches (2nd..98th percentile), masks,
@@ -25,7 +25,7 @@ pub fn quantize_luma_opt(
     h: usize,
     mask: Mask,
     shift: f32,
-    dither: bool,
+    dither: impl Into<Quant>,
 ) -> LevelGrid {
     quantize_luma_mode(luma, sw, sh, w, h, mask, shift, dither, true)
 }
@@ -41,9 +41,10 @@ pub fn quantize_luma_mode(
     h: usize,
     mask: Mask,
     shift: f32,
-    dither: bool,
+    dither: impl Into<Quant>,
     banded: bool,
 ) -> LevelGrid {
+    let dither = dither.into();
     assert_eq!(luma.len(), sw * sh);
     let mut grid = LevelGrid::new(w, h);
     grid.smooth = !banded;
@@ -147,7 +148,7 @@ pub struct PlaceOpts {
     pub pad: usize,
     /// Flip luma so bright art lands on a light page colour.
     pub invert: bool,
-    pub dither: bool,
+    pub dither: Quant,
     pub banded: bool,
 }
 
@@ -334,7 +335,7 @@ mod tests {
         let (sw, sh) = (40, 40);
         let luma: Vec<u8> = (0..sw * sh).map(|i| 40 + (i % sw) as u8 * 5).collect();
         let place = Placement { src: (0, 0, sw, sh), dest: (2, 0, 6, 8) };
-        let o = PlaceOpts { mask: Mask::None, pad: 0, invert: false, dither: false, banded: true };
+        let o = PlaceOpts { mask: Mask::None, pad: 0, invert: false, dither: crate::Dither::Off.into(), banded: true };
         let g = quantize_placed(&luma, sw, sh, place, 10, 8, o);
         for y in 0..8 {
             assert_eq!(g.levels[y * 10], 0);

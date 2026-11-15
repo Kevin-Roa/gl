@@ -293,6 +293,17 @@ pub enum ArtChoice {
     Reset,
 }
 
+/// Another library entry that is probably the same game as the one being viewed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateInfo {
+    pub id: GameId,
+    pub title: String,
+    /// Store ids of the copies it holds (`steam`, `gog`, ...).
+    pub providers: Vec<String>,
+    /// Title similarity, 0..=1.
+    pub score: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameDetail {
     pub game: Game,
@@ -319,6 +330,8 @@ pub struct GameDetail {
     pub achievements: Option<(u32, u32)>,
     /// Why details may be missing, e.g. "Offline mode is on".
     pub metadata_note: Option<String>,
+    /// Other entries that look like the same game and have not been dismissed, best match first.
+    pub duplicates: Vec<DuplicateInfo>,
 }
 
 impl GameDetail {
@@ -589,6 +602,21 @@ pub trait Backend: Send + Sync {
     /// Set, replace or clear the cover or hero art independently. Overrides survive re-syncs.
     fn set_art(&self, _id: &GameId, _kind: ArtKind, _choice: ArtChoice) -> Result<()> {
         Err(gl_core::Error::Unsupported("custom art".into()))
+    }
+
+    // Duplicates. Merges and splits are remembered, so later syncs keep them, and each undoes the other.
+    /// Fold `from` into `into`: its copies, playtime, tags and collections move over and the entry
+    /// goes away. Returns how many copies moved.
+    fn merge_games(&self, _from: &GameId, _into: &GameId) -> Result<usize> {
+        Err(gl_core::Error::Unsupported("merging games".into()))
+    }
+    /// Detach one copy of `game` into an entry of its own. Returns the new entry's id.
+    fn split_source(&self, _game: &GameId, _source: &SourceId) -> Result<GameId> {
+        Err(gl_core::Error::Unsupported("splitting games".into()))
+    }
+    /// Stop suggesting that `a` and `b` are the same game.
+    fn dismiss_duplicate(&self, _a: &GameId, _b: &GameId) -> Result<()> {
+        Err(gl_core::Error::Unsupported("merging games".into()))
     }
 
     // Launching

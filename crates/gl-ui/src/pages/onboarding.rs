@@ -451,6 +451,7 @@ impl AppRoot {
         div()
             .w(t.s(size))
             .h(t.s(size))
+            .rounded(t.avatar_radius(size))
             .flex_none()
             .flex()
             .items_center()
@@ -477,7 +478,7 @@ impl AppRoot {
             .text_size(t.s(13.0))
             .text_color(t.text)
             .hover(move |s| s.bg(t.surface2_hsla()))
-            .focus_visible(move |s| s.border_color(t.accent_hi))
+            .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
             .child(
                 div()
                     .w(t.s(16.0))
@@ -677,7 +678,7 @@ impl AppRoot {
                             .border_2()
                             .border_color(if i == sel { t.text } else { t.border_strong })
                             .cursor_pointer()
-                            .focus_visible(move |s| s.border_color(t.accent_hi))
+                            .focus_visible(move |s| s.border_color(t.ring(t.accent_hi)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(ob) = this.onboard.as_mut() {
                                     ob.wiz.set_hue(hue);

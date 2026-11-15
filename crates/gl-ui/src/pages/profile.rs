@@ -122,6 +122,58 @@ pub struct ProfileData {
     recent: Vec<GameRow>,
 }
 
+/// Which blocks of the profile page are shown (`profile.show_*`). The header and the row of headline
+/// numbers (games, installed, hidden, playtime) are always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProfileSections {
+    playstyle: bool,
+    facts: bool,
+    completion: bool,
+    weekly: bool,
+    breakdowns: bool,
+    activity: bool,
+}
+
+impl ProfileSections {
+    const KEYS: [&'static str; 6] = [
+        "profile.show_playstyle",
+        "profile.show_facts",
+        "profile.show_completion",
+        "profile.show_weekly",
+        "profile.show_breakdowns",
+        "profile.show_activity",
+    ];
+
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        let [playstyle, facts, completion, weekly, breakdowns, activity] = Self::KEYS.map(|k| p.bool(k));
+        Self { playstyle, facts, completion, weekly, breakdowns, activity }
+    }
+}
+
+/// Which of the five headline numbers at the top of the profile page are shown
+/// (`profile.stat_*`). With all five off the whole row goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeadlineStats {
+    games: bool,
+    installed: bool,
+    hidden: bool,
+    total: bool,
+    last_30: bool,
+}
+
+impl HeadlineStats {
+    const KEYS: [&'static str; 5] = ["profile.stat_games", "profile.stat_installed", "profile.stat_hidden", "profile.stat_total", "profile.stat_last30"];
+
+    fn from_prefs(p: &crate::style::Prefs) -> Self {
+        let [games, installed, hidden, total, last_30] = Self::KEYS.map(|k| p.bool(k));
+        Self { games, installed, hidden, total, last_30 }
+    }
+
+    fn any(self) -> bool {
+        self.games || self.installed || self.hidden || self.total || self.last_30
+    }
+}
+
 impl AppRoot {
     pub fn render_profile(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *t;
@@ -140,6 +192,8 @@ impl AppRoot {
         };
         let (s, fun, recent) = (&data.s, &data.fun, &data.recent);
         let now = now_unix();
+        let sections = ProfileSections::from_prefs(self.prefs(cx));
+        let headline = HeadlineStats::from_prefs(self.prefs(cx));
         let hue = self.profile.as_ref().map(|p| p.hue).unwrap_or(190.0);
         let avatar = gl_art::Palette::for_theme(hue, 0.55, t.light).0[2];
         let name = self.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -326,7 +380,7 @@ impl AppRoot {
                             .flex()
                             .items_end()
                             .gap(t.s(16.0))
-                            .child(div().w(t.s(64.0)).h(t.s(64.0)).flex_none().border_2().border_color(t.border_strong).bg(rgb_hsla(avatar, 1.0)))
+                            .child(div().w(t.s(64.0)).h(t.s(64.0)).flex_none().rounded(t.avatar_radius(64.0)).border_2().border_color(t.border_strong).bg(rgb_hsla(avatar, 1.0)))
                             .child(
                                 div()
                                     .flex()
@@ -358,35 +412,35 @@ impl AppRoot {
                     .flex()
                     .flex_col()
                     .gap(t.s(28.0))
-                    .child(
+                    .children(headline.any().then(|| {
                         div()
                             .flex()
                             .gap(t.s(14.0))
-                            .child(stat("Games", s.games.to_string()))
-                            .child(stat("Installed", s.installed.to_string()))
-                            .child(stat("Hidden", s.hidden.to_string()))
-                            .child(stat("Total playtime", fmt_hours(s.total_secs)))
-                            .child(stat("Last 30 days", fmt_hours(s.last_30_days_secs))),
-                    )
-                    .child(div().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Playstyle", &t)).child(badges))
-                    .child(div().flex().flex_wrap().gap(t.s(14.0)).children(facts))
-                    .child(completion)
-                    .child(div().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Hours per week (last 12)", &t)).child(weeks))
-                    .child(
+                            .children(headline.games.then(|| stat("Games", s.games.to_string())))
+                            .children(headline.installed.then(|| stat("Installed", s.installed.to_string())))
+                            .children(headline.hidden.then(|| stat("Hidden", s.hidden.to_string())))
+                            .children(headline.total.then(|| stat("Total playtime", fmt_hours(s.total_secs))))
+                            .children(headline.last_30.then(|| stat("Last 30 days", fmt_hours(s.last_30_days_secs))))
+                    }))
+                    .children(sections.playstyle.then(|| div().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Playstyle", &t)).child(badges)))
+                    .children(sections.facts.then(|| div().flex().flex_wrap().gap(t.s(14.0)).children(facts)))
+                    .children(sections.completion.then_some(completion))
+                    .children(sections.weekly.then(|| div().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Hours per week (last 12)", &t)).child(weeks)))
+                    .children(sections.breakdowns.then(|| {
                         div()
                             .flex()
                             .gap(t.s(40.0))
                             .child(panel("Most played", top_rows))
                             .child(panel("By store", prov_rows))
-                            .child(panel("By genre", genre_rows)),
-                    )
-                    .child(
+                            .child(panel("By genre", genre_rows))
+                    }))
+                    .children(sections.activity.then(|| {
                         div()
                             .flex()
                             .gap(t.s(40.0))
                             .child(panel("Recent activity", activity))
-                            .child(div().flex_1().min_w_0().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Games owned per store", &t)).child(store_chips)),
-                    ),
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap(t.s(8.0)).child(eyebrow("Games owned per store", &t)).child(store_chips))
+                    })),
             );
         div().relative().size_full().child(page).child(crate::components::scrollbar("sb-profile", &self.profile_scroll, &t)).into_any_element()
     }
@@ -395,6 +449,58 @@ impl AppRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prefs(pairs: &[(&str, serde_json::Value)]) -> crate::style::Prefs {
+        crate::style::Prefs::new(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn headline_stats_default_to_all_five_and_each_toggle_is_independent() {
+        use serde_json::json;
+        for key in HeadlineStats::KEYS {
+            assert_eq!(crate::schema::find_def(key).map(|d| d.default), Some(crate::schema::Dv::B(true)), "{key}");
+        }
+        let all = HeadlineStats::from_prefs(&prefs(&[]));
+        assert_eq!(all, HeadlineStats { games: true, installed: true, hidden: true, total: true, last_30: true });
+        assert!(all.any());
+        let expect = [
+            HeadlineStats { games: false, ..all },
+            HeadlineStats { installed: false, ..all },
+            HeadlineStats { hidden: false, ..all },
+            HeadlineStats { total: false, ..all },
+            HeadlineStats { last_30: false, ..all },
+        ];
+        for (key, want) in HeadlineStats::KEYS.iter().zip(expect) {
+            assert_eq!(HeadlineStats::from_prefs(&prefs(&[(*key, json!(false))])), want, "{key}");
+        }
+        // The row exists while any number does, and goes only when all five are off.
+        let off: Vec<_> = HeadlineStats::KEYS.iter().map(|k| (*k, json!(false))).collect();
+        assert!(!HeadlineStats::from_prefs(&prefs(&off)).any());
+        let one_left: Vec<_> = HeadlineStats::KEYS.iter().skip(1).map(|k| (*k, json!(false))).collect();
+        assert!(HeadlineStats::from_prefs(&prefs(&one_left)).any());
+    }
+
+    #[test]
+    fn profile_sections_default_to_all_shown_and_each_toggle_is_independent() {
+        use serde_json::json;
+        for key in ProfileSections::KEYS {
+            assert_eq!(crate::schema::find_def(key).map(|d| d.default), Some(crate::schema::Dv::B(true)), "{key}");
+        }
+        let all = ProfileSections::from_prefs(&prefs(&[]));
+        assert_eq!(all, ProfileSections { playstyle: true, facts: true, completion: true, weekly: true, breakdowns: true, activity: true });
+        // Each key controls exactly its own block.
+        let expect = [
+            ProfileSections { playstyle: false, ..all },
+            ProfileSections { facts: false, ..all },
+            ProfileSections { completion: false, ..all },
+            ProfileSections { weekly: false, ..all },
+            ProfileSections { breakdowns: false, ..all },
+            ProfileSections { activity: false, ..all },
+        ];
+        for (key, want) in ProfileSections::KEYS.iter().zip(expect) {
+            assert_eq!(ProfileSections::from_prefs(&prefs(&[(*key, json!(false))])), want, "{key}");
+        }
+    }
 
     fn row(title: &str, secs: u64) -> GameRow {
         GameRow {

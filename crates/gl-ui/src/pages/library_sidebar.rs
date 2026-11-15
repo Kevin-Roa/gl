@@ -25,6 +25,8 @@ impl AppRoot {
     #[allow(clippy::too_many_arguments)]
     fn side_row(&self, id: String, label: String, count: Option<usize>, active: bool, t: &Theme, on_click: impl Fn(&mut AppRoot, &mut Context<AppRoot>) + 'static, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let t = *t;
+        // Row counts are optional; the status rows' own text (such as the hidden-games toggle) is not.
+        let count = count.filter(|_| self.prefs(cx).bool("library.sidebar_counts"));
         div()
             .id(SharedString::from(id.clone()))
             .group(SharedString::from(id))
@@ -36,8 +38,8 @@ impl AppRoot {
             .gap(t.s(6.0))
             .cursor_pointer()
             .border_l_2()
-            .border_color(if active { t.accent } else { transparent() })
-            .bg(if active { t.tinted(0.14) } else { transparent() })
+            .border_color(if active { t.sel_rail() } else { transparent() })
+            .bg(if active { t.sel_bg(0.14) } else { transparent() })
             .text_size(t.s(12.5))
             .text_color(if active { t.text } else { t.dim })
             .hover(move |s| s.bg(t.tinted(0.08)).text_color(t.text))
@@ -171,7 +173,7 @@ impl AppRoot {
         }
         col = col.child(actions);
 
-        let frame = div().relative().w(t.s(SIDEBAR_W)).h_full().flex_none().bg(rgb_hsla(t.bg, 0.94)).border_color(t.border);
+        let frame = div().relative().w(gpui::px(sidebar_width(&t))).h_full().flex_none().bg(rgb_hsla(t.bg, 0.94)).border_color(t.border);
         let frame = if right { frame.border_l_1() } else { frame.border_r_1() };
         frame
             .child(div().id("lib-sidebar").size_full().overflow_y_scroll().track_scroll(&self.org.side_scroll).child(div().pt(t.s(8.0)).font_weight(FontWeight::NORMAL).child(col)))
@@ -378,6 +380,48 @@ impl AppRoot {
 
     /// Width the sidebar takes, for column math.
     pub fn sidebar_px(t: &Theme) -> f32 {
-        f32::from(t.s(SIDEBAR_W)) + 1.0
+        sidebar_width(t) + 1.0
+    }
+}
+
+/// The sidebar's width in px: one function for the frame and for the library's column math, so the
+/// grid is always laid out for the width the sidebar really has.
+pub fn sidebar_width(t: &Theme) -> f32 {
+    f32::from(t.s(SIDEBAR_W * t.sidebar_k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{Prefs, sidebar_width_factor};
+    use serde_json::json;
+
+    fn theme(width: &str, display: &str) -> Theme {
+        let p = Prefs::new([("library.sidebar_width".to_string(), json!(width)), ("display.mode".to_string(), json!(display))].into());
+        Theme::new(&p.d, 200.0, 0.5)
+    }
+
+    #[test]
+    fn sidebar_width_setting_scales_the_sidebar_and_standard_is_the_original() {
+        let Some(crate::schema::Kind::Choice(opts)) = crate::schema::find_def("library.sidebar_width").map(|d| d.kind) else {
+            panic!("library.sidebar_width must be a Choice");
+        };
+        assert_eq!(opts.iter().map(|(v, _)| *v).collect::<Vec<_>>(), ["narrow", "standard", "wide"]);
+        assert_eq!(crate::schema::find_def("library.sidebar_width").map(|d| d.default), Some(crate::schema::Dv::S("standard")));
+        assert_eq!(sidebar_width_factor("nope"), 1.0);
+        for mode in ["desktop", "handheld", "tv"] {
+            let (n, s, w) = (sidebar_width(&theme("narrow", mode)), sidebar_width(&theme("standard", mode)), sidebar_width(&theme("wide", mode)));
+            assert!(n < s && s < w, "{mode}: {n} {s} {w}");
+            // Standard is exactly what the constant always produced.
+            assert_eq!(s, f32::from(theme("standard", mode).s(SIDEBAR_W)), "{mode}");
+            // The column math reserves the width plus the 1px border, whatever the width.
+            assert_eq!(AppRoot::sidebar_px(&theme("wide", mode)), w + 1.0);
+        }
+        assert_eq!(sidebar_width(&theme("standard", "desktop")), 232.0);
+    }
+
+    #[test]
+    fn sidebar_counts_default_on() {
+        assert_eq!(crate::schema::find_def("library.sidebar_counts").map(|d| d.default), Some(crate::schema::Dv::B(true)));
     }
 }

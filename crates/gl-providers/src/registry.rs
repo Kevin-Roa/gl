@@ -1,8 +1,8 @@
 //! Provider registry and the manual (user-entered) provider.
 
 use crate::{
-    emulator::EmulatorProvider, epic::EpicProvider, gog::GogProvider, itch::ItchProvider,
-    steam::SteamProvider, xbox::XboxProvider,
+    amazon::AmazonProvider, emulator::EmulatorProvider, epic::EpicProvider, gog::GogProvider,
+    itch::ItchProvider, registry_stores::{BattlenetProvider, EaProvider}, steam::SteamProvider, ubisoft::UbisoftProvider, xbox::XboxProvider,
 };
 use gl_core::{Capability, DiscoveredGame, Provider, ProviderId, Result, ScanOptions};
 use std::{collections::BTreeMap, sync::Arc};
@@ -61,6 +61,11 @@ pub fn default_registry() -> ProviderRegistry {
     r.register(Arc::new(GogProvider::new()));
     r.register(Arc::new(ItchProvider::new()));
     r.register(Arc::new(XboxProvider::new()));
+    r.register(Arc::new(AmazonProvider::new()));
+    r.register(Arc::new(crate::humble::HumbleProvider));
+    r.register(Arc::new(UbisoftProvider::new()));
+    r.register(Arc::new(EaProvider::new()));
+    r.register(Arc::new(BattlenetProvider::new()));
     r.register(Arc::new(EmulatorProvider::new()));
     r.register(Arc::new(ManualProvider));
     r
@@ -77,7 +82,10 @@ mod tests {
         let ids: Vec<_> = r.all().iter().map(|p| p.id().0).collect();
         assert_eq!(
             ids,
-            ["emu", "epic", "gog", "itch", "manual", "steam", "xbox"]
+            [
+                "amazon", "battlenet", "ea", "emu", "epic", "gog", "humble", "itch", "manual", "steam",
+                "ubisoft", "xbox"
+            ]
         );
         assert_eq!(r.get(&ProviderId::new("steam")).unwrap().name(), "Steam");
         assert_eq!(r.get(&ProviderId::new("gog")).unwrap().name(), "GOG");

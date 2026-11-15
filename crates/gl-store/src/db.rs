@@ -258,6 +258,76 @@ impl ProfileDb {
             > 0)
     }
 
+    /// Detaches `source` from its game into `game` (created if new) and records a split so later
+    /// syncs keep it there. Play sessions from that source follow it. Atomic. Undo with
+    /// [`merge_games`](Self::merge_games).
+    pub fn split_source(&mut self, source: &SourceId, game: &Game) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        put_game(&tx, game)?;
+        let moved = tx.execute(
+            "UPDATE sources SET game_id = ?2 WHERE id = ?1",
+            params![source.as_str(), game.id.as_str()],
+        )?;
+        if moved == 0 {
+            return Err(Error::NotFound(format!("source {source}")));
+        }
+        tx.execute(
+            "UPDATE play_sessions SET game_id = ?2 WHERE source_id = ?1",
+            params![source.as_str(), game.id.as_str()],
+        )?;
+        clear_overrides_of(&tx, source)?;
+        // A source paired with itself marks only that source, not whatever it used to sit beside.
+        tx.execute(
+            "INSERT INTO merge_overrides(a, b, kind) VALUES(?1, ?1, 'split')",
+            [source.as_str()],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// Folds game `from` into `into`: its sources, play sessions, tags and collection
+    /// memberships move over and the `from` row is removed. Each moved source is recorded as
+    /// force-merged with one of `into`'s sources. Returns how many sources moved. Atomic.
+    pub fn merge_games(&mut self, from: &GameId, into: &GameId) -> Result<usize> {
+        if from == into {
+            return Err(Error::Other("a game cannot be merged into itself".into()));
+        }
+        let tx = self.conn.transaction()?;
+        for id in [from, into] {
+            let known = tx.query_row("SELECT count(*) FROM games WHERE id = ?1", [id.as_str()], |r| r.get::<_, i64>(0))?;
+            if known == 0 {
+                return Err(Error::NotFound(format!("game {id}")));
+            }
+        }
+        let ids = |game: &GameId| -> Result<Vec<SourceId>> {
+            let mut stmt = tx.prepare("SELECT id FROM sources WHERE game_id = ?1 ORDER BY id")?;
+            let rows = stmt.query_map([game.as_str()], |r| Ok(SourceId::new(r.get::<_, String>(0)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let anchor = ids(into)?.into_iter().next();
+        let moved = ids(from)?;
+        for s in &moved {
+            clear_overrides_of(&tx, s)?;
+            if let Some(a) = &anchor {
+                let (x, y) = ordered(a, s);
+                tx.execute(
+                    "INSERT INTO merge_overrides(a, b, kind) VALUES(?1, ?2, 'merge')",
+                    params![x.as_str(), y.as_str()],
+                )?;
+            }
+        }
+        let (f, i) = (from.as_str(), into.as_str());
+        tx.execute("UPDATE sources SET game_id = ?2 WHERE game_id = ?1", params![f, i])?;
+        tx.execute("UPDATE play_sessions SET game_id = ?2 WHERE game_id = ?1", params![f, i])?;
+        tx.execute("INSERT OR IGNORE INTO tags(game_id, tag) SELECT ?2, tag FROM tags WHERE game_id = ?1", params![f, i])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_games(collection_id, game_id) SELECT collection_id, ?2 FROM collection_games WHERE game_id = ?1",
+            params![f, i],
+        )?;
+        tx.execute("DELETE FROM games WHERE id = ?1", [f])?;
+        tx.commit()?;
+        Ok(moved.len())
+    }
+
     pub fn get_game(&self, id: &GameId) -> Result<Option<Game>> {
         let mut f = GameFilter {
             hidden: HiddenFilter::Include,
@@ -941,6 +1011,12 @@ fn ordered<'a>(a: &'a SourceId, b: &'a SourceId) -> (&'a SourceId, &'a SourceId)
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// Forget every merge or split decision that mentions `source`.
+fn clear_overrides_of(conn: &Connection, source: &SourceId) -> Result<()> {
+    conn.execute("DELETE FROM merge_overrides WHERE a = ?1 OR b = ?1", [source.as_str()])?;
+    Ok(())
+}
+
 fn kind_str(k: MergeKind) -> &'static str {
     match k {
         MergeKind::Merge => "merge",
@@ -989,6 +1065,49 @@ mod tests {
 
     fn ids(games: &[Game]) -> Vec<&str> {
         games.iter().map(|g| g.id.as_str()).collect()
+    }
+
+    #[test]
+    fn merge_then_split_moves_sources_sessions_and_user_data() {
+        let mut d = db();
+        d.upsert_game(&game("a", "Hades")).unwrap();
+        d.upsert_game(&game("b", "Hades II")).unwrap();
+        d.upsert_source(&source("s-a", "a", "steam", true)).unwrap();
+        d.upsert_source(&source("s-b", "b", "gog", true)).unwrap();
+        d.set_tags(&GameId::new("b"), &["Roguelike".into()]).unwrap();
+        let c = d.create_collection("Run").unwrap();
+        d.add_to_collection(c, &GameId::new("b")).unwrap();
+        d.record_session_start(&GameId::new("b"), &SourceId::new("s-b"), 100).unwrap();
+
+        assert_eq!(d.merge_games(&GameId::new("b"), &GameId::new("a")).unwrap(), 1);
+        assert!(d.get_game(&GameId::new("b")).unwrap().is_none());
+        assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 2);
+        assert_eq!(d.sessions_for_game(&GameId::new("a")).unwrap().len(), 1);
+        assert_eq!(d.get_game(&GameId::new("a")).unwrap().unwrap().tags, vec!["Roguelike".to_string()]);
+        assert_eq!(d.collections_for_game(&GameId::new("a")).unwrap(), vec![c]);
+        let o = d.list_merge_overrides().unwrap();
+        assert_eq!((o.len(), o[0].kind), (1, MergeKind::Merge));
+
+        d.split_source(&SourceId::new("s-b"), &game("b2", "Hades II")).unwrap();
+        assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 1);
+        assert_eq!(d.sources_for_game(&GameId::new("b2")).unwrap().len(), 1);
+        assert_eq!(d.sessions_for_game(&GameId::new("b2")).unwrap().len(), 1);
+        assert!(d.sessions_for_game(&GameId::new("a")).unwrap().is_empty());
+        let o = d.list_merge_overrides().unwrap();
+        assert_eq!((o.len(), o[0].kind, &o[0].a, &o[0].b), (1, MergeKind::Split, &SourceId::new("s-b"), &SourceId::new("s-b")));
+    }
+
+    #[test]
+    fn merge_and_split_reject_bad_input_without_changes() {
+        let mut d = db();
+        d.upsert_game(&game("a", "A")).unwrap();
+        d.upsert_source(&source("s-a", "a", "steam", true)).unwrap();
+        assert!(d.merge_games(&GameId::new("a"), &GameId::new("a")).is_err());
+        assert!(d.merge_games(&GameId::new("a"), &GameId::new("nope")).is_err());
+        assert!(d.split_source(&SourceId::new("missing"), &game("x", "X")).is_err());
+        assert!(d.get_game(&GameId::new("x")).unwrap().is_none(), "failed split must roll back the new game");
+        assert!(d.list_merge_overrides().unwrap().is_empty());
+        assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 1);
     }
 
     #[test]
