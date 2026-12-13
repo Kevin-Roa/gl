@@ -30,7 +30,15 @@ pub enum Dither {
 }
 
 impl Dither {
-    pub const ALL: [Dither; 7] = [Self::Off, Self::Bayer2, Self::Bayer4, Self::Bayer8, Self::Dots, Self::Lines, Self::Grain];
+    pub const ALL: [Dither; 7] = [
+        Self::Off,
+        Self::Bayer2,
+        Self::Bayer4,
+        Self::Bayer8,
+        Self::Dots,
+        Self::Lines,
+        Self::Grain,
+    ];
 
     /// Settings id (`theme.dither_pattern`).
     pub fn id(self) -> &'static str {
@@ -47,7 +55,10 @@ impl Dither {
 
     /// The pattern for a settings id; unknown ids give the default.
     pub fn from_id(id: &str) -> Self {
-        Self::ALL.into_iter().find(|d| d.id() == id).unwrap_or_default()
+        Self::ALL
+            .into_iter()
+            .find(|d| d.id() == id)
+            .unwrap_or_default()
     }
 
     /// Threshold for cell (x, y) in 0.0..1.0 (always below 1).
@@ -61,7 +72,8 @@ impl Dither {
             Self::Dots => DOTS[(y & 3) * 4 + (x & 3)] as f32 / 16.0,
             Self::Lines => (y & 3) as f32 / 4.0,
             Self::Grain => {
-                let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+                let mut h =
+                    (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
                 h ^= h >> 15;
                 h = h.wrapping_mul(0x2C1B_3C6D);
                 h ^= h >> 12;
@@ -83,7 +95,12 @@ fn bayer8(x: usize, y: usize) -> u8 {
     let (x, y) = (x & 7, y & 7);
     let xy = x ^ y;
     let bit = |v: usize, i: usize| ((v >> i) & 1) as u8;
-    (bit(y, 2) << 0) | (bit(xy, 2) << 1) | (bit(y, 1) << 2) | (bit(xy, 1) << 3) | (bit(y, 0) << 4) | (bit(xy, 0) << 5)
+    bit(y, 2)
+        | (bit(xy, 2) << 1)
+        | (bit(y, 1) << 2)
+        | (bit(xy, 1) << 3)
+        | (bit(y, 0) << 4)
+        | (bit(xy, 0) << 5)
 }
 
 /// How art is reduced to palette levels: a dither pattern and how many tones it may use.
@@ -112,7 +129,10 @@ impl Quant {
 
 impl Default for Quant {
     fn default() -> Self {
-        Self { pattern: Dither::Bayer4, tones: 5 }
+        Self {
+            pattern: Dither::Bayer4,
+            tones: 5,
+        }
     }
 }
 
@@ -167,7 +187,10 @@ mod tests {
         assert_eq!(Quant::default(), Quant::new(Dither::Bayer4, 5));
         for i in 0..400usize {
             let v = (i % 101) as f32 / 100.0;
-            assert_eq!(quantize_opt(v, i % 7, i % 5, Quant::default()), quantize(v, i % 7, i % 5));
+            assert_eq!(
+                quantize_opt(v, i % 7, i % 5, Quant::default()),
+                quantize(v, i % 7, i % 5)
+            );
         }
         // Unknown tone counts mean all five.
         assert_eq!(Quant::new(Dither::Bayer4, 0).tone_count(), 5);
@@ -179,12 +202,21 @@ mod tests {
         for (tones, allowed) in [(2u8, &[0u8, 4][..]), (3, &[0, 2, 4][..])] {
             for d in Dither::ALL {
                 for i in 0..2000usize {
-                    let lv = quantize_opt((i % 101) as f32 / 100.0, i % 13, i % 11, Quant::new(d, tones));
+                    let lv = quantize_opt(
+                        (i % 101) as f32 / 100.0,
+                        i % 13,
+                        i % 11,
+                        Quant::new(d, tones),
+                    );
                     assert!(allowed.contains(&lv), "{d:?} {tones} tones gave level {lv}");
                 }
             }
             // A flat mid tone dithers to the right mix of the available levels.
-            let total: u32 = (0..64 * 64).map(|i| quantize_opt(0.4, i % 64, i / 64, Quant::new(Dither::Bayer8, tones)) as u32).sum();
+            let total: u32 = (0..64 * 64)
+                .map(|i| {
+                    quantize_opt(0.4, i % 64, i / 64, Quant::new(Dither::Bayer8, tones)) as u32
+                })
+                .sum();
             let avg = total as f32 / (64.0 * 64.0) / 4.0;
             assert!((avg - 0.4).abs() < 0.04, "{tones} tones: {avg}");
         }
@@ -198,8 +230,15 @@ mod tests {
 
     #[test]
     fn every_pattern_is_a_full_balanced_threshold_set() {
-        for (d, n) in [(Dither::Bayer2, 2usize), (Dither::Bayer4, 4), (Dither::Bayer8, 8), (Dither::Dots, 4)] {
-            let mut seen: Vec<u32> = (0..n * n).map(|i| (d.offset(i % n, i / n) * (n * n) as f32).round() as u32).collect();
+        for (d, n) in [
+            (Dither::Bayer2, 2usize),
+            (Dither::Bayer4, 4),
+            (Dither::Bayer8, 8),
+            (Dither::Dots, 4),
+        ] {
+            let mut seen: Vec<u32> = (0..n * n)
+                .map(|i| (d.offset(i % n, i / n) * (n * n) as f32).round() as u32)
+                .collect();
             seen.sort();
             assert_eq!(seen, (0..(n * n) as u32).collect::<Vec<_>>(), "{d:?}");
         }
@@ -217,12 +256,22 @@ mod tests {
     fn patterns_keep_average_intensity() {
         // Dithering a flat tone should average to that tone for every real pattern.
         // The 2x2 and line patterns only have four steps, so they land within a quarter step.
-        for (d, tol) in [(Dither::Bayer2, 0.07), (Dither::Bayer4, 0.03), (Dither::Bayer8, 0.03), (Dither::Dots, 0.03), (Dither::Lines, 0.07)] {
-            let total: u32 = (0..64 * 64).map(|i| quantize_opt(0.3, i % 64, i / 64, d) as u32).sum();
+        for (d, tol) in [
+            (Dither::Bayer2, 0.07),
+            (Dither::Bayer4, 0.03),
+            (Dither::Bayer8, 0.03),
+            (Dither::Dots, 0.03),
+            (Dither::Lines, 0.07),
+        ] {
+            let total: u32 = (0..64 * 64)
+                .map(|i| quantize_opt(0.3, i % 64, i / 64, d) as u32)
+                .sum();
             let avg = total as f32 / (64.0 * 64.0) / 4.0;
             assert!((avg - 0.3).abs() < tol, "{d:?} {avg}");
         }
-        let total: u32 = (0..128 * 128).map(|i| quantize_opt(0.3, i % 128, i / 128, Dither::Grain) as u32).sum();
+        let total: u32 = (0..128 * 128)
+            .map(|i| quantize_opt(0.3, i % 128, i / 128, Dither::Grain) as u32)
+            .sum();
         assert!((total as f32 / (128.0 * 128.0) / 4.0 - 0.3).abs() < 0.03);
     }
 

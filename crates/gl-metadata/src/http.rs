@@ -102,8 +102,17 @@ impl Http for UreqHttp {
         let shown = req.url.split(['?', '#']).next().unwrap_or("");
         let ms = t0.elapsed().as_millis() as u64;
         match &out {
-            Ok(r) => tracing::debug!(method = req.method, url = shown, status = r.status, bytes = r.body.len(), elapsed_ms = ms, "http request"),
-            Err(e) => tracing::warn!(method = req.method, url = shown, error = %e, elapsed_ms = ms, "http request failed"),
+            Ok(r) => tracing::debug!(
+                method = req.method,
+                url = shown,
+                status = r.status,
+                bytes = r.body.len(),
+                elapsed_ms = ms,
+                "http request"
+            ),
+            Err(e) => {
+                tracing::warn!(method = req.method, url = shown, error = %e, elapsed_ms = ms, "http request failed")
+            }
         }
         out
     }

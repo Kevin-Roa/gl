@@ -143,7 +143,7 @@ impl ProfileDb {
     fn init(conn: Connection, dir: Option<PathBuf>, key: Key, file: bool) -> Result<Self> {
         #[cfg(feature = "sqlcipher")]
         if file {
-            conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", &*key.hex()))?;
+            conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", *key.hex()))?;
         }
         // Fails here when the key is wrong or the file is not a database.
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
@@ -293,14 +293,20 @@ impl ProfileDb {
         }
         let tx = self.conn.transaction()?;
         for id in [from, into] {
-            let known = tx.query_row("SELECT count(*) FROM games WHERE id = ?1", [id.as_str()], |r| r.get::<_, i64>(0))?;
+            let known = tx.query_row(
+                "SELECT count(*) FROM games WHERE id = ?1",
+                [id.as_str()],
+                |r| r.get::<_, i64>(0),
+            )?;
             if known == 0 {
                 return Err(Error::NotFound(format!("game {id}")));
             }
         }
         let ids = |game: &GameId| -> Result<Vec<SourceId>> {
             let mut stmt = tx.prepare("SELECT id FROM sources WHERE game_id = ?1 ORDER BY id")?;
-            let rows = stmt.query_map([game.as_str()], |r| Ok(SourceId::new(r.get::<_, String>(0)?)))?;
+            let rows = stmt.query_map([game.as_str()], |r| {
+                Ok(SourceId::new(r.get::<_, String>(0)?))
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
         let anchor = ids(into)?.into_iter().next();
@@ -316,9 +322,18 @@ impl ProfileDb {
             }
         }
         let (f, i) = (from.as_str(), into.as_str());
-        tx.execute("UPDATE sources SET game_id = ?2 WHERE game_id = ?1", params![f, i])?;
-        tx.execute("UPDATE play_sessions SET game_id = ?2 WHERE game_id = ?1", params![f, i])?;
-        tx.execute("INSERT OR IGNORE INTO tags(game_id, tag) SELECT ?2, tag FROM tags WHERE game_id = ?1", params![f, i])?;
+        tx.execute(
+            "UPDATE sources SET game_id = ?2 WHERE game_id = ?1",
+            params![f, i],
+        )?;
+        tx.execute(
+            "UPDATE play_sessions SET game_id = ?2 WHERE game_id = ?1",
+            params![f, i],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO tags(game_id, tag) SELECT ?2, tag FROM tags WHERE game_id = ?1",
+            params![f, i],
+        )?;
         tx.execute(
             "INSERT OR IGNORE INTO collection_games(collection_id, game_id) SELECT collection_id, ?2 FROM collection_games WHERE game_id = ?1",
             params![f, i],
@@ -598,10 +613,12 @@ impl ProfileDb {
 
     /// Every (collection, game) pair, for building membership maps in one query.
     pub fn collection_memberships(&self) -> Result<Vec<(i64, GameId)>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT collection_id, game_id FROM collection_games ORDER BY collection_id")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, GameId::new(r.get::<_, String>(1)?))))?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT collection_id, game_id FROM collection_games ORDER BY collection_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, GameId::new(r.get::<_, String>(1)?)))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -633,7 +650,9 @@ impl ProfileDb {
         let mut stmt = self
             .conn
             .prepare("SELECT key, value FROM settings WHERE key LIKE ?1")?;
-        let rows = stmt.query_map([pattern], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map([pattern], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
             let (k, v) = row?;
@@ -889,25 +908,39 @@ fn migrate(conn: &Connection) -> Result<()> {
     let current: usize =
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if current > MIGRATIONS.len() {
-        tracing::error!(found = current, supported = MIGRATIONS.len(), "database schema is newer than this build");
+        tracing::error!(
+            found = current,
+            supported = MIGRATIONS.len(),
+            "database schema is newer than this build"
+        );
         return Err(Error::Other(format!(
             "database schema v{current} is newer than this build (v{})",
             MIGRATIONS.len()
         )));
     }
     if current < MIGRATIONS.len() {
-        tracing::info!(from = current, to = MIGRATIONS.len(), "migrating database schema");
+        tracing::info!(
+            from = current,
+            to = MIGRATIONS.len(),
+            "migrating database schema"
+        );
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
         let t0 = std::time::Instant::now();
         let tx = conn.unchecked_transaction()?;
-        let r = tx.execute_batch(sql).and_then(|_| tx.pragma_update(None, "user_version", i as i64 + 1));
+        let r = tx
+            .execute_batch(sql)
+            .and_then(|_| tx.pragma_update(None, "user_version", i as i64 + 1));
         if let Err(e) = r {
             tracing::error!(version = i + 1, error = %e, "database migration failed");
             return Err(e.into());
         }
         tx.commit()?;
-        tracing::debug!(version = i + 1, elapsed_ms = t0.elapsed().as_millis() as u64, "migration applied");
+        tracing::debug!(
+            version = i + 1,
+            elapsed_ms = t0.elapsed().as_millis() as u64,
+            "migration applied"
+        );
     }
     Ok(())
 }
@@ -1013,7 +1046,10 @@ fn ordered<'a>(a: &'a SourceId, b: &'a SourceId) -> (&'a SourceId, &'a SourceId)
 
 /// Forget every merge or split decision that mentions `source`.
 fn clear_overrides_of(conn: &Connection, source: &SourceId) -> Result<()> {
-    conn.execute("DELETE FROM merge_overrides WHERE a = ?1 OR b = ?1", [source.as_str()])?;
+    conn.execute(
+        "DELETE FROM merge_overrides WHERE a = ?1 OR b = ?1",
+        [source.as_str()],
+    )?;
     Ok(())
 }
 
@@ -1074,27 +1110,44 @@ mod tests {
         d.upsert_game(&game("b", "Hades II")).unwrap();
         d.upsert_source(&source("s-a", "a", "steam", true)).unwrap();
         d.upsert_source(&source("s-b", "b", "gog", true)).unwrap();
-        d.set_tags(&GameId::new("b"), &["Roguelike".into()]).unwrap();
+        d.set_tags(&GameId::new("b"), &["Roguelike".into()])
+            .unwrap();
         let c = d.create_collection("Run").unwrap();
         d.add_to_collection(c, &GameId::new("b")).unwrap();
-        d.record_session_start(&GameId::new("b"), &SourceId::new("s-b"), 100).unwrap();
+        d.record_session_start(&GameId::new("b"), &SourceId::new("s-b"), 100)
+            .unwrap();
 
-        assert_eq!(d.merge_games(&GameId::new("b"), &GameId::new("a")).unwrap(), 1);
+        assert_eq!(
+            d.merge_games(&GameId::new("b"), &GameId::new("a")).unwrap(),
+            1
+        );
         assert!(d.get_game(&GameId::new("b")).unwrap().is_none());
         assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 2);
         assert_eq!(d.sessions_for_game(&GameId::new("a")).unwrap().len(), 1);
-        assert_eq!(d.get_game(&GameId::new("a")).unwrap().unwrap().tags, vec!["Roguelike".to_string()]);
+        assert_eq!(
+            d.get_game(&GameId::new("a")).unwrap().unwrap().tags,
+            vec!["Roguelike".to_string()]
+        );
         assert_eq!(d.collections_for_game(&GameId::new("a")).unwrap(), vec![c]);
         let o = d.list_merge_overrides().unwrap();
         assert_eq!((o.len(), o[0].kind), (1, MergeKind::Merge));
 
-        d.split_source(&SourceId::new("s-b"), &game("b2", "Hades II")).unwrap();
+        d.split_source(&SourceId::new("s-b"), &game("b2", "Hades II"))
+            .unwrap();
         assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 1);
         assert_eq!(d.sources_for_game(&GameId::new("b2")).unwrap().len(), 1);
         assert_eq!(d.sessions_for_game(&GameId::new("b2")).unwrap().len(), 1);
         assert!(d.sessions_for_game(&GameId::new("a")).unwrap().is_empty());
         let o = d.list_merge_overrides().unwrap();
-        assert_eq!((o.len(), o[0].kind, &o[0].a, &o[0].b), (1, MergeKind::Split, &SourceId::new("s-b"), &SourceId::new("s-b")));
+        assert_eq!(
+            (o.len(), o[0].kind, &o[0].a, &o[0].b),
+            (
+                1,
+                MergeKind::Split,
+                &SourceId::new("s-b"),
+                &SourceId::new("s-b")
+            )
+        );
     }
 
     #[test]
@@ -1103,9 +1156,18 @@ mod tests {
         d.upsert_game(&game("a", "A")).unwrap();
         d.upsert_source(&source("s-a", "a", "steam", true)).unwrap();
         assert!(d.merge_games(&GameId::new("a"), &GameId::new("a")).is_err());
-        assert!(d.merge_games(&GameId::new("a"), &GameId::new("nope")).is_err());
-        assert!(d.split_source(&SourceId::new("missing"), &game("x", "X")).is_err());
-        assert!(d.get_game(&GameId::new("x")).unwrap().is_none(), "failed split must roll back the new game");
+        assert!(
+            d.merge_games(&GameId::new("a"), &GameId::new("nope"))
+                .is_err()
+        );
+        assert!(
+            d.split_source(&SourceId::new("missing"), &game("x", "X"))
+                .is_err()
+        );
+        assert!(
+            d.get_game(&GameId::new("x")).unwrap().is_none(),
+            "failed split must roll back the new game"
+        );
         assert!(d.list_merge_overrides().unwrap().is_empty());
         assert_eq!(d.sources_for_game(&GameId::new("a")).unwrap().len(), 1);
     }
@@ -1198,7 +1260,15 @@ mod tests {
     fn fill_details_only_fills_gaps_and_keeps_overrides_out_of_base() {
         let d = db();
         d.upsert_game(&game("g", "Base Title")).unwrap();
-        d.set_override(&GameId::new("g"), &GameOverride { title: Some("Mine".into()), summary: Some("my text".into()), ..Default::default() }).unwrap();
+        d.set_override(
+            &GameId::new("g"),
+            &GameOverride {
+                title: Some("Mine".into()),
+                summary: Some("my text".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let mut f = game("g", "Mine");
         f.summary = Some("my text".into());
         f.genres = vec!["RPG".into()];
@@ -1206,10 +1276,17 @@ mod tests {
         f.release_year = Some(2001);
         d.fill_game_details(&f).unwrap();
         let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
-        assert_eq!((got.title.as_str(), got.summary.as_deref()), ("Mine", Some("my text")));
-        assert_eq!((got.genres.clone(), got.developers.clone(), got.release_year), (vec!["RPG".to_string()], vec!["Dev".to_string()], Some(2001)));
+        assert_eq!(
+            (got.title.as_str(), got.summary.as_deref()),
+            ("Mine", Some("my text"))
+        );
+        assert_eq!(
+            (got.genres.clone(), got.developers.clone(), got.release_year),
+            (vec!["RPG".to_string()], vec!["Dev".to_string()], Some(2001))
+        );
         // Reset: the base row never absorbed the override.
-        d.set_override(&GameId::new("g"), &GameOverride::default()).unwrap();
+        d.set_override(&GameId::new("g"), &GameOverride::default())
+            .unwrap();
         let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
         assert_eq!(got.title, "Base Title");
         // Existing values are not replaced.
@@ -1218,7 +1295,10 @@ mod tests {
         g2.release_year = Some(1999);
         d.fill_game_details(&g2).unwrap();
         let got = d.get_game(&GameId::new("g")).unwrap().unwrap();
-        assert_eq!((got.genres, got.release_year), (vec!["RPG".to_string()], Some(2001)));
+        assert_eq!(
+            (got.genres, got.release_year),
+            (vec!["RPG".to_string()], Some(2001))
+        );
     }
 
     #[test]
@@ -1411,7 +1491,10 @@ mod tests {
         );
         assert_eq!(d.list_collections().unwrap()[0].game_count, 1);
         assert_eq!(d.collections_for_game(&GameId::new("b")).unwrap(), [col]);
-        assert_eq!(d.collection_memberships().unwrap(), [(col, GameId::new("b"))]);
+        assert_eq!(
+            d.collection_memberships().unwrap(),
+            [(col, GameId::new("b"))]
+        );
         assert_eq!(d.all_tags().unwrap(), [("coop".to_string(), 1)]);
 
         d.remove_from_collection(col, &GameId::new("b")).unwrap();
@@ -1501,8 +1584,10 @@ mod tests {
         );
         assert!(d.get_setting::<String>("scale").is_err());
         assert!(d.delete_setting("scale").unwrap());
-        d.set_setting("game.a.info", &serde_json::json!({"series": "X"})).unwrap();
-        d.set_setting("game.b.edit", &serde_json::json!({})).unwrap();
+        d.set_setting("game.a.info", &serde_json::json!({"series": "X"}))
+            .unwrap();
+        d.set_setting("game.b.edit", &serde_json::json!({}))
+            .unwrap();
         let found = d.settings_like("game.%.info").unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "game.a.info");

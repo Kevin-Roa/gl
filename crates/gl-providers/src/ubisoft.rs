@@ -3,9 +3,7 @@
 //! through the `uplay://` protocol. Windows only; elsewhere nothing is scanned.
 
 use crate::sanitize_text;
-use gl_core::{
-    Capability, DiscoveredGame, LaunchSpec, Provider, ProviderId, Result, ScanOptions,
-};
+use gl_core::{Capability, DiscoveredGame, LaunchSpec, Provider, ProviderId, Result, ScanOptions};
 use std::path::PathBuf;
 
 pub const UBISOFT_ID: &str = "ubisoft";
@@ -127,8 +125,12 @@ impl Provider for UbisoftProvider {
     }
 
     fn scan_installed(&self, _opts: &ScanOptions) -> Result<Vec<DiscoveredGame>> {
-        let mut out: Vec<DiscoveredGame> =
-            self.registry.entries().iter().filter_map(entry_game).collect();
+        let mut out: Vec<DiscoveredGame> = self
+            .registry
+            .entries()
+            .iter()
+            .filter_map(entry_game)
+            .collect();
         out.sort_by(|a, b| a.external_id.cmp(&b.external_id));
         out.dedup_by(|a, b| a.external_id == b.external_id);
         Ok(out)

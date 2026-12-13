@@ -156,7 +156,11 @@ fn itch_errors(v: &Value) -> Option<String> {
         Value::String(s) => s.clone(),
         _ => String::new(),
     };
-    Some(if msg.is_empty() { "unknown error".into() } else { msg })
+    Some(if msg.is_empty() {
+        "unknown error".into()
+    } else {
+        msg
+    })
 }
 
 /// Parse one `owned-keys` page. Returns the games and whether more pages may follow.
@@ -182,7 +186,11 @@ pub fn parse_collections(body: &str) -> Result<Vec<u64>> {
     }
     Ok(v.get("collections")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|c| c.get("id").and_then(Value::as_u64)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.get("id").and_then(Value::as_u64))
+                .collect()
+        })
         .unwrap_or_default())
 }
 
@@ -192,7 +200,11 @@ fn parse_game_list(body: &str, field: &str) -> Result<(Vec<DiscoveredGame>, bool
     if let Some(m) = itch_errors(&v) {
         let l = m.to_lowercase();
         return Err(
-            if l.contains("key") || l.contains("credential") || l.contains("unauthor") || l.contains("forbidden") {
+            if l.contains("key")
+                || l.contains("credential")
+                || l.contains("unauthor")
+                || l.contains("forbidden")
+            {
                 Error::Auth(format!(
                     "itch.io rejected the API key ({m}). Create a new key at itch.io > Settings > API keys."
                 ))
@@ -697,7 +709,11 @@ mod tests {
 
     #[test]
     fn missing_or_null_owned_keys_is_empty() {
-        for b in ["{}", r#"{"owned_keys":null}"#, r#"{"owned_keys":[],"page":1}"#] {
+        for b in [
+            "{}",
+            r#"{"owned_keys":null}"#,
+            r#"{"owned_keys":[],"page":1}"#,
+        ] {
             let (g, more) = parse_owned_keys(b).unwrap();
             assert!(g.is_empty() && !more, "{b}");
         }
@@ -722,7 +738,10 @@ mod tests {
             .with_db_path(None)
             .with_api_url("http://x/profile/owned-keys")
             .with_http(Box::new(CollHttp));
-        let cfg = ProviderConfig { api_key: Some("k".into()), ..Default::default() };
+        let cfg = ProviderConfig {
+            api_key: Some("k".into()),
+            ..Default::default()
+        };
         let owned = p.list_owned(&cfg).unwrap();
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].title, "Gamma");

@@ -15,7 +15,8 @@ use std::{
     time::Duration,
 };
 
-pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/legendary-gl/legendary/releases/latest";
+pub const LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/legendary-gl/legendary/releases/latest";
 const MAX_BINARY: u64 = 200 * 1024 * 1024;
 
 /// Fetches bytes from a URL, reporting `(received, total)` as it goes.
@@ -34,12 +35,15 @@ impl Downloader for UreqDownloader {
         let mut resp = agent
             .get(url)
             .header("User-Agent", "gl-launcher")
-            .header("Accept", "application/vnd.github+json, application/octet-stream")
+            .header(
+                "Accept",
+                "application/vnd.github+json, application/octet-stream",
+            )
             .call()
             .map_err(|e| match e {
-                ureq::Error::StatusCode(403 | 429) => {
-                    Error::Other("GitHub is rate limiting requests; try again in a few minutes".into())
-                }
+                ureq::Error::StatusCode(403 | 429) => Error::Other(
+                    "GitHub is rate limiting requests; try again in a few minutes".into(),
+                ),
                 ureq::Error::StatusCode(c) => Error::Other(format!("download failed (status {c})")),
                 _ => Error::Io("could not reach GitHub; check your connection".into()),
             })?;
@@ -79,7 +83,11 @@ pub fn asset_name(os: &str, arch: &str) -> Option<String> {
 }
 
 pub fn binary_name() -> &'static str {
-    if cfg!(windows) { "legendary.exe" } else { "legendary" }
+    if cfg!(windows) {
+        "legendary.exe"
+    } else {
+        "legendary"
+    }
 }
 
 /// A release asset chosen for download.
@@ -94,8 +102,9 @@ pub struct ReleaseAsset {
 
 /// Pick the asset for `asset` from a GitHub "latest release" JSON body.
 pub fn parse_release(body: &str, asset: &str) -> Result<ReleaseAsset> {
-    let v: Value = serde_json::from_str(body)
-        .map_err(|_| Error::Other("GitHub returned an unexpected reply for the Legendary release".into()))?;
+    let v: Value = serde_json::from_str(body).map_err(|_| {
+        Error::Other("GitHub returned an unexpected reply for the Legendary release".into())
+    })?;
     let version = v
         .get("tag_name")
         .and_then(Value::as_str)
@@ -122,7 +131,12 @@ pub fn parse_release(body: &str, asset: &str) -> Result<ReleaseAsset> {
         .and_then(|d| d.strip_prefix("sha256:"))
         .map(str::to_ascii_lowercase)
         .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
-    Ok(ReleaseAsset { version, name: asset.into(), url: url.into(), sha256 })
+    Ok(ReleaseAsset {
+        version,
+        name: asset.into(),
+        url: url.into(),
+        sha256,
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -182,12 +196,22 @@ impl LegendaryInstaller {
             tracing::warn!("managed legendary does not match its recorded checksum; ignoring it");
             return None;
         }
-        Some(Installed { path, version: meta.get("version").and_then(Value::as_str).map(str::to_string) })
+        Some(Installed {
+            path,
+            version: meta
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
     }
 
     /// Download and install the latest release. `progress` receives `(received, total)` bytes.
     /// Reinstalling the version already present is a no-op unless the files are damaged.
-    pub fn install(&self, dl: &dyn Downloader, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Installed> {
+    pub fn install(
+        &self,
+        dl: &dyn Downloader,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Installed> {
         let asset = self.asset.clone().ok_or_else(|| {
             Error::Unsupported(
                 "Legendary has no download for this system. Install it yourself (pip install legendary-gl) and set its path in Stores settings.".into(),
@@ -204,17 +228,21 @@ impl LegendaryInstaller {
         tracing::info!("downloading legendary {} ({})", rel.version, rel.name);
         let data = dl.fetch(&rel.url, progress)?;
         if data.len() < 1024 {
-            return Err(Error::Other("the downloaded Legendary file is too small to be valid".into()));
+            return Err(Error::Other(
+                "the downloaded Legendary file is too small to be valid".into(),
+            ));
         }
         let sum = sha256_hex(&data);
         if let Some(want) = &rel.sha256
             && *want != sum
         {
             return Err(Error::Other(
-                "the downloaded Legendary file failed its checksum and was discarded; try again".into(),
+                "the downloaded Legendary file failed its checksum and was discarded; try again"
+                    .into(),
             ));
         }
-        fs::create_dir_all(&self.dir).map_err(|e| Error::Io(format!("cannot create {}: {e}", self.dir.display())))?;
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| Error::Io(format!("cannot create {}: {e}", self.dir.display())))?;
         let path = self.binary_path();
         let tmp = self.dir.join(format!("{}.part", binary_name()));
         fs::write(&tmp, &data).map_err(|e| Error::Io(format!("cannot write Legendary: {e}")))?;
@@ -227,8 +255,12 @@ impl LegendaryInstaller {
         let _ = fs::remove_file(&path);
         fs::rename(&tmp, &path).map_err(|e| Error::Io(format!("cannot install Legendary: {e}")))?;
         let meta = serde_json::json!({"version": rel.version, "sha256": sum, "asset": rel.name, "verified": rel.sha256.is_some()});
-        fs::write(self.meta_path(), meta.to_string()).map_err(|e| Error::Io(format!("cannot record Legendary version: {e}")))?;
-        Ok(Installed { path, version: Some(rel.version) })
+        fs::write(self.meta_path(), meta.to_string())
+            .map_err(|e| Error::Io(format!("cannot record Legendary version: {e}")))?;
+        Ok(Installed {
+            path,
+            version: Some(rel.version),
+        })
     }
 }
 
@@ -264,9 +296,18 @@ mod tests {
 
     #[test]
     fn asset_names() {
-        assert_eq!(asset_name("windows", "x86_64").as_deref(), Some("legendary_windows_x64.exe"));
-        assert_eq!(asset_name("macos", "aarch64").as_deref(), Some("legendary_macOS_arm64"));
-        assert_eq!(asset_name("linux", "x86_64").as_deref(), Some("legendary_linux_x64"));
+        assert_eq!(
+            asset_name("windows", "x86_64").as_deref(),
+            Some("legendary_windows_x64.exe")
+        );
+        assert_eq!(
+            asset_name("macos", "aarch64").as_deref(),
+            Some("legendary_macOS_arm64")
+        );
+        assert_eq!(
+            asset_name("linux", "x86_64").as_deref(),
+            Some("legendary_linux_x64")
+        );
         assert_eq!(asset_name("freebsd", "x86_64"), None);
         assert_eq!(asset_name("linux", "riscv64"), None);
     }
@@ -278,7 +319,10 @@ mod tests {
         assert_eq!(r.sha256.as_deref(), Some("ab".repeat(32).as_str()));
         let r = parse_release(&release(""), "legendary_windows_x64.exe").unwrap();
         assert!(r.sha256.is_none());
-        assert!(matches!(parse_release(&release(""), "nope"), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            parse_release(&release(""), "nope"),
+            Err(Error::Unsupported(_))
+        ));
         assert!(parse_release("<html>", "x").is_err());
     }
 
@@ -286,7 +330,11 @@ mod tests {
     fn installs_verifies_and_skips_current_version() {
         let dir = tempfile::tempdir().unwrap();
         let binary = vec![7u8; 4096];
-        let fake = Fake { release: release(&sha256_hex(&binary)), binary, calls: Mutex::new(vec![]) };
+        let fake = Fake {
+            release: release(&sha256_hex(&binary)),
+            binary,
+            calls: Mutex::new(vec![]),
+        };
         let inst = LegendaryInstaller::new(dir.path()).with_asset("legendary_linux_x64");
         assert!(inst.installed().is_none());
         let mut last = (0, None);
@@ -306,7 +354,11 @@ mod tests {
     #[test]
     fn bad_checksum_is_rejected_and_nothing_installed() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = Fake { release: release(&"0".repeat(64)), binary: vec![1u8; 4096], calls: Mutex::new(vec![]) };
+        let fake = Fake {
+            release: release(&"0".repeat(64)),
+            binary: vec![1u8; 4096],
+            calls: Mutex::new(vec![]),
+        };
         let inst = LegendaryInstaller::new(dir.path()).with_asset("legendary_linux_x64");
         let e = inst.install(&fake, &mut |_, _| {}).unwrap_err();
         assert!(e.to_string().contains("checksum"), "{e}");
@@ -318,10 +370,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut inst = LegendaryInstaller::new(dir.path());
         inst.asset = None;
-        let fake = Fake { release: String::new(), binary: vec![], calls: Mutex::new(vec![]) };
-        assert!(matches!(inst.install(&fake, &mut |_, _| {}), Err(Error::Unsupported(_))));
+        let fake = Fake {
+            release: String::new(),
+            binary: vec![],
+            calls: Mutex::new(vec![]),
+        };
+        assert!(matches!(
+            inst.install(&fake, &mut |_, _| {}),
+            Err(Error::Unsupported(_))
+        ));
         let inst = LegendaryInstaller::new(dir.path()).with_asset("legendary_linux_x64");
-        let tiny = Fake { release: release(""), binary: vec![1; 10], calls: Mutex::new(vec![]) };
+        let tiny = Fake {
+            release: release(""),
+            binary: vec![1; 10],
+            calls: Mutex::new(vec![]),
+        };
         assert!(inst.install(&tiny, &mut |_, _| {}).is_err());
     }
 }

@@ -1,8 +1,15 @@
 //! Provider registry and the manual (user-entered) provider.
 
 use crate::{
-    amazon::AmazonProvider, emulator::EmulatorProvider, epic::EpicProvider, gog::GogProvider,
-    itch::ItchProvider, registry_stores::{BattlenetProvider, EaProvider}, steam::SteamProvider, ubisoft::UbisoftProvider, xbox::XboxProvider,
+    amazon::AmazonProvider,
+    emulator::EmulatorProvider,
+    epic::EpicProvider,
+    gog::GogProvider,
+    itch::ItchProvider,
+    registry_stores::{BattlenetProvider, EaProvider},
+    steam::SteamProvider,
+    ubisoft::UbisoftProvider,
+    xbox::XboxProvider,
 };
 use gl_core::{Capability, DiscoveredGame, Provider, ProviderId, Result, ScanOptions};
 use std::{collections::BTreeMap, sync::Arc};
@@ -83,8 +90,18 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "amazon", "battlenet", "ea", "emu", "epic", "gog", "humble", "itch", "manual", "steam",
-                "ubisoft", "xbox"
+                "amazon",
+                "battlenet",
+                "ea",
+                "emu",
+                "epic",
+                "gog",
+                "humble",
+                "itch",
+                "manual",
+                "steam",
+                "ubisoft",
+                "xbox"
             ]
         );
         assert_eq!(r.get(&ProviderId::new("steam")).unwrap().name(), "Steam");

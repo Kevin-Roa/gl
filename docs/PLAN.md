@@ -166,14 +166,14 @@ Methods: criterion benchmarks for DB, search, merge and art. Tracing spans for s
 
 ## Status
 
-Based on what is in the repository (updated 2026-11-07).
+Based on what is in the repository (updated 2026-12-13).
 
 | Phase | State |
 |---|---|
-| 0. Spikes | Done: art in GPUI is a go (docs/SPIKE-GPUI.md), gpui-base styling in `gl-ui::style`, SQLCipher behind the `sqlcipher` feature of `gl-store`, CI workflows written. Not recorded: 5k-item grid measurements, a UI gamepad prototype (the focus graph exists in `gl-input`). GitHub CI is not being used for now (no minutes left), so macOS and Linux builds are unverified. |
+| 0. Spikes | Done: art in GPUI is a go (docs/SPIKE-GPUI.md), gpui-base styling in `gl-ui::style`, SQLCipher behind the `sqlcipher` feature of `gl-store`, CI workflows written. Not recorded: 5k-item grid measurements, a UI gamepad prototype (the focus graph exists in `gl-input`). No CI run has completed yet, so macOS and Linux builds are unverified. |
 | 1. Foundation | Mostly done: `gl-core`, `gl-store` (schema, migrations, profile manager), settings schema with previews, command registry, fuzzy search, proxy scaffold with tests. Theme tokens live in `gl-ui::style`; there is no separate `gl-theme` crate. |
 | 2. Steam slice | Largely done: Steam local scan, API client, running detection (Windows), manual provider, Home/Library/Game pages, `gl-launch` pipeline with playtime. The app runs on `gl-backend::RealBackend` by default (`--demo` selects the demo backend), so the UI is wired to the live store and providers. |
 | 3. Epic and breadth | Partly done: Epic manifests and legendary runner, `gl-metadata`, `gl-merge`. Merge and split from the game page (with dismissable suggestions) is done; merging with an arbitrary game needs a game picker. Directory scanning UI not done. |
 | 4. Experience | Partly done: particles, Home and Profile pages, collections, tags and smart collections. Shared-element transitions and screenshots not done. |
 | 5. Devices and profiles | Partly done: controller and focus code in `gl-input`, display mode detection, PIN and key handling in `gl-store`, autostart. Handheld/TV UI, shell mode, tray, compat layers not done. |
-| 6. Hardening | Not started: the release workflow is a Windows zip skeleton only; no installer, auto-update, accessibility pass or perf gates (bench is informational). |
+| 6. Hardening | Partly done: the release workflow builds a Windows zip and MSI (not yet run), updates are checked and downloaded but not applied, and accessibility is documented in ACCESSIBILITY.md. No perf gates (bench is informational). |

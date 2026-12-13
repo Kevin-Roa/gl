@@ -179,11 +179,21 @@ pub fn map_game(v: &Value) -> Option<GameMetadata> {
 /// ESRB wins when both exist.
 fn age_rating(v: &Value) -> Option<String> {
     let list = v.as_array()?;
-    let find = |cat: u64| list.iter().find(|r| r["category"].as_u64() == Some(cat)).and_then(|r| r["rating"].as_u64());
+    let find = |cat: u64| {
+        list.iter()
+            .find(|r| r["category"].as_u64() == Some(cat))
+            .and_then(|r| r["rating"].as_u64())
+    };
     if let Some(r) = find(1) {
-        return ["RP", "EC", "E", "E10+", "T", "M", "AO"].get((r as usize).checked_sub(6)?).map(|l| format!("ESRB {l}"));
+        return ["RP", "EC", "E", "E10+", "T", "M", "AO"]
+            .get((r as usize).checked_sub(6)?)
+            .map(|l| format!("ESRB {l}"));
     }
-    find(2).and_then(|r| ["3", "7", "12", "16", "18"].get((r as usize).checked_sub(1)?).map(|l| format!("PEGI {l}")))
+    find(2).and_then(|r| {
+        ["3", "7", "12", "16", "18"]
+            .get((r as usize).checked_sub(1)?)
+            .map(|l| format!("PEGI {l}"))
+    })
 }
 
 fn token_set(s: &str) -> HashSet<String> {
@@ -310,9 +320,15 @@ mod tests {
     #[test]
     fn platform_hint_scopes_title_search() {
         let mut query = q("Chrono Trigger");
-        query.platform_ids = vec![PlatformId { provider: "igdb_platform".into(), id: "19".into() }];
+        query.platform_ids = vec![PlatformId {
+            provider: "igdb_platform".into(),
+            id: "19".into(),
+        }];
         let text = build_game_query(&query);
-        assert!(text.starts_with("search \"Chrono Trigger\";") && text.contains("where platforms = (19);"));
+        assert!(
+            text.starts_with("search \"Chrono Trigger\";")
+                && text.contains("where platforms = (19);")
+        );
         query.platform_ids[0].id = "19) | (1".into();
         assert!(!build_game_query(&query).contains("where"));
     }

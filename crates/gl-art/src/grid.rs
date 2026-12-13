@@ -33,10 +33,16 @@ impl LevelGrid {
     /// Write RGBA8 into `out` (len >= w*h*4).
     pub fn to_rgba(&self, pal: &Palette, bg: Rgb, out: &mut [u8]) {
         if self.colors.len() == self.levels.len() * 3 {
-            let cells = out.as_chunks_mut::<4>().0.iter_mut().zip(&self.levels).zip(self.colors.as_chunks::<3>().0);
+            let cells = out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(&self.levels)
+                .zip(self.colors.as_chunks::<3>().0);
             for ((px, &a), c) in cells {
                 let k = a as u32;
-                let mix = |i: usize| ((bg[i] as u32 * (255 - k) + c[i] as u32 * k + 127) / 255) as u8;
+                let mix =
+                    |i: usize| ((bg[i] as u32 * (255 - k) + c[i] as u32 * k + 127) / 255) as u8;
                 px.copy_from_slice(&[mix(0), mix(1), mix(2), 255]);
             }
             return;
@@ -50,7 +56,11 @@ impl LevelGrid {
 
 /// Colour table for a grid: 5 entries when banded, 256 when smooth.
 fn grid_lut(g: &LevelGrid, pal: &Palette, bg: Rgb) -> Vec<[u8; 4]> {
-    if g.smooth { smooth_lut(pal, bg) } else { lut(pal, bg).to_vec() }
+    if g.smooth {
+        smooth_lut(pal, bg)
+    } else {
+        lut(pal, bg).to_vec()
+    }
 }
 
 /// 256 tones blended linearly across the stops background, palette 1..=4.
@@ -61,7 +71,10 @@ pub fn smooth_lut(pal: &Palette, bg: Rgb) -> Vec<[u8; 4]> {
             let p = v as f32 / 255.0 * 4.0;
             let i = (p.floor() as usize).min(3);
             let f = p - i as f32;
-            let m = |c: usize| (stops[i][c] as f32 + (stops[i + 1][c] as f32 - stops[i][c] as f32) * f).round() as u8;
+            let m = |c: usize| {
+                (stops[i][c] as f32 + (stops[i + 1][c] as f32 - stops[i][c] as f32) * f).round()
+                    as u8
+            };
             [m(0), m(1), m(2), 255]
         })
         .collect()
@@ -90,7 +103,11 @@ pub fn dissolve_rgba(
         let kk = k.clamp(0.0, 1.0) * 16.0;
         let w = a.0.w;
         for i in 0..n {
-            let src = if kk > threshold(i % w, i / w) as f32 { &rb } else { &ra };
+            let src = if kk > threshold(i % w, i / w) as f32 {
+                &rb
+            } else {
+                &ra
+            };
             out[i * 4..i * 4 + 4].copy_from_slice(&src[i * 4..i * 4 + 4]);
         }
         return;

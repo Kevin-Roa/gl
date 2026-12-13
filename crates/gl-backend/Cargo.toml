@@ -4,6 +4,7 @@ description = "Real gl_ui::Backend: profiles, sync, metadata, art and launching"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["sqlcipher"]

@@ -142,8 +142,14 @@ impl ProfileManager {
         }
         let _g = self.lock.lock().unwrap();
         let mut reg = self.load()?;
-        if reg.profiles.iter().any(|p| p.id != id.0 && p.name.trim().to_lowercase() == name.to_lowercase()) {
-            return Err(Error::Other(format!("a profile named \"{name}\" already exists")));
+        if reg
+            .profiles
+            .iter()
+            .any(|p| p.id != id.0 && p.name.trim().to_lowercase() == name.to_lowercase())
+        {
+            return Err(Error::Other(format!(
+                "a profile named \"{name}\" already exists"
+            )));
         }
         let entry = find_mut(&mut reg, id)?;
         entry.name = name.to_string();

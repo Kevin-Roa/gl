@@ -77,13 +77,25 @@ impl AmazonProvider {
         let cols = sqlite::table_columns(&copy.conn, "DbSet");
         let has = |c: &str| cols.iter().any(|x| x == c);
         if !has("Id") || !has("ProductTitle") {
-            return Err(Error::Unsupported("unrecognised Amazon Games database".into()));
+            return Err(Error::Unsupported(
+                "unrecognised Amazon Games database".into(),
+            ));
         }
-        let dir = if has("InstallDirectory") { "InstallDirectory" } else { "NULL" };
-        let installed = if has("Installed") { " WHERE Installed = 1" } else { "" };
+        let dir = if has("InstallDirectory") {
+            "InstallDirectory"
+        } else {
+            "NULL"
+        };
+        let installed = if has("Installed") {
+            " WHERE Installed = 1"
+        } else {
+            ""
+        };
         let mut st = copy
             .conn
-            .prepare(&format!("SELECT Id, ProductTitle, {dir} FROM DbSet{installed}"))
+            .prepare(&format!(
+                "SELECT Id, ProductTitle, {dir} FROM DbSet{installed}"
+            ))
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -133,7 +145,9 @@ mod tests {
     fn rows_validate() {
         let g = game_from_row("amzn1.adg.product.abc-1", " Fallout ", Some("C:/Amazon/F")).unwrap();
         assert_eq!(g.title, "Fallout");
-        assert!(matches!(&g.launch, LaunchSpec::Uri(u) if u == "amazon-games://play/amzn1.adg.product.abc-1"));
+        assert!(
+            matches!(&g.launch, LaunchSpec::Uri(u) if u == "amazon-games://play/amzn1.adg.product.abc-1")
+        );
         assert!(game_from_row("bad id/", "X", None).is_none());
         assert!(game_from_row("ok", "  ", None).is_none());
     }
@@ -158,7 +172,17 @@ mod tests {
     #[test]
     fn missing_db_scans_nothing() {
         let p = AmazonProvider::new().with_db(Some(PathBuf::from("/no/such.sqlite")));
-        assert!(p.scan_installed(&ScanOptions::default()).unwrap().is_empty());
-        assert!(AmazonProvider::new().with_db(None).scan_installed(&ScanOptions::default()).unwrap().is_empty());
+        assert!(
+            p.scan_installed(&ScanOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            AmazonProvider::new()
+                .with_db(None)
+                .scan_installed(&ScanOptions::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -2,31 +2,50 @@
 
 # gl
 
-A local-first, cross-platform game hub. gl gathers your libraries from Steam, Epic and manual entries, merges duplicate titles, and gives each game one place for settings and launching. The UI is dithered, tinted per game, and fast.
+A local-first, cross-platform game hub. gl gathers your game libraries from many stores and emulators, merges duplicate titles, and gives each game one place for settings and launching. The UI is dithered, tinted per game, and fast.
 
-Status: early development. Windows 11 is the primary target; the code is OS-agnostic behind traits in `gl-platform`. See [docs/PLAN.md](docs/PLAN.md) for the plan and its Status section for what is built.
+Status: early development, with no published release yet, so you build it from source. Windows 11 is the primary target. The code keeps OS specifics behind `gl-platform`, but macOS and Linux builds are unverified. See [docs/PLAN.md](docs/PLAN.md) for the plan and what is built.
 
 ## Features
 
-- Steam (local scan, owned games via Web API, running detection) and Epic (local manifests, legendary sidecar) providers, plus manual entries.
-- Duplicate merging by shared ids, then normalized title; merges and splits are reversible overrides.
-- Metadata and art from IGDB and SteamGridDB through a caching proxy (`services/gl-proxy`), or your own keys. Offline use falls back to the local cache.
-- Dithered art engine: real art or a generated landscape per game, palette tinting, parallax, particles, light and dark themes.
-- Per-profile database, optionally encrypted with SQLCipher, with optional PIN.
-- Schema-driven settings with live previews, command palette, controller navigation.
-- Launch pipeline with process-tree supervision, graceful stop, playtime tracking. No telemetry.
+**Libraries**
+- Finds installed games from Steam, Epic, GOG, itch.io, Xbox, Amazon, Humble, Ubisoft, EA and Battle.net, plus emulator ROMs and manual entries. Detection for some stores is Windows only.
+- Lists owned games you have not installed for Steam (with your Web API key), Epic (through legendary), GOG and itch.io. A store can have several accounts.
+- Merges duplicate copies of a game by shared ids, then normalized title. Merges and splits are reversible.
+- Collections, tags, rule-based smart collections and a shelf view.
+
+**Playing**
+- Launches games, supervises the process tree, stops them cleanly and tracks playtime.
+- Emulator setup with presets and auto-detection ([docs/EMULATORS.md](docs/EMULATORS.md)).
+- Per-game settings, artwork picker, notes and metadata edits.
+
+**Interface**
+- Dithered art, real or a generated landscape per game, with palette tinting, particles and light and dark color schemes.
+- Keyboard, mouse and controller navigation, command palette, desktop, handheld and TV display modes.
+- No screen reader support yet; see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md).
+
+**Privacy**
+- Local-first, no telemetry, and an offline mode that stops all network use.
+- One database per profile, encrypted with SQLCipher, with an optional PIN.
+
+## Metadata and art
+
+Without any setup, games with a Steam copy get details from the public Steam store and games with no art get a generated landscape. For IGDB and SteamGridDB data, add your own API keys in Settings, or deploy the caching proxy in [services/gl-proxy](services/gl-proxy/README.md) and set `GL_PROXY_URL` to it. No hosted proxy is provided.
 
 ## Build and run
 
-Requires a recent stable Rust (edition 2024).
+Requires a recent stable Rust (edition 2024). On Windows, set up the encryption toolchain below first.
 
 ```sh
-cargo run -p gl-app --release              # full app
-cargo run -p gl-app --release -- --spike   # bare art spike window
+cargo run -p gl-app --release              # the app
+cargo run -p gl-app --release -- --demo    # sample data instead of your libraries
 cargo test -p gl-art -p gl-core -p gl-store -p gl-providers -p gl-platform \
-           -p gl-launch -p gl-merge -p gl-input -p gl-metadata
+           -p gl-launch -p gl-merge -p gl-input -p gl-metadata -p gl-log
+cargo test -p gl-ui -p gl-backend
 cargo run --release -p gl-art --example bench
 ```
+
+`GL_DATA_DIR` moves the data directory, which is handy for trying the first run again.
 
 Linux needs GPUI's system libraries, for example on Debian/Ubuntu:
 `build-essential clang cmake pkg-config libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libssl-dev libzstd-dev libdbus-1-dev libudev-dev`.
@@ -44,26 +63,16 @@ Profile databases are encrypted with SQLCipher using a vendored OpenSSL, so the 
 
 No toolchain? Build plain, unencrypted SQLite for development with `cargo build -p gl-app --no-default-features` (also `cargo test -p gl-store --no-default-features`). The backend reports which one you have as the read-only setting `profile.encrypted`.
 
-### Packaging, updates and offline mode
+### Packaging and updates
 
-`.\scripts\package.ps1` builds the release exe (no console window, embedded icon) and writes `dist\gl-v<version>-windows-x86_64.zip` with a `.sha256`; add `-Installer` for a per-user MSI when WiX is installed. Tags (`v*`) run the same through `.github/workflows/release.yml`. Linux AppImage and macOS `.app` templates live in `packaging/`. Details in [docs/RELEASING.md](docs/RELEASING.md).
-
-"Check now" in Updates settings queries GitHub Releases for the repo in the `updates.repo` setting (default: Cargo `repository`), honors the `stable`/`beta` channel, and verifies staged downloads against the release's `.sha256`. gl never replaces its running exe. The `general.offline` setting turns off all network use (metadata, owned-games APIs, update checks, uncached art).
-
-### First run
-
-With no profiles, gl opens a guided setup instead of an empty picker: welcome, profile name, color (live preview of the tinted art), optional PIN, recovery key (only if you set a PIN), library setup, done. It works with keyboard, mouse and controller in every display mode, and Esc / B goes back. Choosing a PIN encrypts the profile with a key derived from it; gl shows a one-time recovery key (copy button, and an "I saved my recovery key" box you must tick) because a forgotten PIN can only be recovered with that key. The library step lets you switch stores off and add games folders (written to `library.folders`; accounts and API keys stay in Settings > Stores). Finishing unlocks the new profile, starts the first sync and lands on Home. The same wizard, minus the welcome step, opens from "Add profile" on the profile picker.
-
-For screenshots: `gl-app --page onboarding` (also `onboarding-name`, `-color`, `-pin`, `-pin-mismatch`, `-recovery`, `-library`, `-done`, `-add`, with optional `-tv`, `-handheld`, `-light`). Use an empty `GL_DATA_DIR` to see the real first run.
-
-### Metadata proxy
-
-`services/gl-proxy` is a Cloudflare Worker. See its [README](services/gl-proxy/README.md). `npm install && npm test` in that folder runs the tests.
+`.\scripts\package.ps1` builds the release exe and writes `dist\gl-v<version>-windows-x86_64.zip` with a `.sha256`; add `-Installer` for a per-user MSI when WiX is installed. Pushing a `v*` tag runs the same through CI and drafts a GitHub release. "Check now" in Updates settings looks for a newer release, and gl never replaces its own running exe. Details are in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Docs
 
 - [Plan and requirements](docs/PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Emulators](docs/EMULATORS.md)
+- [Accessibility](docs/ACCESSIBILITY.md)
 - [Contributing](docs/CONTRIBUTING.md)
 - [Releasing](docs/RELEASING.md)
 - [GPUI spike notes](docs/SPIKE-GPUI.md)

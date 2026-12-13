@@ -1,6 +1,6 @@
 # Phase 0 spike: dithered art in GPUI
 
-Verdict: **go.** The image path works on Windows 11 (DX11) and is fast enough with a CPU nearest-neighbour pre-scale. Run `cargo run -p gl-app --release -- --spike [--scale N] [--seconds S]` for the bare spike window with a timing overlay, or `cargo run -p gl-app --release` for the full app (set `GL_STATS=1` to print hero and cover-cache timings to stdout; F3 toggles the overlay in debug builds).
+Verdict: **go.** The image path works on Windows 11 (DX11) and is fast enough with a CPU nearest-neighbour pre-scale. The throwaway spike window has since been removed; to measure, run `cargo run -p gl-app --release` (set `GL_STATS=1` to print hero and cover-cache timings to stdout; F3 toggles the overlay in debug builds).
 
 ## Versions
 

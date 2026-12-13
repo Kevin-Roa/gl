@@ -1,7 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod spike;
-
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gl_backend::{BackendConfig, RealBackend};
@@ -31,10 +29,6 @@ fn main() {
     let log_dirs = app_dirs();
     gl_log::init(&log_dirs.logs());
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--spike") {
-        spike::run(&args);
-        return;
-    }
     let seconds: Option<f32> = arg_value(&args, "--seconds").and_then(|v| v.parse().ok());
     let extra: usize = arg_value(&args, "--games").and_then(|v| v.parse().ok()).unwrap_or(0);
     let page = arg_value(&args, "--page");

@@ -311,7 +311,9 @@ pub fn parse_owned_games(body: &str) -> Result<Vec<DiscoveredGame>> {
         )
     })?;
     let resp = json.get("response").ok_or_else(|| {
-        Error::Other("Steam returned an unexpected reply (no \"response\"); try again later.".into())
+        Error::Other(
+            "Steam returned an unexpected reply (no \"response\"); try again later.".into(),
+        )
     })?;
     let Some(games) = resp.get("games").and_then(|g| g.as_array()) else {
         return if resp.get("game_count").and_then(|c| c.as_u64()) == Some(0) {

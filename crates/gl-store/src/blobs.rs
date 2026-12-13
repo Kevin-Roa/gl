@@ -229,7 +229,10 @@ mod tests {
         s.put("art-override/y", &[1; 10]).unwrap();
         assert_eq!(s.bytes_with_prefix("mc/").unwrap(), 140 + 2 * OVERHEAD);
         assert_eq!(s.bytes_with_prefix("art/").unwrap(), 10 + OVERHEAD);
-        assert_eq!(s.remove_except_prefixes(&["mc/", "art-override/"]).unwrap(), 1);
+        assert_eq!(
+            s.remove_except_prefixes(&["mc/", "art-override/"]).unwrap(),
+            1
+        );
         assert!(!s.contains("art/x").unwrap());
         assert_eq!(s.remove_prefix("mc/").unwrap(), 2);
         assert_eq!(s.len().unwrap(), 1);

@@ -93,7 +93,11 @@ pub fn quantize_luma_mode(
         for x in 0..w {
             let i = y * w + x;
             let val = ((small[i] - lo) / span).clamp(0.0, 1.0) * mask[i];
-            grid.levels[i] = if banded { quantize_opt(val, x, y, dither) } else { (val * 255.0).round() as u8 };
+            grid.levels[i] = if banded {
+                quantize_opt(val, x, y, dither)
+            } else {
+                (val * 255.0).round() as u8
+            };
         }
     }
     grid
@@ -153,7 +157,15 @@ pub struct PlaceOpts {
 }
 
 /// Area-averaged luma for every output cell inside `place.dest`; `None` outside it.
-fn sample_cells(luma: &[u8], sw: usize, sh: usize, place: Placement, w: usize, h: usize, invert: bool) -> Vec<Option<f32>> {
+fn sample_cells(
+    luma: &[u8],
+    sw: usize,
+    sh: usize,
+    place: Placement,
+    w: usize,
+    h: usize,
+    invert: bool,
+) -> Vec<Option<f32>> {
     let (sx, sy, scw, sch) = place.src;
     let (dx, dy, dw, dh) = place.dest;
     let mut out = vec![None; w * h];
@@ -184,7 +196,15 @@ fn sample_cells(luma: &[u8], sw: usize, sh: usize, place: Placement, w: usize, h
 /// [`quantize_luma_mode`] but with an explicit crop/placement, a masked window and no shift:
 /// panning is done by the caller sliding a window over the padded grid.
 #[allow(clippy::too_many_arguments)]
-pub fn quantize_placed(luma: &[u8], sw: usize, sh: usize, place: Placement, w: usize, h: usize, o: PlaceOpts) -> LevelGrid {
+pub fn quantize_placed(
+    luma: &[u8],
+    sw: usize,
+    sh: usize,
+    place: Placement,
+    w: usize,
+    h: usize,
+    o: PlaceOpts,
+) -> LevelGrid {
     let mut grid = LevelGrid::new(w, h);
     grid.smooth = !o.banded;
     if w == 0 || h == 0 || sw == 0 || sh == 0 || luma.len() != sw * sh {
@@ -216,7 +236,11 @@ pub fn quantize_placed(luma: &[u8], sw: usize, sh: usize, place: Placement, w: u
             let i = y * w + x;
             let Some(v) = small[i] else { continue };
             let val = ((v - lo) / span).clamp(0.0, 1.0) * mask[i];
-            grid.levels[i] = if o.banded { quantize_opt(val, x, y, o.dither) } else { (val * 255.0).round() as u8 };
+            grid.levels[i] = if o.banded {
+                quantize_opt(val, x, y, o.dither)
+            } else {
+                (val * 255.0).round() as u8
+            };
         }
     }
     grid
@@ -226,7 +250,17 @@ pub fn quantize_placed(luma: &[u8], sw: usize, sh: usize, place: Placement, w: u
 /// (colour from `chroma`, brightness detail from `luma`), faded into the page by the mask.
 /// `levels` holds the coverage, `colors` the cell colours.
 #[allow(clippy::too_many_arguments)]
-pub fn color_placed(luma: &[u8], sw: usize, sh: usize, chroma: &Chroma, place: Placement, w: usize, h: usize, mask: Mask, pad: usize) -> LevelGrid {
+pub fn color_placed(
+    luma: &[u8],
+    sw: usize,
+    sh: usize,
+    chroma: &Chroma,
+    place: Placement,
+    w: usize,
+    h: usize,
+    mask: Mask,
+    pad: usize,
+) -> LevelGrid {
     let mut grid = LevelGrid::new(w, h);
     if w == 0 || h == 0 || sw == 0 || sh == 0 || luma.len() != sw * sh || !chroma.is_valid() {
         return grid;
@@ -241,8 +275,14 @@ pub fn color_placed(luma: &[u8], sw: usize, sh: usize, chroma: &Chroma, place: P
             let i = y * w + x;
             let Some(y_luma) = small[i] else { continue };
             // Source position of the cell centre, as a fraction of the whole image.
-            let u = (sx as f32 + (x - dx) as f32 / dw as f32 * scw as f32 + 0.5 * scw as f32 / dw as f32) / sw as f32;
-            let v = (sy as f32 + (y - dy) as f32 / dh as f32 * sch as f32 + 0.5 * sch as f32 / dh as f32) / sh as f32;
+            let u = (sx as f32
+                + (x - dx) as f32 / dw as f32 * scw as f32
+                + 0.5 * scw as f32 / dw as f32)
+                / sw as f32;
+            let v = (sy as f32
+                + (y - dy) as f32 / dh as f32 * sch as f32
+                + 0.5 * sch as f32 / dh as f32)
+                / sh as f32;
             let c = chroma.sample(u, v);
             // Keep the colour's hue but take brightness detail from the full-size luma.
             let c_luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
@@ -317,7 +357,9 @@ mod tests {
     #[test]
     fn smooth_mode_keeps_full_tone_range() {
         let (sw, sh) = (64, 8);
-        let luma: Vec<u8> = (0..sh).flat_map(|_| (0..sw).map(|x| (x * 4) as u8)).collect();
+        let luma: Vec<u8> = (0..sh)
+            .flat_map(|_| (0..sw).map(|x| (x * 4) as u8))
+            .collect();
         let g = quantize_luma_mode(&luma, sw, sh, 64, 8, Mask::None, 0.0, true, false);
         assert!(g.smooth);
         let mut distinct: Vec<u8> = g.levels.clone();
@@ -334,8 +376,17 @@ mod tests {
     fn placed_render_leaves_cells_outside_the_destination_empty() {
         let (sw, sh) = (40, 40);
         let luma: Vec<u8> = (0..sw * sh).map(|i| 40 + (i % sw) as u8 * 5).collect();
-        let place = Placement { src: (0, 0, sw, sh), dest: (2, 0, 6, 8) };
-        let o = PlaceOpts { mask: Mask::None, pad: 0, invert: false, dither: crate::Dither::Off.into(), banded: true };
+        let place = Placement {
+            src: (0, 0, sw, sh),
+            dest: (2, 0, 6, 8),
+        };
+        let o = PlaceOpts {
+            mask: Mask::None,
+            pad: 0,
+            invert: false,
+            dither: crate::Dither::Off.into(),
+            banded: true,
+        };
         let g = quantize_placed(&luma, sw, sh, place, 10, 8, o);
         for y in 0..8 {
             assert_eq!(g.levels[y * 10], 0);
@@ -348,8 +399,15 @@ mod tests {
     fn original_colours_keep_the_picture_hue() {
         let (sw, sh) = (32, 32);
         let luma = vec![120u8; sw * sh];
-        let chroma = Chroma { w: 2, h: 2, rgb: [200, 40, 40].repeat(4) };
-        let place = Placement { src: (0, 0, sw, sh), dest: (0, 0, 8, 8) };
+        let chroma = Chroma {
+            w: 2,
+            h: 2,
+            rgb: [200, 40, 40].repeat(4),
+        };
+        let place = Placement {
+            src: (0, 0, sw, sh),
+            dest: (0, 0, 8, 8),
+        };
         let g = color_placed(&luma, sw, sh, &chroma, place, 8, 8, Mask::None, 0);
         assert_eq!(g.colors.len(), 8 * 8 * 3);
         let c = &g.colors[..3];

@@ -54,7 +54,11 @@ impl Emulator {
             args: p.args.into(),
             system_args: BTreeMap::new(),
             systems: p.systems.iter().map(|s| s.to_string()).collect(),
-            cores: p.cores.iter().map(|(s, c)| (s.to_string(), c.to_string())).collect(),
+            cores: p
+                .cores
+                .iter()
+                .map(|(s, c)| (s.to_string(), c.to_string()))
+                .collect(),
         }
     }
 
@@ -75,7 +79,10 @@ impl Emulator {
             .cloned()
             .or_else(|| {
                 let p = presets::preset(self.preset.as_deref()?)?;
-                p.cores.iter().find(|(s, _)| *s == system).map(|(_, c)| c.to_string())
+                p.cores
+                    .iter()
+                    .find(|(s, _)| *s == system)
+                    .map(|(_, c)| c.to_string())
             })
             .filter(|c| !c.trim().is_empty())
     }
@@ -105,7 +112,9 @@ pub struct EmuConfig {
 }
 
 fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn norm_exts(v: &[String]) -> Vec<String> {
@@ -129,8 +138,8 @@ impl EmuConfig {
                 .map_err(|e| Error::Other(format!("emulator config: bad json: {e}")))?,
             other => other.clone(),
         };
-        let mut c: EmuConfig = serde_json::from_value(v)
-            .map_err(|e| Error::Other(format!("emulator config: {e}")))?;
+        let mut c: EmuConfig =
+            serde_json::from_value(v).map_err(|e| Error::Other(format!("emulator config: {e}")))?;
         c.sanitize();
         Ok(c)
     }
@@ -172,10 +181,13 @@ impl EmuConfig {
             }
             f.extensions = norm_exts(&f.extensions);
             let valid_sys = f.system == AUTO || system(&f.system).is_some();
-            !f.path.as_os_str().is_empty() && valid_sys && paths.insert((f.path.clone(), f.system.clone()))
+            !f.path.as_os_str().is_empty()
+                && valid_sys
+                && paths.insert((f.path.clone(), f.system.clone()))
         });
         let ids: HashSet<String> = self.emulators.iter().map(|e| e.id.clone()).collect();
-        self.defaults.retain(|s, e| system(s).is_some() && ids.contains(e));
+        self.defaults
+            .retain(|s, e| system(s).is_some() && ids.contains(e));
         self.overrides.retain(|_, e| ids.contains(e));
         for f in &mut self.folders {
             if f.emulator.as_ref().is_some_and(|e| !ids.contains(e)) {
@@ -195,14 +207,22 @@ impl EmuConfig {
         let mut cfg = Self::default();
         for item in list {
             let Some(o) = item.as_object() else { continue };
-            let pid = o.get("preset").and_then(|p| p.as_str()).or_else(|| o.get("id").and_then(|p| p.as_str()));
+            let pid = o
+                .get("preset")
+                .and_then(|p| p.as_str())
+                .or_else(|| o.get("id").and_then(|p| p.as_str()));
             let preset = pid.and_then(presets::preset);
             let s = |k: &str| o.get(k).and_then(|x| x.as_str()).map(str::to_string);
-            let id = s("id").or_else(|| preset.map(|p| p.id.to_string())).unwrap_or_default();
+            let id = s("id")
+                .or_else(|| preset.map(|p| p.id.to_string()))
+                .unwrap_or_default();
             let exe = s("exe").map(PathBuf::from).unwrap_or_default();
             let mut emu = match preset {
                 Some(p) => Emulator::from_preset(p, exe),
-                None => Emulator { exe, ..Default::default() },
+                None => Emulator {
+                    exe,
+                    ..Default::default()
+                },
             };
             emu.id = id;
             if let Some(n) = s("name") {
@@ -214,12 +234,20 @@ impl EmuConfig {
             let exts: Vec<String> = o
                 .get("extensions")
                 .and_then(|x| x.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             let dirs: Vec<String> = o
                 .get("rom_dirs")
                 .and_then(|x| x.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             let sys = match emu.systems.len() {
                 0 => {
@@ -254,36 +282,50 @@ impl EmuConfig {
 
     /// The folder (longest matching root) that contains a ROM.
     pub fn folder_for(&self, rom: &Path) -> Option<&RomFolder> {
-        self.folders.iter().filter(|f| rom.starts_with(&f.path)).max_by_key(|f| f.path.components().count())
+        self.folders
+            .iter()
+            .filter(|f| rom.starts_with(&f.path))
+            .max_by_key(|f| f.path.components().count())
     }
 
     /// Which emulator launches a ROM: override, folder pin, system default, first capable emulator.
-    pub fn pick_emulator(&self, external_id: &str, system: &str, rom: Option<&Path>) -> Option<&Emulator> {
+    pub fn pick_emulator(
+        &self,
+        external_id: &str,
+        system: &str,
+        rom: Option<&Path>,
+    ) -> Option<&Emulator> {
         let by_id = |id: &String| self.emulator(id);
         self.overrides
             .get(external_id)
             .and_then(by_id)
             .or_else(|| {
-                let pin = rom.and_then(|r| self.folder_for(r)).and_then(|f| f.emulator.as_ref())?;
+                let pin = rom
+                    .and_then(|r| self.folder_for(r))
+                    .and_then(|f| f.emulator.as_ref())?;
                 self.emulator(pin)
             })
-            .or_else(|| self.defaults.get(system).and_then(by_id).filter(|e| e.runs(system)))
+            .or_else(|| {
+                self.defaults
+                    .get(system)
+                    .and_then(by_id)
+                    .filter(|e| e.runs(system))
+            })
             .or_else(|| self.emulators.iter().find(|e| e.runs(system)))
     }
 
     /// Resolve the launch command for a ROM game.
     pub fn resolve_launch(&self, external_id: &str, rom: &Path, title: &str) -> Result<LaunchSpec> {
         let system = system_of(external_id);
-        let emu = self.pick_emulator(external_id, system, Some(rom)).ok_or_else(|| {
-            Error::Unsupported(format!(
-                "No emulator is set up for {}. Add one in Settings > Emulators.",
-                systems::system_name(system)
-            ))
-        })?;
-        let core = match emu.core_for(system) {
-            Some(c) => Some(resolve_core(&c, &emu.exe)),
-            None => None,
-        };
+        let emu = self
+            .pick_emulator(external_id, system, Some(rom))
+            .ok_or_else(|| {
+                Error::Unsupported(format!(
+                    "No emulator is set up for {}. Add one in Settings > Emulators.",
+                    systems::system_name(system)
+                ))
+            })?;
+        let core = emu.core_for(system).map(|c| resolve_core(&c, &emu.exe));
         let args_t = emu.args_for(system);
         if args_t.contains("{core}") && core.is_none() {
             return Err(Error::Unsupported(format!(
@@ -292,10 +334,25 @@ impl EmuConfig {
                 systems::system_name(system)
             )));
         }
-        let emu_dir = emu.exe.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
-        let vars = TemplateVars { rom, title, system, core: core.as_deref().unwrap_or(""), emu_dir: emu_dir.as_deref() };
+        let emu_dir = emu
+            .exe
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let vars = TemplateVars {
+            rom,
+            title,
+            system,
+            core: core.as_deref().unwrap_or(""),
+            emu_dir: emu_dir.as_deref(),
+        };
         let cwd = emu_dir.clone().filter(|d| d.is_dir());
-        Ok(LaunchSpec::Exe { path: emu.exe.clone(), args: build_args(args_t, &vars), cwd, env: BTreeMap::new() })
+        Ok(LaunchSpec::Exe {
+            path: emu.exe.clone(),
+            args: build_args(args_t, &vars),
+            cwd,
+            env: BTreeMap::new(),
+        })
     }
 }
 
@@ -319,8 +376,16 @@ fn resolve_core(core: &str, exe: &Path) -> String {
     if p.is_absolute() || core.contains(['/', '\\']) {
         return core.to_string();
     }
-    let dir = exe.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_default();
-    let name = if p.extension().is_some() { core.to_string() } else { format!("{core}.{}", core_ext()) };
+    let dir = exe
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let name = if p.extension().is_some() {
+        core.to_string()
+    } else {
+        format!("{core}.{}", core_ext())
+    };
     dir.join("cores").join(name).to_string_lossy().into_owned()
 }
 
@@ -386,9 +451,20 @@ fn substitute(t: &str, vars: &[(&str, &str)]) -> String {
 /// Placeholders: `{rom}`, `{rom_dir}`, `{rom_name}`, `{title}`, `{system}`, `{core}`, `{emu_dir}`.
 pub fn build_args(template: &str, v: &TemplateVars) -> Vec<String> {
     let rom_s = v.rom.to_string_lossy();
-    let dir_s = v.rom.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    let name_s = v.rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let emu_s = v.emu_dir.map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir_s = v
+        .rom
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name_s = v
+        .rom
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let emu_s = v
+        .emu_dir
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut args: Vec<String> = split_args(template)
         .into_iter()
         .map(|t| {
@@ -429,14 +505,20 @@ pub fn title_from_filename(stem: &str) -> String {
         s = s.replace('_', " ");
     }
     let mut t = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    t = t.trim_matches(|c: char| c == '-' || c == ',' || c.is_whitespace()).to_string();
+    t = t
+        .trim_matches(|c: char| c == '-' || c == ',' || c.is_whitespace())
+        .to_string();
     for art in ["The", "A", "An"] {
         if let Some(rest) = t.strip_suffix(&format!(", {art}")) {
             t = format!("{art} {rest}");
             break;
         }
     }
-    if t.is_empty() { stem.trim().to_string() } else { t }
+    if t.is_empty() {
+        stem.trim().to_string()
+    } else {
+        t
+    }
 }
 
 /// A ROM found by the scanner.
@@ -450,17 +532,27 @@ pub struct Rom {
 
 /// Walk one folder. Files sharing a directory and stem keep only the extension listed first for the system.
 pub fn scan_folder(f: &RomFolder) -> Vec<Rom> {
-    let fixed = if f.system == AUTO { None } else { system(&f.system) };
+    let fixed = if f.system == AUTO {
+        None
+    } else {
+        system(&f.system)
+    };
     if f.system != AUTO && fixed.is_none() {
         return Vec::new();
     }
-    let root_name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let root_name = f
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     // (dir, stem, system) -> (rank, path, system)
     let mut best: HashMap<(PathBuf, String, &'static str), (usize, PathBuf)> = HashMap::new();
     let mut visited = 0usize;
     let mut stack = vec![(f.path.clone(), 0usize)];
     'walk: while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             visited += 1;
             if visited > MAX_ROM_ENTRIES {
@@ -477,7 +569,11 @@ pub fn scan_folder(f: &RomFolder) -> Vec<Rom> {
             if !ft.is_file() {
                 continue;
             }
-            let ext = path.extension().and_then(|x| x.to_str()).map(str::to_lowercase).unwrap_or_default();
+            let ext = path
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(str::to_lowercase)
+                .unwrap_or_default();
             if ext.is_empty() {
                 continue;
             }
@@ -493,15 +589,25 @@ pub fn scan_folder(f: &RomFolder) -> Vec<Rom> {
                 None => {
                     let mut names = vec![root_name.clone()];
                     if let Ok(rel) = dir.strip_prefix(&f.path) {
-                        names.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+                        names.extend(
+                            rel.components()
+                                .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+                        );
                     }
-                    let Some(s) = systems::detect_system(&ext, &names) else { continue };
+                    let Some(s) = systems::detect_system(&ext, &names) else {
+                        continue;
+                    };
                     let r = s.exts.iter().position(|x| *x == ext).unwrap_or(usize::MAX);
                     (s, r)
                 }
             };
-            let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let entry = best.entry((dir.clone(), stem, sys.id)).or_insert((rank, path.clone()));
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let entry = best
+                .entry((dir.clone(), stem, sys.id))
+                .or_insert((rank, path.clone()));
             if rank < entry.0 {
                 *entry = (rank, path);
             }
@@ -511,9 +617,21 @@ pub fn scan_folder(f: &RomFolder) -> Vec<Rom> {
         .into_iter()
         .map(|((_, _, sys), (_, path))| {
             let rel = path.strip_prefix(&f.path).unwrap_or(&path);
-            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            Rom { external_id: format!("{sys}:{rel}"), system: system(sys).map(|s| s.id).unwrap_or(OTHER), title: title_from_filename(&stem), path }
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Rom {
+                external_id: format!("{sys}:{rel}"),
+                system: system(sys).map(|s| s.id).unwrap_or(OTHER),
+                title: title_from_filename(&stem),
+                path,
+            }
         })
         .collect();
     roms.sort_by(|a, b| a.external_id.cmp(&b.external_id));
@@ -572,7 +690,10 @@ impl Provider for EmulatorProvider {
         Ok(scan_all(&self.cfg)
             .into_iter()
             .map(|r| {
-                let launch = self.cfg.resolve_launch(&r.external_id, &r.path, &r.title).unwrap_or(LaunchSpec::Provider);
+                let launch = self
+                    .cfg
+                    .resolve_launch(&r.external_id, &r.path, &r.title)
+                    .unwrap_or(LaunchSpec::Provider);
                 DiscoveredGame {
                     size_bytes: std::fs::metadata(&r.path).ok().map(|m| m.len()),
                     external_id: r.external_id,
@@ -596,38 +717,86 @@ mod tests {
     use std::fs;
 
     fn vars<'a>(rom: &'a Path, title: &'a str) -> TemplateVars<'a> {
-        TemplateVars { rom, title, system: "snes", core: "C", emu_dir: Some(Path::new("/e")) }
+        TemplateVars {
+            rom,
+            title,
+            system: "snes",
+            core: "C",
+            emu_dir: Some(Path::new("/e")),
+        }
     }
 
     fn dolphin() -> Emulator {
-        Emulator::from_preset(presets::preset("dolphin").unwrap(), PathBuf::from("/opt/Dolphin"))
+        Emulator::from_preset(
+            presets::preset("dolphin").unwrap(),
+            PathBuf::from("/opt/Dolphin"),
+        )
     }
 
     fn cfg_with(root: &Path) -> EmuConfig {
         EmuConfig {
             emulators: vec![dolphin()],
-            folders: vec![RomFolder { path: root.to_path_buf(), system: "gamecube".into(), ..Default::default() }],
+            folders: vec![RomFolder {
+                path: root.to_path_buf(),
+                system: "gamecube".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         }
     }
 
     #[test]
     fn titles_strip_tags() {
-        assert_eq!(title_from_filename("Super Mario World (USA) (Rev 1) [!]"), "Super Mario World");
-        assert_eq!(title_from_filename("Legend of Zelda, The - A Link to the Past (Europe)"), "Legend of Zelda, The - A Link to the Past");
-        assert_eq!(title_from_filename("Legend of Zelda, The (USA)"), "The Legend of Zelda");
-        assert_eq!(title_from_filename("Sonic_the_Hedgehog_(W)"), "Sonic the Hedgehog");
+        assert_eq!(
+            title_from_filename("Super Mario World (USA) (Rev 1) [!]"),
+            "Super Mario World"
+        );
+        assert_eq!(
+            title_from_filename("Legend of Zelda, The - A Link to the Past (Europe)"),
+            "Legend of Zelda, The - A Link to the Past"
+        );
+        assert_eq!(
+            title_from_filename("Legend of Zelda, The (USA)"),
+            "The Legend of Zelda"
+        );
+        assert_eq!(
+            title_from_filename("Sonic_the_Hedgehog_(W)"),
+            "Sonic the Hedgehog"
+        );
         assert_eq!(title_from_filename("(Beta)"), "(Beta)");
     }
 
     #[test]
     fn args_split_and_substitute() {
-        assert_eq!(split_args(r#"-b -e "{rom}" --x="a b""#), ["-b", "-e", "{rom}", "--x=a b"]);
+        assert_eq!(
+            split_args(r#"-b -e "{rom}" --x="a b""#),
+            ["-b", "-e", "{rom}", "--x=a b"]
+        );
         let rom = Path::new("/roms/My Game.iso");
-        assert_eq!(build_args("-b -e \"{rom}\"", &vars(rom, "My Game")), ["-b", "-e", "/roms/My Game.iso"]);
-        assert_eq!(build_args("--fullscreen", &vars(rom, "t")), ["--fullscreen", "/roms/My Game.iso"]);
-        let a = build_args("{rom_dir} {title} {rom_name} {system} {core} {emu_dir}", &vars(rom, "My Game"));
-        assert_eq!(a, ["/roms", "My Game", "My Game", "snes", "C", "/e", "/roms/My Game.iso"]);
+        assert_eq!(
+            build_args("-b -e \"{rom}\"", &vars(rom, "My Game")),
+            ["-b", "-e", "/roms/My Game.iso"]
+        );
+        assert_eq!(
+            build_args("--fullscreen", &vars(rom, "t")),
+            ["--fullscreen", "/roms/My Game.iso"]
+        );
+        let a = build_args(
+            "{rom_dir} {title} {rom_name} {system} {core} {emu_dir}",
+            &vars(rom, "My Game"),
+        );
+        assert_eq!(
+            a,
+            [
+                "/roms",
+                "My Game",
+                "My Game",
+                "snes",
+                "C",
+                "/e",
+                "/roms/My Game.iso"
+            ]
+        );
     }
 
     #[test]
@@ -666,7 +835,10 @@ mod tests {
         assert_eq!(c.overrides.len(), 1);
         let again = EmuConfig::from_value(&c.to_value()).unwrap();
         assert_eq!(again, c);
-        assert_eq!(EmuConfig::from_value(&serde_json::json!("")).unwrap(), EmuConfig::default());
+        assert_eq!(
+            EmuConfig::from_value(&serde_json::json!("")).unwrap(),
+            EmuConfig::default()
+        );
         assert!(EmuConfig::from_value(&serde_json::json!("{nope")).is_err());
         assert!(EmuConfig::from_value(&serde_json::json!([1])).is_err());
     }
@@ -676,13 +848,27 @@ mod tests {
         use serde_json::json;
         let legacy = json!([{"preset":"dolphin","exe":"/d","rom_dirs":["/r"]}]);
         let only_legacy = |k: &str| (k == "stores.emu.profiles").then(|| legacy.clone());
-        assert_eq!(EmuConfig::from_settings(&only_legacy).unwrap().emulators.len(), 1);
+        assert_eq!(
+            EmuConfig::from_settings(&only_legacy)
+                .unwrap()
+                .emulators
+                .len(),
+            1
+        );
         let both = |k: &str| match k {
             CONFIG_KEY => Some(json!({"emulators":[]})),
             _ => Some(legacy.clone()),
         };
-        assert!(EmuConfig::from_settings(&both).unwrap().emulators.is_empty());
-        assert_eq!(EmuConfig::from_settings(&|_: &str| None).unwrap(), EmuConfig::default());
+        assert!(
+            EmuConfig::from_settings(&both)
+                .unwrap()
+                .emulators
+                .is_empty()
+        );
+        assert_eq!(
+            EmuConfig::from_settings(&|_: &str| None).unwrap(),
+            EmuConfig::default()
+        );
     }
 
     #[test]
@@ -693,7 +879,13 @@ mod tests {
           {"preset":"retroarch","exe":"ra","rom_dirs":["/ra"]}, 7
         ]"#;
         let c = EmuConfig::from_legacy(json).unwrap();
-        assert_eq!(c.emulators.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["dolphin", "custom", "retroarch"]);
+        assert_eq!(
+            c.emulators
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["dolphin", "custom", "retroarch"]
+        );
         assert_eq!(c.folders[0].system, AUTO);
         assert_eq!(c.folders[1].system, OTHER);
         assert_eq!(c.folders[1].extensions, ["rom"]);
@@ -714,7 +906,14 @@ mod tests {
         let prov = EmulatorProvider::with_config(cfg_with(root));
         let games = prov.scan_installed(&ScanOptions::default()).unwrap();
         let ids: Vec<_> = games.iter().map(|g| g.external_id.as_str()).collect();
-        assert_eq!(ids, ["gamecube:Both.rvz", "gamecube:Game A (USA).iso", "gamecube:sub/Game B.RVZ"]);
+        assert_eq!(
+            ids,
+            [
+                "gamecube:Both.rvz",
+                "gamecube:Game A (USA).iso",
+                "gamecube:sub/Game B.RVZ"
+            ]
+        );
         assert_eq!(games[1].title, "Game A");
         assert_eq!(games[1].size_bytes, Some(5));
         match &games[1].launch {
@@ -738,9 +937,20 @@ mod tests {
         fs::write(root.join("GameCube/Melee.iso"), "x").unwrap();
         fs::write(root.join("misc/Unknown.iso"), "x").unwrap();
         fs::write(root.join("misc/Chrono.sfc"), "x").unwrap();
-        let roms = scan_folder(&RomFolder { path: root.to_path_buf(), system: AUTO.into(), ..Default::default() });
+        let roms = scan_folder(&RomFolder {
+            path: root.to_path_buf(),
+            system: AUTO.into(),
+            ..Default::default()
+        });
         let ids: Vec<_> = roms.iter().map(|r| r.external_id.as_str()).collect();
-        assert_eq!(ids, ["gamecube:GameCube/Melee.iso", "ps2:PS2/Ico.iso", "snes:misc/Chrono.sfc"]);
+        assert_eq!(
+            ids,
+            [
+                "gamecube:GameCube/Melee.iso",
+                "ps2:PS2/Ico.iso",
+                "snes:misc/Chrono.sfc"
+            ]
+        );
     }
 
     #[test]
@@ -748,7 +958,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a.xyz"), "x").unwrap();
         fs::write(tmp.path().join("b.abc"), "x").unwrap();
-        let f = RomFolder { path: tmp.path().to_path_buf(), system: OTHER.into(), extensions: vec!["xyz".into()], ..Default::default() };
+        let f = RomFolder {
+            path: tmp.path().to_path_buf(),
+            system: OTHER.into(),
+            extensions: vec!["xyz".into()],
+            ..Default::default()
+        };
         let roms = scan_folder(&f);
         assert_eq!(roms.len(), 1);
         assert_eq!(roms[0].external_id, "other:a.xyz");
@@ -759,7 +974,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("Disc.bin"), "x").unwrap();
         fs::write(tmp.path().join("Disc.cue"), "x").unwrap();
-        let f = RomFolder { path: tmp.path().to_path_buf(), system: "psx".into(), ..Default::default() };
+        let f = RomFolder {
+            path: tmp.path().to_path_buf(),
+            system: "psx".into(),
+            ..Default::default()
+        };
         let roms = scan_folder(&f);
         assert_eq!(roms.len(), 1);
         assert_eq!(roms[0].external_id, "psx:Disc.cue");
@@ -768,12 +987,33 @@ mod tests {
     #[test]
     fn emulator_selection_order() {
         let mut cfg = EmuConfig::default();
-        let mk = |id: &str, sys: &str| Emulator { id: id.into(), name: id.into(), exe: format!("/{id}").into(), args: "{rom}".into(), systems: vec![sys.into()], ..Default::default() };
+        let mk = |id: &str, sys: &str| Emulator {
+            id: id.into(),
+            name: id.into(),
+            exe: format!("/{id}").into(),
+            args: "{rom}".into(),
+            systems: vec![sys.into()],
+            ..Default::default()
+        };
         cfg.emulators = vec![mk("a", "snes"), mk("b", "snes"), mk("c", "snes")];
-        cfg.folders = vec![RomFolder { path: "/roms/pinned".into(), system: "snes".into(), emulator: Some("c".into()), ..Default::default() }, RomFolder { path: "/roms".into(), system: "snes".into(), ..Default::default() }];
+        cfg.folders = vec![
+            RomFolder {
+                path: "/roms/pinned".into(),
+                system: "snes".into(),
+                emulator: Some("c".into()),
+                ..Default::default()
+            },
+            RomFolder {
+                path: "/roms".into(),
+                system: "snes".into(),
+                ..Default::default()
+            },
+        ];
         let rom = Path::new("/roms/x.sfc");
         let pinned = Path::new("/roms/pinned/y.sfc");
-        let pick = |cfg: &EmuConfig, id: &str, p: &Path| cfg.pick_emulator(id, "snes", Some(p)).map(|e| e.id.clone());
+        let pick = |cfg: &EmuConfig, id: &str, p: &Path| {
+            cfg.pick_emulator(id, "snes", Some(p)).map(|e| e.id.clone())
+        };
         assert_eq!(pick(&cfg, "snes:x.sfc", rom).as_deref(), Some("a"));
         assert_eq!(pick(&cfg, "snes:y.sfc", pinned).as_deref(), Some("c"));
         cfg.defaults.insert("snes".into(), "b".into());
@@ -786,38 +1026,89 @@ mod tests {
 
     #[test]
     fn retroarch_core_resolution_and_errors() {
-        let mut ra = Emulator::from_preset(presets::preset("retroarch").unwrap(), PathBuf::from("/ra/retroarch"));
+        let mut ra = Emulator::from_preset(
+            presets::preset("retroarch").unwrap(),
+            PathBuf::from("/ra/retroarch"),
+        );
         ra.cores.remove("gba");
-        let cfg = EmuConfig { emulators: vec![ra], ..Default::default() };
-        match cfg.resolve_launch("snes:a b.sfc", Path::new("/roms/a b.sfc"), "a b").unwrap() {
+        let cfg = EmuConfig {
+            emulators: vec![ra],
+            ..Default::default()
+        };
+        match cfg
+            .resolve_launch("snes:a b.sfc", Path::new("/roms/a b.sfc"), "a b")
+            .unwrap()
+        {
             LaunchSpec::Exe { args, .. } => {
                 assert_eq!(args[0], "-f");
                 assert_eq!(args[1], "-L");
-                let want = Path::new("/ra").join("cores").join(format!("snes9x_libretro.{}", core_ext()));
+                let want = Path::new("/ra")
+                    .join("cores")
+                    .join(format!("snes9x_libretro.{}", core_ext()));
                 assert_eq!(args[2], want.to_string_lossy());
                 assert_eq!(args[3], "/roms/a b.sfc");
             }
             o => panic!("{o:?}"),
         }
         // gba falls back to the preset default core even when removed from the emulator.
-        assert!(cfg.resolve_launch("gba:a.gba", Path::new("/r/a.gba"), "a").is_ok());
+        assert!(
+            cfg.resolve_launch("gba:a.gba", Path::new("/r/a.gba"), "a")
+                .is_ok()
+        );
         // No emulator for the system.
-        let e = cfg.resolve_launch("wii:a.wbfs", Path::new("/r/a.wbfs"), "a").unwrap_err().to_string();
-        assert!(e.contains("Wii") && e.contains("Settings > Emulators"), "{e}");
+        let e = cfg
+            .resolve_launch("wii:a.wbfs", Path::new("/r/a.wbfs"), "a")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Wii") && e.contains("Settings > Emulators"),
+            "{e}"
+        );
         // Template needs a core but none is known.
-        let mut custom = Emulator { id: "x".into(), name: "X".into(), exe: "/x".into(), args: "-L {core} {rom}".into(), systems: vec!["nes".into()], ..Default::default() };
-        let cfg2 = EmuConfig { emulators: vec![custom.clone()], ..Default::default() };
-        assert!(cfg2.resolve_launch("nes:a.nes", Path::new("/a.nes"), "a").unwrap_err().to_string().contains("no core"));
+        let mut custom = Emulator {
+            id: "x".into(),
+            name: "X".into(),
+            exe: "/x".into(),
+            args: "-L {core} {rom}".into(),
+            systems: vec!["nes".into()],
+            ..Default::default()
+        };
+        let cfg2 = EmuConfig {
+            emulators: vec![custom.clone()],
+            ..Default::default()
+        };
+        assert!(
+            cfg2.resolve_launch("nes:a.nes", Path::new("/a.nes"), "a")
+                .unwrap_err()
+                .to_string()
+                .contains("no core")
+        );
         custom.cores.insert("nes".into(), "/abs/core.so".into());
-        let cfg3 = EmuConfig { emulators: vec![custom], ..Default::default() };
-        assert!(cfg3.resolve_launch("nes:a.nes", Path::new("/a.nes"), "a").is_ok());
+        let cfg3 = EmuConfig {
+            emulators: vec![custom],
+            ..Default::default()
+        };
+        assert!(
+            cfg3.resolve_launch("nes:a.nes", Path::new("/a.nes"), "a")
+                .is_ok()
+        );
     }
 
     #[test]
     fn per_system_args_win() {
-        let mut e = Emulator { id: "m".into(), name: "M".into(), exe: "/m".into(), args: "{rom}".into(), systems: vec!["gba".into(), "gb".into()], ..Default::default() };
+        let mut e = Emulator {
+            id: "m".into(),
+            name: "M".into(),
+            exe: "/m".into(),
+            args: "{rom}".into(),
+            systems: vec!["gba".into(), "gb".into()],
+            ..Default::default()
+        };
         e.system_args.insert("gb".into(), "--gb {rom}".into());
-        let cfg = EmuConfig { emulators: vec![e], ..Default::default() };
+        let cfg = EmuConfig {
+            emulators: vec![e],
+            ..Default::default()
+        };
         let args = |id: &str| match cfg.resolve_launch(id, Path::new("/r/g.x"), "g").unwrap() {
             LaunchSpec::Exe { args, .. } => args,
             o => panic!("{o:?}"),
@@ -830,8 +1121,17 @@ mod tests {
     fn unrunnable_games_are_listed_with_provider_launch() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a.nes"), "x").unwrap();
-        let cfg = EmuConfig { folders: vec![RomFolder { path: tmp.path().to_path_buf(), system: "nes".into(), ..Default::default() }], ..Default::default() };
-        let games = EmulatorProvider::with_config(cfg).scan_installed(&ScanOptions::default()).unwrap();
+        let cfg = EmuConfig {
+            folders: vec![RomFolder {
+                path: tmp.path().to_path_buf(),
+                system: "nes".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let games = EmulatorProvider::with_config(cfg)
+            .scan_installed(&ScanOptions::default())
+            .unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].launch, LaunchSpec::Provider);
         assert!(games[0].installed);

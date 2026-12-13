@@ -48,7 +48,11 @@ pub fn detect_with(env: &DetectEnv) -> Vec<Detected> {
     PRESETS
         .iter()
         .filter_map(|p| {
-            first_hit(p, env).map(|exe| Detected { preset_id: p.id.into(), name: p.name.into(), exe })
+            first_hit(p, env).map(|exe| Detected {
+                preset_id: p.id.into(),
+                name: p.name.into(),
+                exe,
+            })
         })
         .collect()
 }
@@ -97,9 +101,15 @@ pub fn default_roots() -> Vec<PathBuf> {
 
 /// Probe the real file system.
 pub fn detect_installed() -> Vec<Detected> {
-    let path_dirs = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let path_dirs = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
     let exists = |p: &Path| p.is_file();
-    detect_with(&DetectEnv { roots: default_roots(), path_dirs, exists: &exists })
+    detect_with(&DetectEnv {
+        roots: default_roots(),
+        path_dirs,
+        exists: &exists,
+    })
 }
 
 #[cfg(test)]
@@ -134,7 +144,11 @@ mod tests {
     #[test]
     fn nothing_found_is_empty() {
         let exists = |_: &Path| false;
-        let env = DetectEnv { roots: vec![PathBuf::from("/x")], path_dirs: vec![], exists: &exists };
+        let env = DetectEnv {
+            roots: vec![PathBuf::from("/x")],
+            path_dirs: vec![],
+            exists: &exists,
+        };
         assert!(detect_with(&env).is_empty());
         assert!(!default_roots().is_empty());
     }

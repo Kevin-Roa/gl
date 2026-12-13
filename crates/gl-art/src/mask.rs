@@ -20,7 +20,10 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
 impl Mask {
     /// Hero masks place the sun at the hero x position, others at the cover x position.
     pub fn is_hero(self) -> bool {
-        matches!(self, Mask::Left | Mask::Page | Mask::Bottom | Mask::Dim | Mask::Tv)
+        matches!(
+            self,
+            Mask::Left | Mask::Page | Mask::Bottom | Mask::Dim | Mask::Tv
+        )
     }
 
     /// Multiplier in 0..=1 at normalized position (u, v).

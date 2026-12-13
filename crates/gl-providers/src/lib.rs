@@ -18,16 +18,16 @@ pub mod vdf;
 pub mod xbox;
 
 pub use amazon::{AMAZON_ID, AmazonProvider};
-pub use registry_stores::{BATTLENET_ID, BattlenetProvider, EA_ID, EaProvider};
-pub use ubisoft::{UBISOFT_ID, UbisoftProvider};
 pub use emulator::{EMU_ID, EmuConfig, Emulator, EmulatorProvider, RomFolder};
 pub use epic::{EpicProvider, LegendaryRunner, ProcessRunner, RunOutput};
 pub use gog::{GOG_ID, GogProvider};
 pub use humble::{HUMBLE_ID, HumbleProvider};
 pub use itch::{ITCH_ID, ItchProvider};
 pub use registry::{ManualProvider, ProviderRegistry, default_registry};
+pub use registry_stores::{BATTLENET_ID, BattlenetProvider, EA_ID, EaProvider};
 pub use scanner::scan_for_executables;
 pub use steam::{RunningAppReader, SteamProvider};
+pub use ubisoft::{UBISOFT_ID, UbisoftProvider};
 pub use xbox::{XBOX_ID, XboxProvider};
 
 /// Host operating system, injectable so per-OS default paths are testable from any host.

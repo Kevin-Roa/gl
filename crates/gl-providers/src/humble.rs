@@ -6,8 +6,8 @@
 
 use crate::{
     link::{
-        AccountLinker, HttpResponse, LinkField, LinkedAccount, Transport, check, field, query_string,
-        secret,
+        AccountLinker, HttpResponse, LinkField, LinkedAccount, Transport, check, field,
+        query_string, secret,
     },
     sanitize_text,
 };
@@ -51,9 +51,9 @@ fn valid_id(s: &str) -> bool {
 pub fn parse_gamekeys(body: &str) -> Result<Vec<String>> {
     let v: Value = serde_json::from_str(body)
         .map_err(|e| Error::Other(format!("humble api: bad json: {e}")))?;
-    let list = v
-        .as_array()
-        .ok_or_else(|| Error::Auth("Humble Bundle did not return your orders; sign in again".into()))?;
+    let list = v.as_array().ok_or_else(|| {
+        Error::Auth("Humble Bundle did not return your orders; sign in again".into())
+    })?;
     Ok(list
         .iter()
         .filter_map(|o| o.get("gamekey")?.as_str().map(str::to_string))
@@ -70,7 +70,11 @@ pub fn parse_orders(body: &str) -> Result<Vec<DiscoveredGame>> {
         Value::Object(m) if m.contains_key("subproducts") => vec![&v],
         Value::Object(m) => m.values().collect(),
         Value::Array(a) => a.iter().collect(),
-        _ => return Err(Error::Other("humble api: unexpected orders response".into())),
+        _ => {
+            return Err(Error::Other(
+                "humble api: unexpected orders response".into(),
+            ));
+        }
     };
     let mut out = Vec::new();
     for sp in orders
@@ -142,7 +146,11 @@ impl HumbleLinker {
         let c = format!("{COOKIE_NAME}={cookie}");
         let r: HttpResponse = self.http.get(
             &url,
-            &[("Cookie", &c), ("Accept", "application/json"), ("X-Requested-By", "hb_android_app")],
+            &[
+                ("Cookie", &c),
+                ("Accept", "application/json"),
+                ("X-Requested-By", "hb_android_app"),
+            ],
         )?;
         // An expired session answers 401, or 200 with an error object instead of a list.
         check(r, "Humble Bundle")
@@ -175,8 +183,9 @@ impl AccountLinker for HumbleLinker {
     fn link(&self, input: &BTreeMap<String, String>) -> Result<LinkedAccount> {
         let raw = field(input, "cookie")
             .ok_or_else(|| Error::Auth("enter your Humble Bundle session cookie".into()))?;
-        let cookie = clean_cookie(raw)
-            .ok_or_else(|| Error::Auth("that does not look like a _simpleauth_sess cookie value".into()))?;
+        let cookie = clean_cookie(raw).ok_or_else(|| {
+            Error::Auth("that does not look like a _simpleauth_sess cookie value".into())
+        })?;
         let keys = parse_gamekeys(&self.get("/api/v1/user/order", &cookie)?)?;
         Ok(LinkedAccount {
             provider: HUMBLE_ID.into(),
@@ -196,7 +205,9 @@ impl AccountLinker for HumbleLinker {
             let q: Vec<(&str, &str)> = std::iter::once(("all_tpkds", "true"))
                 .chain(chunk.iter().map(|k| ("gamekeys", k.as_str())))
                 .collect();
-            all.extend(parse_orders(&self.get(&format!("/api/v1/orders?{}", query_string(&q)), &cookie)?)?);
+            all.extend(parse_orders(
+                &self.get(&format!("/api/v1/orders?{}", query_string(&q)), &cookie)?,
+            )?);
         }
         let mut seen = HashSet::new();
         all.retain(|g| seen.insert(g.external_id.clone()));
@@ -259,7 +270,12 @@ mod tests {
                 .unwrap_or((404, String::new()));
             Ok(HttpResponse { status, body })
         }
-        fn post_form(&self, _: &str, _: &[(&str, &str)], _: &[(&str, &str)]) -> Result<HttpResponse> {
+        fn post_form(
+            &self,
+            _: &str,
+            _: &[(&str, &str)],
+            _: &[(&str, &str)],
+        ) -> Result<HttpResponse> {
             Err(Error::Unsupported("no posts".into()))
         }
     }
@@ -279,7 +295,10 @@ mod tests {
     #[test]
     fn cookie_cleaning() {
         let v = "\"eyJhYmMxMjM0NTY3ODkw=|1700000000|sig\"";
-        assert_eq!(clean_cookie(&format!("_simpleauth_sess={v};")).as_deref(), Some(v));
+        assert_eq!(
+            clean_cookie(&format!("_simpleauth_sess={v};")).as_deref(),
+            Some(v)
+        );
         assert_eq!(clean_cookie(&format!("  {v} ")).as_deref(), Some(v));
         assert!(clean_cookie("short").is_none());
         assert!(clean_cookie("aaaaaaaaaaaaaaaaaaaa\r\nX-Evil: 1").is_none());
@@ -300,8 +319,14 @@ mod tests {
 
     #[test]
     fn gamekeys_parse_and_non_list_is_an_auth_error() {
-        assert_eq!(parse_gamekeys(r#"[{"gamekey":"A1"},{"gamekey":"b c"},{}]"#).unwrap(), ["A1"]);
-        assert!(matches!(parse_gamekeys(r#"{"error":"x"}"#), Err(Error::Auth(_))));
+        assert_eq!(
+            parse_gamekeys(r#"[{"gamekey":"A1"},{"gamekey":"b c"},{}]"#).unwrap(),
+            ["A1"]
+        );
+        assert!(matches!(
+            parse_gamekeys(r#"{"error":"x"}"#),
+            Err(Error::Auth(_))
+        ));
     }
 
     fn cookie_input() -> BTreeMap<String, String> {
@@ -312,7 +337,11 @@ mod tests {
     fn links_and_lists_owned_dedupes_across_orders() {
         let mock = Arc::new(
             Mock::default()
-                .on("/api/v1/user/order", 200, r#"[{"gamekey":"KEY1"},{"gamekey":"KEY2"}]"#)
+                .on(
+                    "/api/v1/user/order",
+                    200,
+                    r#"[{"gamekey":"KEY1"},{"gamekey":"KEY2"}]"#,
+                )
                 .on("/api/v1/orders", 200, ORDERS),
         );
         let l = HumbleLinker::new(mock.clone());
@@ -322,14 +351,22 @@ mod tests {
         let games = l.list_owned(&mut acct).unwrap();
         assert_eq!(games.len(), 2);
         let calls = mock.calls();
-        assert!(calls.iter().any(|c| c.contains("gamekeys=KEY1") && c.contains("gamekeys=KEY2")));
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("gamekeys=KEY1") && c.contains("gamekeys=KEY2"))
+        );
     }
 
     #[test]
     fn rejected_cookie_is_an_auth_error() {
         let l = HumbleLinker::new(Arc::new(Mock::default().on("/api/v1/user/order", 401, "")));
         assert!(matches!(l.link(&cookie_input()), Err(Error::Auth(_))));
-        let l = HumbleLinker::new(Arc::new(Mock::default().on("/api/v1/user/order", 200, r#"{"error":"auth"}"#)));
+        let l = HumbleLinker::new(Arc::new(Mock::default().on(
+            "/api/v1/user/order",
+            200,
+            r#"{"error":"auth"}"#,
+        )));
         assert!(matches!(l.link(&cookie_input()), Err(Error::Auth(_))));
         assert!(matches!(l.link(&BTreeMap::new()), Err(Error::Auth(_))));
     }

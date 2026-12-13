@@ -15,7 +15,8 @@ pub use bayer::{BAYER, Dither, Quant, quantize, quantize_opt};
 pub use generate::{GenParams, Generator};
 pub use grid::{LevelGrid, dissolve_rgba, smooth_lut};
 pub use image_src::{
-    Chroma, PlaceOpts, Placement, color_placed, dominant_hue, quantize_luma, quantize_luma_mode, quantize_luma_opt, quantize_placed,
+    Chroma, PlaceOpts, Placement, color_placed, dominant_hue, quantize_luma, quantize_luma_mode,
+    quantize_luma_opt, quantize_placed,
 };
 pub use mask::Mask;
 pub use palette::{Palette, Rgb};

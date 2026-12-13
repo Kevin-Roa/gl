@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Linux system packages (GPUI: wayland, x11, xkb, vulkan, fontconfig)
+      - name: Linux system packages (GPUI - wayland, x11, xkb, vulkan, fontconfig)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update

@@ -3,9 +3,7 @@
 //! their largest plausible executable. Windows only; elsewhere the registry readers return nothing.
 
 use crate::{sanitize_text, scanner::find_best_exe};
-use gl_core::{
-    Capability, DiscoveredGame, LaunchSpec, Provider, ProviderId, Result, ScanOptions,
-};
+use gl_core::{Capability, DiscoveredGame, LaunchSpec, Provider, ProviderId, Result, ScanOptions};
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
@@ -113,7 +111,11 @@ mod sys {
             .enum_keys()
             .flatten()
             .filter_map(|name| {
-                let dir: String = games.open_subkey(&name).ok()?.get_value("Install Dir").ok()?;
+                let dir: String = games
+                    .open_subkey(&name)
+                    .ok()?
+                    .get_value("Install Dir")
+                    .ok()?;
                 Some(InstallEntry { name, dir })
             })
             .collect()
@@ -133,8 +135,7 @@ mod sys {
                 let Ok(sk) = un.open_subkey(&k) else { continue };
                 let s = |v: &str| sk.get_value::<String, _>(v).unwrap_or_default();
                 let (name, publisher) = (s("DisplayName"), s("Publisher"));
-                if publisher.contains("Blizzard Entertainment") && !name.starts_with("Battle.net")
-                {
+                if publisher.contains("Blizzard Entertainment") && !name.starts_with("Battle.net") {
                     out.push(InstallEntry {
                         name,
                         dir: s("InstallLocation"),
@@ -184,7 +185,7 @@ impl EaProvider {
         let roots = if cfg!(windows) {
             ["ProgramFiles", "ProgramFiles(x86)"]
                 .iter()
-                .filter_map(|v| std::env::var_os(v))
+                .filter_map(std::env::var_os)
                 .map(|p| PathBuf::from(p).join("EA Games"))
                 .collect()
         } else {
@@ -264,7 +265,11 @@ impl Provider for BattlenetProvider {
     }
 
     fn scan_installed(&self, opts: &ScanOptions) -> Result<Vec<DiscoveredGame>> {
-        Ok(collect(BATTLENET_ID, &self.registry.entries(), &opts.extra_dirs))
+        Ok(collect(
+            BATTLENET_ID,
+            &self.registry.entries(),
+            &opts.extra_dirs,
+        ))
     }
 }
 
@@ -304,13 +309,21 @@ mod tests {
         let p = EaProvider::new()
             .with_roots(vec![roots])
             .with_registry(Box::new(Fake(vec![
-                InstallEntry { name: "FIFA 24".into(), dir: reg_dir.to_string_lossy().into() },
-                InstallEntry { name: "Dup".into(), dir: String::new() },
+                InstallEntry {
+                    name: "FIFA 24".into(),
+                    dir: reg_dir.to_string_lossy().into(),
+                },
+                InstallEntry {
+                    name: "Dup".into(),
+                    dir: String::new(),
+                },
             ])));
         let games = p.scan_installed(&ScanOptions::default()).unwrap();
         let ids: Vec<_> = games.iter().map(|g| g.external_id.as_str()).collect();
         assert_eq!(ids, ["apex", "dup", "fifa-24"]);
-        assert!(matches!(&games[0].launch, LaunchSpec::Exe { path, .. } if path.ends_with("apex.exe")));
+        assert!(
+            matches!(&games[0].launch, LaunchSpec::Exe { path, .. } if path.ends_with("apex.exe"))
+        );
         assert_eq!(games[2].title, "FIFA 24");
     }
 
@@ -319,12 +332,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = game_dir(tmp.path(), "Overwatch", "Overwatch.exe");
         let p = BattlenetProvider::new().with_registry(Box::new(Fake(vec![
-            InstallEntry { name: "Overwatch 2".into(), dir: d.to_string_lossy().into() },
-            InstallEntry { name: "Gone".into(), dir: "/no/such/dir".into() },
+            InstallEntry {
+                name: "Overwatch 2".into(),
+                dir: d.to_string_lossy().into(),
+            },
+            InstallEntry {
+                name: "Gone".into(),
+                dir: "/no/such/dir".into(),
+            },
         ])));
         let games = p.scan_installed(&ScanOptions::default()).unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].external_id, "overwatch-2");
-        assert_eq!(games[0].xrefs, [("battlenet".to_string(), "overwatch-2".to_string())]);
+        assert_eq!(
+            games[0].xrefs,
+            [("battlenet".to_string(), "overwatch-2".to_string())]
+        );
     }
 }

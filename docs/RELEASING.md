@@ -3,7 +3,7 @@
 ## Cut a release
 
 1. Bump `[workspace.package] version` in `Cargo.toml` (semver, for example `0.2.0` or `0.3.0-beta.1`).
-2. Set `repository = "https://github.com/<owner>/<repo>"` there too, or the built-in update check has nothing to ask (see below).
+2. A fork should point `repository` there at itself, or its update check asks the original repository (see below).
 3. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 4. `.github/workflows/release.yml` builds on `windows-latest` and creates a **draft** GitHub release with:
    - `gl-v<version>-windows-x86_64.zip` (`gl-v.../gl.exe`, `LICENSE`, `README.md`) and its `.sha256`
@@ -20,8 +20,6 @@ The workflow fails if the tag and the Cargo version disagree.
 .\scripts\package.ps1 -Installer   # also dist\*.msi when the `wix` tool is on PATH
 .\scripts\package.ps1 -SkipBuild   # reuse target\release\gl-app.exe
 ```
-
-Add `/dist` to `.gitignore` if it is not already there.
 
 ### Windows details
 
@@ -51,4 +49,4 @@ To keep updates working, always attach the zip with its `.sha256` and keep the `
 
 ## Offline mode
 
-`general.offline` (a profile setting) stops all network use: metadata lookups, owned-games APIs, the update check and art downloads. Art already in the profile's cache is still shown. `sync_status()` reports "Offline mode" while idle and sync notes say what was skipped. The `gl-ui` settings schema does not list the toggle yet; until it does the key can be set through `setting_set`.
+`general.offline` (a profile setting) stops all network use: metadata lookups, owned-games APIs, the update check and art downloads. Art already in the profile's cache is still shown. `sync_status()` reports "Offline mode" while idle and sync notes say what was skipped. The toggle is in Settings > General and in the command palette.

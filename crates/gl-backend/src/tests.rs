@@ -514,9 +514,10 @@ fn on_play_global_setting_and_check_updates() {
     assert_eq!(r.be.on_play(None), OnPlay::Close);
     r.be.setting_set("launch.on_play", json!("minimize")).unwrap();
     assert_eq!(r.be.on_play(None), OnPlay::Minimize);
-    // No repository configured in this build: says so, and sends nothing.
-    assert!(r.be.check_updates().unwrap().contains("not set up"));
-    assert_eq!(r.http.hits.load(Ordering::SeqCst), 0);
+    // Without the setting, the repository this build was made from is used.
+    // The fake transport only serves acme/gl, so the error names the URL that was asked for.
+    let err = r.be.check_updates().unwrap_err().to_string();
+    assert!(err.contains("repos/Kevin-Roa/gl/releases"), "{err}");
     r.be.setting_set("updates.repo", json!("https://github.com/acme/gl")).unwrap();
     let m = r.be.check_updates().unwrap();
     assert!(m.contains("Update available: v9.0.0") && m.contains("https://example/rel") && m.contains("https://dl/a.zip"), "{m}");

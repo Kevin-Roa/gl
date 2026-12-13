@@ -94,7 +94,7 @@ ROM titles are cleaned before metadata lookup. The sync adds a platform hint `{p
 
 ## Settings page
 
-Settings > Emulators (rationale in EMULATORS-UX.md). A status header (library summary, problems, **Rescan ROMs**; a three step checklist while nothing is set up) over a segmented control with three views:
+Settings > Emulators. A status header (library summary, problems, **Rescan ROMs**; a three step checklist while nothing is set up) over a segmented control with three views:
 
 1. **Systems**: master list of systems that have games or a folder (count, assigned emulator, status badge, problems first) and a detail pane with the emulator chips (sets the default for the system), presets that could run it when none can, and its ROM folders. Below: **Per-game exceptions** (list with "Clear", search a game, pick an emulator).
 2. **Emulators**: master list with Ready / Program missing / Not set up badges, "Found on this computer" with Add, and Add emulator. Detail pane: path, systems handled now and alternatives, Edit/Remove. The editor shows name, program and systems first; arguments, placeholders and cores are under Advanced.

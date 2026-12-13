@@ -1,5 +1,5 @@
 //! Settings > Emulators: a status header plus three views (Systems, Emulators, ROM folders) over the
-//! `emu.config` setting (see docs/EMULATORS.md). The reasoning for the layout is in docs/EMULATORS-UX.md.
+//! `emu.config` setting (see docs/EMULATORS.md).
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
